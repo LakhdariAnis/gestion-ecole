@@ -1,0 +1,11 @@
+sprint/
+.claude/commands/
+# private: photos, teacher lists, the school's data
+ref/
+*.jpg
+*.xls
+*.xlsx
+data/
+dist/
+.venv/
+__pycache__/
