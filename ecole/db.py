@@ -8,7 +8,7 @@ from datetime import datetime
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-VERSION = 4
+VERSION = 5
 
 
 class Newer(RuntimeError):
@@ -45,6 +45,24 @@ def _version(db):
     return db.execute("PRAGMA user_version").fetchone()[0]
 
 
+def start_values():
+    """A new school in memory: the values that the program starts with."""
+    db = sqlite3.connect(":memory:", autocommit=True)
+    db.row_factory = sqlite3.Row
+    _create(db)
+    return db
+
+
+def copy(name):
+    """Copy the file as it is on the disk, without the change that is not finished, to data/copies/."""
+    copies = path().parent / "copies"
+    copies.mkdir(exist_ok=True)
+    file = copies / f"ecole-{datetime.now():%Y-%m-%d-%H%M%S}-{name}.db"
+    # Read by another connection: backup() waits for ever on one that is in the middle of a change.
+    with closing(sqlite3.connect(path())) as before, closing(sqlite3.connect(file)) as made:
+        before.backup(made)
+
+
 def _create(db):
     db.execute("BEGIN IMMEDIATE")
     if _version(db) == 0:  # another process may have made it while this one waited
@@ -60,12 +78,7 @@ def _upgrade(db):
     """To the newest version, after a copy of the file as it was."""
     db.execute("BEGIN IMMEDIATE")
     if _version(db) < VERSION:  # another process may have done it while this one waited
-        copies = path().parent / "copies"
-        copies.mkdir(exist_ok=True)
-        name = f"ecole-{datetime.now():%Y-%m-%d-%H%M%S}-v{_version(db)}.db"
-        # Read by another connection: backup() waits for ever on one that is in the middle of a change.
-        with closing(sqlite3.connect(path())) as before, closing(sqlite3.connect(copies / name)) as copy:
-            before.backup(copy)
+        copy(f"v{_version(db)}")
     if _version(db) == 1:
         db.execute("ALTER TABLE lines ADD COLUMN morning INTEGER NOT NULL DEFAULT 0 CHECK (morning IN (0, 1))")
         db.execute("PRAGMA user_version = 2")
@@ -79,6 +92,11 @@ def _upgrade(db):
         db.execute("UPDATE lines SET level_id = old_level_id")
         db.execute("ALTER TABLE lines DROP COLUMN old_level_id")
         db.execute("PRAGMA user_version = 4")
+    if _version(db) == 4:
+        db.execute("ALTER TABLE subjects ADD COLUMN edge_rule INTEGER NOT NULL DEFAULT 0 CHECK (edge_rule IN (0, 1))")
+        db.execute("UPDATE subjects SET edge_rule = 1 WHERE edge <> 'off'")
+        db.execute("INSERT OR IGNORE INTO school VALUES ('director', '')")
+        db.execute("PRAGMA user_version = 5")
     db.execute("COMMIT")
 
 

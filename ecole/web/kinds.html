@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>أنواع الأساتذة</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="list">
+<header>
+<h1>القواعد</h1>
+<nav class="tabs"><a href="rules.html">القواعد</a><a href="kinds.html" aria-current="page">أنواع الأساتذة</a></nav>
+<button class="button reset" data-reset="rules">العودة إلى القيم الأصلية</button>
+<a class="button" href="settings.html">الإعدادات</a>
+</header>
+<main></main>
+<script src="app.js"></script>
+<script src="table.js"></script>
+<script>
+load("settings/kinds").then(({ rows }) => showList({
+  table: "kinds",
+  source: "settings/kinds",
+  rows,
+  addText: "إضافة نوع",
+  columns: [
+    { title: "النوع", field: "name" },
+    { title: "لكل أستاذ", field: "homeroom", options: [{ id: 0, name: "عدة أفواج" }, { id: 1, name: "فوج واحد" }] },
+    { title: "يدرّس", text: row => row.subjects, none: "لا شيء. اختر مواده في صفحة المواد" },
+    { title: "الأساتذة", text: row => row.teachers, none: "لا يوجد" },
+  ],
+}));
+</script>
+</body>
+</html>
