@@ -3,7 +3,6 @@
 One line, and the name or the switch of a level, are saved as rows by ecole/api.py.
 """
 import math
-import sqlite3
 from contextlib import closing
 
 from ecole import api, db
@@ -15,6 +14,9 @@ FITS = "مناسب"
 MISSING = "ينقص {hours}"
 TOO_MANY = "يزيد {hours}"
 NO_TIMES = "بدون أوقات"
+# The same, for the page of the times: there the time is what he changes.
+SHORT = "الوقت أقصر من الحصص: {hours}"
+LONG = "الوقت أطول من الحصص: {hours}"
 SLOW = "إنشاء التوقيت يصبح أبطأ (مرتين إلى 3 مرات)، لأن عدة مستويات فيها حصص مدتها {lengths} دقيقة."
 SLOW_FROM = 3  # levels: with 40 and 50 minutes in one or two levels no difference was measured
 
@@ -26,20 +28,13 @@ def answer(method, parts, body=None, sure=False):
             return page(con)
         if method != "POST" or len(parts) != 1 or parts[0] not in ACTIONS:
             raise api.Refused(404, api.UNKNOWN)
-        try:
-            with con:
-                con.execute("BEGIN IMMEDIATE")
-                added = ACTIONS[parts[0]](con, body, sure)
-        except sqlite3.IntegrityError as error:
-            raise api.Refused(409, api.why(str(error))) from error
-        except (sqlite3.ProgrammingError, OverflowError, UnicodeError) as error:
-            raise api.Refused(400, api.INCOMPLETE) from error
+        added = api.run(ACTIONS[parts[0]], con, body, sure)
         return page(con) | {"added": added}
 
 
 def page(con):
     """levels: id, name, has_timetable, total, lines (how many), fits, slow (a sentence, or None),
-               shifts: [{name, time, text, fits, used (whether a group has this shift)}]
+               shifts: [{name, time, text, of_time (text, for ecole/times.py), fits, used (whether a group has this shift)}]
     rows: the lines of all levels, those of one subject together. subject: only in the first of them
     subjects: id, name, color"""
     def rows(sql):
@@ -90,9 +85,11 @@ def _minutes(lines):
 
 
 def _shift(name, total, time, used):
-    text = (NO_TIMES if not time else FITS if total == time
-            else (MISSING if total < time else TOO_MANY).format(hours=api.hours(abs(time - total))))
-    return {"name": name, "time": api.hours(time), "text": text, "fits": time > 0 and total == time, "used": used}
+    def text(less, more):
+        return (NO_TIMES if not time else FITS if total == time
+                else (less if total < time else more).format(hours=api.hours(abs(time - total))))
+
+    return {"name": name, "time": api.hours(time), "text": text(MISSING, TOO_MANY), "of_time": text(LONG, SHORT), "fits": time > 0 and total == time, "used": used}
 
 
 def _add_level(con, body, sure):
@@ -130,12 +127,12 @@ def _copy_lines(con, source, target):
                 [target, source])
 
 
-def _order(con, body, sure):
-    """body: the ids of all levels, in their new order."""
-    ids = [row["id"] for row in con.execute("SELECT id FROM levels")]
+def order(con, table, body):
+    """body: the ids of all rows, in their new order."""
+    ids = [row["id"] for row in con.execute(f"SELECT id FROM {table}")]
     if not isinstance(body, list) or not all(type(id) is int for id in body) or sorted(body) != sorted(ids):
         raise api.Refused(409, api.STALE)
-    con.executemany("UPDATE levels SET pos = ? WHERE id = ?", enumerate(body, 1))
+    con.executemany(f"UPDATE {table} SET pos = ? WHERE id = ?", enumerate(body, 1))
 
 
 def _name(con, level):
@@ -145,4 +142,4 @@ def _name(con, level):
     return row["name"]
 
 
-ACTIONS = {"level": _add_level, "copy": _copy, "order": _order}
+ACTIONS = {"level": _add_level, "copy": _copy, "order": lambda con, body, sure: order(con, "levels", body)}

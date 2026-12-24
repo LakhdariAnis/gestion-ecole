@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>الأوقات</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="list hours times">
+<header>
+<h1>الأوقات</h1>
+<nav class="tabs"><a href="times.html" aria-current="page">أوقات الدراسة</a><a href="days.html">الأيام والدوام</a></nav>
+<a class="button" href="settings.html">الإعدادات</a>
+</header>
+<main>
+<nav class="levels" aria-label="المستويات"><ul id="levels"></ul></nav>
+<section id="level" hidden>
+<div class="tools">
+<div class="types" id="shifts" role="group" aria-label="الدوام"></div>
+<button class="button" id="move">تأخير أو تقديم الأوقات</button>
+</div>
+<div class="scroll">
+<table>
+<thead><tr><th>اليوم</th><th>الفترة الصباحية</th><th>الاستراحة</th><th>الفترة المسائية</th><th>المدة</th><td></td></tr></thead>
+<tbody id="days"></tbody>
+</table>
+</div>
+<ul class="totals" id="totals" aria-live="polite"></ul>
+<ul class="messages" id="messages"></ul>
+</section>
+<p class="empty" id="nothing" hidden></p>
+</main>
+<script src="app.js"></script>
+<script src="times.js"></script>
+</body>
+</html>

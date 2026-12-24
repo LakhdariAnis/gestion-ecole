@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>الأيام والدوام</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="list days">
+<header>
+<h1>الأوقات</h1>
+<nav class="tabs"><a href="times.html">أوقات الدراسة</a><a href="days.html" aria-current="page">الأيام والدوام</a></nav>
+<a class="button" href="settings.html">الإعدادات</a>
+</header>
+<ul class="messages" id="messages"></ul>
+<main>
+<section id="days" aria-label="الأيام"></section>
+<section id="shifts" aria-label="الدوام"></section>
+</main>
+<script src="app.js"></script>
+<script src="table.js"></script>
+<script>
+const place = id => document.getElementById(id);
+
+function showMessages({ messages }) {
+  place("messages").replaceChildren(...messages.map(text => {
+    const line = document.createElement("li");
+    line.append(element("p", "stop", text));
+    return line;
+  }));
+}
+
+load("times/days").then(data => {
+  showMessages(data);
+  showList({
+    table: "days",
+    source: "times/days",
+    pick: data => data.days,
+    place: place("days"),
+    rows: data.days,
+    addText: "إضافة يوم",
+    start: () => ({ active: 1 }),
+    onData: showMessages,
+    onMove: ids => api("POST", "times/order", ids),
+    columns: [
+      { title: "اليوم", field: "name" },
+      { title: "يوم دراسة", field: "active", type: "check" },
+    ],
+  });
+  showList({
+    table: "shifts",
+    source: "times/shifts",
+    pick: data => data.shifts,
+    place: place("shifts"),
+    rows: data.shifts,
+    addText: "إضافة دوام",
+    onData: showMessages,
+    columns: [
+      { title: "الدوام", field: "name" },
+      { title: "الأفواج", text: row => row.groups, none: "لا يوجد" },
+    ],
+  });
+});
+</script>
+</body>
+</html>

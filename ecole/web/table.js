@@ -1,4 +1,4 @@
-// The list of the pages teachers, groups, rooms, hours and subjects. A change in a box is saved at once.
+// The list of the pages teachers, groups, rooms, hours, subjects, and days and shifts. A change in a box is saved at once.
 // Tab or Enter saves a name, Esc puts the old one back.
 "use strict";
 
@@ -8,9 +8,9 @@ const MOST_AT_ONCE = 50;
 const plain = text => text.replace(/[\u064B-\u0652\u0640]/g, "").replace(/[أإآ]/g, "ا").replace(/ى/g, "ي").replace(/ة/g, "ه");
 
 // table, rows: what GET list/<table> gave
-// source: another address that gives the rows. onData: called with its answer after every change
+// source: another address that gives the rows, and pick(answer): where they are in it. onData: called with its answer after every change
 // columns: title, and one of
-//   field             a text box. type: "number" or "color". hint: shown in the empty box.
+//   field             a text box. type: "number", "color" or "check" (1 or 0). hint: shown in the empty box.
 //                     The first text box is the name of the row
 //   field, options    a choice of {id, name}. isFixed: only in a new row. when(row): whether the row has it
 //   text(row), none   to read only, and what to show when it is empty. With isFixed: instead of the name of the choice
@@ -19,9 +19,10 @@ const plain = text => text.replace(/[\u064B-\u0652\u0640]/g, "").replace(/[أإ�
 // start(rows): the first values of a new row, from the rows on show
 // propose(row, rows): a name for a new row
 // nextNames(rows, count): new rows are saved at once with these names, several at a time
+// onMove(ids): buttons that change the order of the rows. It saves the ids in their new order
 // place: where the list is. Gives back choose(id, rows): show the rows of this type
-function showList({ table, rows, addText, columns, filter, hasSearch, propose, nextNames, start,
-                    source = "list/" + table, onData, place = document.querySelector("main") }) {
+function showList({ table, rows, addText, columns, filter, hasSearch, propose, nextNames, start, onMove,
+                    source = "list/" + table, onData, pick = data => data.rows, place = document.querySelector("main") }) {
   const nameField = columns.find(({ field, options }) => field && !options).field;
   let chosen = null; // the id of the type on show, null: all
   let draft = null; // the new row that is not saved yet
@@ -99,7 +100,7 @@ function showList({ table, rows, addText, columns, filter, hasSearch, propose, n
 
   async function reload() {
     const data = await load(source);
-    rows = data.rows;
+    rows = pick(data);
     onData?.(data);
   }
 
@@ -141,6 +142,15 @@ function showList({ table, rows, addText, columns, filter, hasSearch, propose, n
     } else {
       const button = element("button", "button remove", "حذف");
       button.onclick = () => removeLine(line);
+      if (onMove) buttons.append(...[["▲", "تقديم", -1], ["▼", "تأخير", 1]].map(([sign, title, by]) => {
+        const move = element("button", "button", sign);
+        move.title = title;
+        move.setAttribute("aria-label", `${title} ${row[nameField]}`);
+        move.dataset.often = by;
+        move.disabled = !rows[rows.indexOf(row) + by];
+        move.onclick = () => moveLine(row.id, by);
+        return move;
+      }));
       buttons.append(button);
     }
     return line;
@@ -167,11 +177,12 @@ function showList({ table, rows, addText, columns, filter, hasSearch, propose, n
     if (type) box.className = type;
     if (column.hint) box.placeholder = column.hint;
     if (type === "color") box.type = type;
+    if (type === "check") box.type = "checkbox";
     // Not the type "number" of the browser: there the wheel of the mouse changes the number while he scrolls.
     if (type === "number") box.inputMode = "numeric";
     if (options) box.append(...options.map(option => new Option(option.name, option.id ?? "")));
     box.onchange = () => isNew ? changeDraft(line, column, box) : change(line, column, box);
-    if (!options) {
+    if (!options && type !== "check") {
       box.autocomplete = "off";
       box.onkeydown = event => {
         if (event.key === "Enter") {
@@ -191,13 +202,19 @@ function showList({ table, rows, addText, columns, filter, hasSearch, propose, n
       const isOn = !column.when || column.when(row);
       box.hidden = !isOn;
       dash.hidden = isOn;
-      if (options) box.value = row[field] ?? "";
+      if (options || type === "check") putBack(box, column, row);
       else if (row === old || box.value === String(old[field])) box.value = row[field] ?? ""; // else he is writing in it
     };
   }
 
+  function putBack(box, { field, type }, row) {
+    if (type === "check") box.checked = !!row[field];
+    else box.value = row[field] ?? "";
+  }
+
   function valueOf(box, { options, type }) {
     if (options) return options[box.selectedIndex].id;
+    if (type === "check") return box.checked ? 1 : 0;
     box.value = box.value.trim().replace(/\s+/g, " ");
     if (type !== "number") return box.value;
     // Also the digits of an Arabic keyboard. What is not a number is refused by the server.
@@ -206,7 +223,7 @@ function showList({ table, rows, addText, columns, filter, hasSearch, propose, n
   }
 
   async function change(line, column, box) {
-    const { field, options } = column;
+    const { field, options, type } = column;
     await inTurn(async () => {
       // Read here: Enter and leaving the box both call this, and the second call must find nothing to do.
       const value = valueOf(box, column);
@@ -215,13 +232,13 @@ function showList({ table, rows, addText, columns, filter, hasSearch, propose, n
       try {
         saved = await save(table, { [field]: value }, line.row.id);
       } catch (error) {
-        if (options) box.value = line.row[field] ?? "";
+        if (options || type === "check") putBack(box, column, line.row);
         else box.setAttribute("aria-invalid", "true");
         throw error;
       }
       box.removeAttribute("aria-invalid");
       if (!saved) {
-        box.value = line.row[field] ?? "";
+        putBack(box, column, line.row);
         return;
       }
       await reload();
@@ -317,6 +334,23 @@ function showList({ table, rows, addText, columns, filter, hasSearch, propose, n
     box.focus();
     box.select();
   };
+
+  async function moveLine(id, by) {
+    await inTurn(async () => {
+      const ids = rows.map(row => row.id);
+      const at = ids.indexOf(id);
+      if (!ids[at + by]) return;
+      [ids[at], ids[at + by]] = [ids[at + by], ids[at]];
+      try {
+        await onMove(ids);
+      } finally {
+        await reload();
+        drawAll();
+      }
+      const line = [...body.rows].find(line => line.row.id === id);
+      (line.querySelector(`[data-often="${by}"]:enabled`) ?? line.querySelector("[data-often]:enabled")).focus();
+    });
+  }
 
   // Awaited here, so that a refusal reaches the page and is shown.
   async function inTurnOrShow(job) { await inTurn(job); }

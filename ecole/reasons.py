@@ -18,7 +18,7 @@ from ecole.api import hours
 class Reason(NamedTuple):
     level: str  # 'stop' or 'warning'
     sentence: str
-    page: str  # that fixes it: teachers, groups, links, hours, times, rules, generate or timetable
+    page: str  # that fixes it: teachers, groups, links, hours, times, days, rules, generate or timetable
     groups: tuple = ()  # the ids of the groups to change, for the page links
 
 
@@ -32,6 +32,10 @@ SENTENCES = {
     "hours": ("stop", "hours", "{level}: مجموع الحصص {hours}، لكن وقت {shift} {time}. "
                                "الحل: صحّح عدد الحصص أو مدتها، أو صحّح الأوقات."),
     "times": ("stop", "times", "{level}: مجموع الحصص {hours}، لكن وقت {shift} {time}. الحل: صحّح أوقات هذا الدوام."),
+    "day_off": ("stop", "days", "{days} ليس يوم دراسة الآن، فالوقت لا يكفي لحصص: {levels}. "
+                                "الحل: أرجعه يوم دراسة، أو أضف وقتا في الأيام الأخرى، أو أنقص الحصص."),
+    "days_off": ("stop", "days", "{days} ليست أيام دراسة الآن، فالوقت لا يكفي لحصص: {levels}. "
+                                 "الحل: أرجعها أيام دراسة، أو أضف وقتا في الأيام الأخرى، أو أنقص الحصص."),
     "same_room": ("stop", "links", "{room}: فيها {a} و{b} معا يوم {day} من {start} إلى {end}. "
                                    "الحل: غيّر حجرة أحد الفوجين أو دوامه."),
     "same_room_often": ("stop", "links", "{room}: فيها {a} و{b} معا يوم {day} من {start} إلى {end}، وفي أوقات أخرى. "
@@ -116,21 +120,26 @@ def find(con):
         return {row["id"]: row for row in rows(f"SELECT * FROM {table} ORDER BY id")}
 
     levels, shifts, subjects, kinds = map(by_id, ("levels", "shifts", "subjects", "kinds"))
-    days = {d["id"]: d["name"] for d in rows("SELECT * FROM days WHERE active ORDER BY pos, id")}
+    days, groups, blocks = _times(con)
     links = {(k["group_id"], k["kind_id"]): k["teacher_id"] for k in rows("SELECT * FROM links")}
-    groups = rows("""SELECT g.*, l.name || ' ' || g.name AS title, l.has_timetable FROM groups g
-                     JOIN levels l ON l.id = g.level_id ORDER BY l.pos, g.id""")
-    lines, blocks = defaultdict(list), defaultdict(list)
+    lines = defaultdict(list)
     for n in rows("SELECT * FROM lines ORDER BY id"):
         lines[n["level_id"]].append(n)
-    for b in rows("SELECT * FROM blocks ORDER BY start"):
-        if b["day_id"] in days:
-            blocks[b["level_id"], b["shift_id"]].append(b)
     timed = [g for g in groups if g["has_timetable"]]
 
     found = [] if timed else [reason("nothing")]
-    found += _missing(groups, timed, levels, shifts, subjects, kinds, links, lines, blocks)
-    found += _hours(timed, levels, shifts, lines, blocks)
+    off = _days_off(con, groups, lines, blocks)
+    if off:
+        names, short = off
+        found.append(reason("day_off" if len(names) == 1 else "days_off", days=_names(names),
+                            levels=_names(dict.fromkeys(levels[g["level_id"]]["name"] for g in groups
+                                                          if (g["level_id"], g["shift_id"]) in short))))
+        groups_left = [g for g in groups if (g["level_id"], g["shift_id"]) not in short]
+    else:
+        groups_left = groups
+    found += _missing(groups, timed, subjects, kinds, links, lines)
+    found += _no_times(groups_left, levels, shifts, blocks)
+    found += _hours([g for g in groups_left if g["has_timetable"]], levels, shifts, lines, blocks)
     found += _rooms(groups, by_id("rooms"), days, blocks)
     found += _sessions(timed, levels, shifts, subjects, rows("SELECT * FROM pairs ORDER BY id"), lines, blocks)
     found += _homeroom(groups, by_id("teachers"), kinds, links)
@@ -138,7 +147,44 @@ def find(con):
     return sorted(found, key=lambda r: r.level != "stop")
 
 
-def _missing(groups, timed, levels, shifts, subjects, kinds, links, lines, blocks):
+def shared_rooms(con):
+    """Only the groups that are in one room at the same time."""
+    days, groups, blocks = _times(con)
+    rooms = {row["id"]: row for row in con.execute("SELECT * FROM rooms ORDER BY id")}
+    return list(_rooms(groups, rooms, days, blocks))
+
+
+def _times(con):
+    """The study days {id: name}, the groups, and the times {(level, shift): [block]} of the study days."""
+    days = {d["id"]: d["name"] for d in con.execute("SELECT * FROM days WHERE active ORDER BY pos, id")}
+    groups = [dict(g) for g in con.execute("""
+        SELECT g.*, l.name || ' ' || g.name AS title, l.has_timetable FROM groups g
+        JOIN levels l ON l.id = g.level_id ORDER BY l.pos, g.id""")]
+    blocks = defaultdict(list)
+    for b in con.execute("SELECT * FROM blocks ORDER BY start"):
+        if b["day_id"] in days:
+            blocks[b["level_id"], b["shift_id"]].append(dict(b))
+    return days, groups, blocks
+
+
+def _days_off(con, groups, lines, blocks):
+    """The days that are switched off, if their times are just what is missing: (names, {(level, shift)}), or None."""
+    names, minutes = defaultdict(list), Counter()
+    used = {(g["level_id"], g["shift_id"]): g["has_timetable"] for g in groups}
+    for b in con.execute("SELECT b.*, d.name FROM blocks b JOIN days d ON d.id = b.day_id WHERE NOT d.active ORDER BY d.pos, d.id"):
+        key = b["level_id"], b["shift_id"]
+        if key in used:
+            names[key].append(b["name"])
+            minutes[key] += b["end"] - b["start"]
+    short = set()
+    for key, off in minutes.items():
+        time = sum(b["end"] - b["start"] for b in blocks.get(key, ()))
+        if not time or used[key] and time + off == sum(n["minutes"] * n["count"] for n in lines[key[0]]):
+            short.add(key)
+    return (list(dict.fromkeys(name for key in names if key in short for name in names[key])), short) if short else None
+
+
+def _missing(groups, timed, subjects, kinds, links, lines):
     for k, kind in kinds.items():
         without = [g for g in timed if (g["id"], k) not in links
                    and any(subjects[n["subject_id"]]["kind_id"] == k for n in lines[g["level_id"]])]
@@ -147,6 +193,9 @@ def _missing(groups, timed, levels, shifts, subjects, kinds, links, lines, block
     without = [g for g in groups if g["room_id"] is None]
     if without:
         yield reason("room", **_of(without))
+
+
+def _no_times(groups, levels, shifts, blocks):
     without = defaultdict(list)
     for g in groups:
         if not blocks[g["level_id"], g["shift_id"]]:
