@@ -3,10 +3,16 @@ import itertools
 import json
 import os
 import sqlite3
+from contextlib import closing
+from datetime import datetime
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 VERSION = 3
+
+
+class Newer(RuntimeError):
+    """The file was made by a newer version of the program."""
 
 
 def path():
@@ -27,7 +33,7 @@ def connect():
         if _version(db) in (1, 2):
             _upgrade(db)
         if _version(db) != VERSION:
-            raise RuntimeError(f"{file}: schema version {_version(db)}, this program knows {VERSION}")
+            raise Newer(f"{file}: schema version {_version(db)}, this program knows {VERSION}")
         db.autocommit = sqlite3.LEGACY_TRANSACTION_CONTROL
     except BaseException:
         db.close()  # also rolls back a half-made database
@@ -51,8 +57,15 @@ def _create(db):
 
 
 def _upgrade(db):
-    """To version 3."""
+    """To version 3, after a copy of the file as it was."""
     db.execute("BEGIN IMMEDIATE")
+    if _version(db) < VERSION:  # another process may have done it while this one waited
+        copies = path().parent / "copies"
+        copies.mkdir(exist_ok=True)
+        name = f"ecole-{datetime.now():%Y-%m-%d-%H%M%S}-v{_version(db)}.db"
+        # Read by another connection: backup() waits for ever on one that is in the middle of a change.
+        with closing(sqlite3.connect(path())) as before, closing(sqlite3.connect(copies / name)) as copy:
+            before.backup(copy)
     if _version(db) == 1:
         db.execute("ALTER TABLE lines ADD COLUMN morning INTEGER NOT NULL DEFAULT 0 CHECK (morning IN (0, 1))")
         db.execute("PRAGMA user_version = 2")

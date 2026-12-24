@@ -2,6 +2,7 @@ import os
 import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 from unittest import mock
 
@@ -100,7 +101,7 @@ class File(Case):
 
     def test_newer_file_is_refused(self):
         self.db.execute(f"PRAGMA user_version = {db.VERSION + 1}")
-        self.assertRaises(RuntimeError, db.connect)
+        self.assertRaises(db.Newer, db.connect)
 
     def test_file_of_version_1_opens_and_keeps_its_data(self):
         self.db.execute("ALTER TABLE lines DROP COLUMN morning")
@@ -108,11 +109,25 @@ class File(Case):
         self.db.commit()
         self.db.execute("PRAGMA user_version = 1")
         lines = self.one("SELECT count(*) FROM lines")
+        old = self.dump()
         self.db.close()
         self.db = self.open()
+        self.open()  # makes no second copy
+        copy, = (db.path().parent / "copies").iterdir()
+        with closing(sqlite3.connect(copy)) as con:
+            self.assertEqual(con.execute("PRAGMA user_version").fetchone()[0], 1)
+            self.assertEqual(list(con.iterdump()), old)
         self.assertEqual(self.one("PRAGMA user_version"), db.VERSION)
         self.assertEqual(self.one("SELECT count(*) FROM lines WHERE morning = 0"), lines)
         self.assertEqual(self.one("SELECT value FROM school WHERE key = 'solver_seconds'"), "60")
+
+    def test_no_upgrade_without_a_copy(self):
+        self.db.execute("PRAGMA user_version = 2")
+        self.db.close()
+        (db.path().parent / "copies").write_text("a file in the place of the folder", encoding="utf-8")
+        self.assertRaises(OSError, db.connect)
+        with closing(sqlite3.connect(db.path())) as con:
+            self.assertEqual(con.execute("PRAGMA user_version").fetchone()[0], 2)
 
     def test_failed_creation_leaves_no_half_school(self):
         self.db.close()

@@ -105,7 +105,8 @@ class Generator:
                 low["creationflags"] = subprocess.BELOW_NORMAL_PRIORITY_CLASS | subprocess.CREATE_NO_WINDOW
             self.process = subprocess.Popen(
                 [sys.executable, *COMMAND, "--server", "--seconds", str(self.seconds)],
-                stdin=subprocess.PIPE, stdout=subprocess.PIPE, encoding="utf-8", cwd=db.HERE.parent,
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=sys.stderr, encoding="utf-8",
+                cwd=db.HERE.parent,
                 env={**os.environ, "ECOLE_DATA": str(db.path().parent.resolve())}, **low)
             if os.name != "nt":
                 os.setpriority(os.PRIO_PROCESS, self.process.pid, 10)
