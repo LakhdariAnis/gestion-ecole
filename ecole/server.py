@@ -9,6 +9,7 @@ from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 from ecole import api, db, links
+from ecole.generate import Generator
 
 HOST = "127.0.0.1"
 WEB = Path(__file__).resolve().parent / "web"
@@ -28,9 +29,8 @@ class Server(ThreadingHTTPServer):
     # On Windows this option lets two programs share one port.
     allow_reuse_address = os.name != "nt"
     idle = 0  # seconds without a call
-    solver = None  # the running solver process, a subprocess.Popen
-
     def __init__(self, port):
+        self.generator = Generator()
         super().__init__((HOST, port), Handler)
 
     def server_bind(self):
@@ -44,7 +44,7 @@ class Server(ThreadingHTTPServer):
             # Counted in steps, not read from a clock: the sleep of the PC must not count.
             time.sleep(step)
             self.idle += step
-            if self.solver and self.solver.poll() is None:
+            if self.generator.running():
                 self.idle = 0
 
 
@@ -75,7 +75,10 @@ class Handler(BaseHTTPRequestHandler):
             body = self.body() if self.command in ("POST", "PUT") else None
             if parts[0] == "distribution":
                 return 200, links.answer(self.command, parts[1:], body)
-            return 200, api.answer(self.command, parts, body, urlsplit(self.path).query == "sure=1")
+            sure = urlsplit(self.path).query == "sure=1"
+            if parts[0] == "generate":
+                return 200, self.server.generator.answer(self.command, parts[1:], body, sure)
+            return 200, api.answer(self.command, parts, body, sure)
         except api.Refused as refused:
             return refused.status, {refused.key: str(refused)}
         except Exception:

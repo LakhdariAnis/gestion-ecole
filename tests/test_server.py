@@ -1,7 +1,5 @@
 import http.client
 import json
-import subprocess
-import sys
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from unittest import mock
@@ -260,7 +258,7 @@ class Home(Web):
 class Pages(Web):
     def test_files(self):
         for path, kind in (("/", "text/html"), ("/teachers.html", "text/html"), ("/groups.html", "text/html"),
-                           ("/rooms.html", "text/html"), ("/links.html", "text/html"),
+                           ("/rooms.html", "text/html"), ("/links.html", "text/html"), ("/generate.html", "text/html"), ("/generate.js", "text/javascript"),
                            ("/links.js", "text/javascript"), ("/table.js", "text/javascript"), ("/style.css", "text/css"), ("/app.js", "text/javascript")):
             answer, raw = self.raw("GET", path)
             self.assertEqual((answer.status, answer.headers.get_content_type()), (200, kind))
@@ -299,14 +297,8 @@ class Running(Web):
         self.assertEqual(sum(naps), 9 * 5 + 5 + 175)  # the call in the 10th nap starts the 3 minutes again
 
     def test_does_not_end_while_the_solver_runs(self):
-        self.server.solver = subprocess.Popen([sys.executable, "-c", "input()"], stdin=subprocess.PIPE)
         naps = []
-
-        def nap(seconds):
-            naps.append(seconds)
-            if len(naps) == 100:
-                self.server.solver.communicate(b"\n")
-
-        with mock.patch("ecole.server.time.sleep", nap):
+        with (mock.patch("ecole.server.time.sleep", naps.append),
+              mock.patch.object(self.server.generator, "running", lambda: len(naps) < 100)):
             self.server.wait_until_unused()
-        self.assertGreater(len(naps), 100)
+        self.assertEqual(sum(naps), 99 * 5 + 180)

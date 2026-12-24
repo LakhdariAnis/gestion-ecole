@@ -1,0 +1,98 @@
+// The page إنشاء التوقيت. The server runs the solver; this page only asks every second where it is.
+"use strict";
+
+const place = id => document.getElementById(id);
+
+const FIRST = ["", "shared"]; // the phases of the first step, see ecole/solve.py
+
+function show(state) {
+  const wasRunning = !place("running").hidden;
+  place("running").hidden = !state.running;
+  place("ready").hidden = state.running;
+  if (state.running) return showRunning(state);
+  showReady(state);
+  if (!wasRunning) return;
+  if (state.cancelled) say("تم الإلغاء. لم يتغير التوقيت.");
+  (state.made ? place("made") : place("start")).focus();
+}
+
+function showRunning({ phase, full, seconds, limit }) {
+  place("seconds").textContent = seconds;
+  const now = phase === "why" ? "لم نجد توقيتا كاملا. نبحث الآن عن السبب."
+    : full ? "يوجد توقيت كامل. نبحث الآن عن توقيت أحسن. يمكنك أن تنتظر أو أن تكتفي بهذه النتيجة."
+    : `جار العمل. المدة القصوى للبحث: ${limit}.`;
+  if (place("now").textContent !== now) place("now").textContent = now; // so that it is read aloud only once
+  place("enough").hidden = !full;
+  place("steps").hidden = phase === "why";
+  const step = full ? 2 : FIRST.includes(phase) ? 0 : 1;
+  [...place("steps").children].forEach((item, at) => {
+    item.className = at < step ? "done" : "";
+    if (at === step) item.setAttribute("aria-current", "step");
+    else item.removeAttribute("aria-current");
+  });
+}
+
+function line({ level, sentence, page, soon }) {
+  const item = element(page ? "a" : "p", level, sentence + " ");
+  if (page) {
+    item.href = page;
+    item.append(element("b", "", "افتح الصفحة"));
+  }
+  if (soon) item.append(element("i", "", "(هذه الصفحة قريبا)"));
+  return item;
+}
+
+function showReady({ made, wishes, old, found, checks, longer }) {
+  place("made").hidden = place("sheets").hidden = !made;
+  place("made").textContent = made ?? "";
+  const items = [...found, ...checks].map(line);
+  if (old) items.push(element("p", "warning", old));
+  if (made && wishes.length) {
+    items.push(element("p", "warning", `قواعد مفضلة لم نستطع احترامها: ${wishes.length}`));
+    items.push(...wishes.map(text => element("p", "plain", text)));
+  }
+  if (!made && !items.length) items.push(element("p", "fine", "كل المعلومات جاهزة. اضغط على الزر."));
+  place("messages").replaceChildren(...items.map(item => {
+    const row = document.createElement("li");
+    row.append(item);
+    return row;
+  }));
+  place("messages").hidden = !items.length;
+
+  const start = place("start");
+  start.disabled = checks.some(({ level }) => level === "stop");
+  start.textContent = made ? "إنشاء التوقيت من جديد" : "إنشاء التوقيت";
+  // One main button: after a timetable is made, that is عرض وطباعة.
+  start.classList.toggle("main", !made && !longer);
+  start.classList.toggle("big", !made && !longer);
+  place("longer").hidden = !longer || start.disabled;
+  place("longer").textContent = `المواصلة لمدة أطول (${longer})`;
+  place("longer").classList.toggle("main", !made);
+}
+
+let timer;
+async function follow() {
+  clearTimeout(timer);
+  let state = { running: true };
+  try {
+    state = await load("generate");
+    show(state);
+  } finally {
+    if (state.running) timer = setTimeout(follow, 1000);
+  }
+}
+
+async function press(path, body = {}) {
+  clearTimeout(timer);
+  try {
+    await api("POST", path, body);
+  } finally {
+    await follow();
+  }
+}
+
+place("start").onclick = () => press("generate");
+place("longer").onclick = () => press("generate?sure=1", { longer: true });
+place("enough").onclick = () => press("generate/enough");
+place("cancel").onclick = () => press("generate/cancel");
+follow();

@@ -15,6 +15,7 @@ import math
 import os
 import signal
 import sys
+import threading
 import time
 from collections import Counter, defaultdict
 from contextlib import closing
@@ -24,18 +25,9 @@ from typing import NamedTuple
 from ortools.sat.python import cp_model
 
 from ecole import api, db, reasons
+from ecole.generate import Stopped, read, save
 
-INPUT = ("days", "kinds", "subjects", "pairs", "levels", "lines", "blocks", "groups", "teachers", "links")
 FOUND = (cp_model.OPTIMAL, cp_model.FEASIBLE)
-
-
-class Stopped(Exception):
-    """No new timetable. The reason is 'nothing', 'links', 'hours', 'quick', 'locked', 'impossible', 'time' or 'changed'."""
-
-    def __init__(self, reason, message, group=None, session=None):
-        super().__init__(message)
-        self.reason = reason
-        self.group, self.session = group, session  # id of the group, (day, start) of the locked session
 
 
 class Item(NamedTuple):
@@ -63,12 +55,6 @@ class Group:
     teachers: dict  # subject -> teacher
     pairs: list
     locked: list
-
-
-def read(con):
-    data = {table: [dict(row) for row in con.execute(f"SELECT * FROM {table} ORDER BY rowid")] for table in INPUT}
-    data["locked"] = [dict(row) for row in con.execute("SELECT * FROM sessions WHERE locked ORDER BY id")]
-    return data
 
 
 class School:
@@ -320,11 +306,12 @@ class Filler:
 
 
 class Run:
-    def __init__(self, data, seconds=60, threads=1, seed=1, report=lambda phase, best: None):
+    def __init__(self, data, seconds=60, threads=1, seed=1, report=lambda phase, best, **more: None):
         self.end = time.monotonic() + seconds
         self.school = School(data)
         self.threads, self.seed, self.report = threads, seed, report
         self.possible = set()  # groups that have a timetable when they are alone
+        self.proven = False  # whether more time cannot give a better timetable
 
     def left(self):
         return self.end - time.monotonic()
@@ -351,6 +338,7 @@ class Run:
         while True:
             s, status = self.solver(shared.m, self.left() - 2 * filling)
             if status not in FOUND:
+                self.proven = status == cp_model.INFEASIBLE
                 break
             self.report("groups", cost)
             began = time.monotonic()
@@ -358,8 +346,9 @@ class Run:
             if sessions:
                 filling = time.monotonic() - began
                 best, cost = sessions, sum(s.value(v) for v in shared.cost)
-                self.report("better", cost)
+                self.report("better", cost, sessions=sessions)
                 if cost == 0 or shared.m.has_objective() and status == cp_model.OPTIMAL:
+                    self.proven = True
                     break
                 shared.m.add(sum(shared.cost) < cost)
                 shared.m.minimize(sum(shared.cost))
@@ -491,16 +480,10 @@ def relaxations(data):
         yield "relax_max_per_day", {}, data | {"subjects": [s | {"max_per_day": most} for s in data["subjects"]]}
 
 
-def save(con, data, sessions):
-    """Replace all sessions that are not locked, or change nothing."""
-    with con:
-        con.execute("BEGIN IMMEDIATE")
-        if read(con) != data:
-            raise Stopped("changed", "The school was changed while the timetable was made")
-        con.execute("DELETE FROM sessions WHERE NOT locked")
-        locked = {(s["group_id"], s["line_id"], s["day_id"], s["start"], s["minutes"]) for s in data["locked"]}
-        con.executemany("INSERT INTO sessions (group_id, line_id, day_id, start, minutes) VALUES (?, ?, ?, ?, ?)",
-                        [s for s in sessions if s not in locked])
+def end_with_the_server():
+    """The server holds the other end of stdin: when it ends, however that happens, this process ends too."""
+    os.read(0, 1)  # not sys.stdin: a thread that waits there breaks the normal end of the process
+    os._exit(1)
 
 
 def main():
@@ -508,14 +491,20 @@ def main():
     parser.add_argument("--threads", type=int, default=max(1, min(4, (os.process_cpu_count() or 1) - 1)))
     parser.add_argument("--seconds", type=float, default=60)
     parser.add_argument("--seed", type=int, default=1)
+    parser.add_argument("--server", action="store_true", help="for the web server: print the sessions, save nothing")
     args = parser.parse_args()
     if args.threads < 1 or not args.seconds > 0:
         parser.error("--threads and --seconds must be more than 0")
     sys.stdout.reconfigure(encoding="utf-8")
     signal.signal(signal.SIGINT, signal.SIG_DFL)  # Ctrl+C ends the program at once, also inside a search
     began = time.monotonic()
+    if args.server:
+        # Only now that ortools is loaded: on Windows a thread that waits on stdin can block the loading of a DLL.
+        threading.Thread(target=end_with_the_server, daemon=True).start()
 
-    def report(phase, best, **more):
+    def report(phase, best, sessions=None, **more):
+        if sessions and args.server:
+            more["sessions"] = sessions
         line = {"phase": phase, "best": best, "seconds": round(time.monotonic() - began, 1), **more}
         print(json.dumps(line, ensure_ascii=False), flush=True)
 
@@ -529,15 +518,16 @@ def main():
             if stops:
                 raise Stopped("quick", "The quick checks found what is wrong")
             sessions, best = run.timetable()
-            report("save", best)
-            save(con, data, sessions)
+            if not args.server:
+                report("save", best)
+                save(con, data, sessions)
         except Stopped as stopped:
             if stopped.reason == "impossible":
                 report("why", None)
             found = stops or why(stopped, data, args.seconds, args.threads, args.seed)
             report("stopped", None, reason=stopped.reason, message=str(stopped), reasons=[r._asdict() for r in found])
             return 1
-        report("done", best, groups=len(run.school.groups))
+        report("done", best, groups=len(run.school.groups), proven=run.proven)
 
 
 if __name__ == "__main__":

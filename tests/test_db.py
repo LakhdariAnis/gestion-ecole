@@ -104,12 +104,15 @@ class File(Case):
 
     def test_file_of_version_1_opens_and_keeps_its_data(self):
         self.db.execute("ALTER TABLE lines DROP COLUMN morning")
+        self.db.execute("DELETE FROM school WHERE key = 'solver_seconds'")
+        self.db.commit()
         self.db.execute("PRAGMA user_version = 1")
         lines = self.one("SELECT count(*) FROM lines")
         self.db.close()
         self.db = self.open()
         self.assertEqual(self.one("PRAGMA user_version"), db.VERSION)
         self.assertEqual(self.one("SELECT count(*) FROM lines WHERE morning = 0"), lines)
+        self.assertEqual(self.one("SELECT value FROM school WHERE key = 'solver_seconds'"), "60")
 
     def test_failed_creation_leaves_no_half_school(self):
         self.db.close()
