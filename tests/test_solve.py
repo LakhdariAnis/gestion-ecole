@@ -6,7 +6,7 @@ import time
 from collections import Counter
 from unittest import mock
 
-from ecole import solve
+from ecole import assign, solve
 from ecole.check import check
 from tests.test_check import CALC, GREEK, LATIN, MUSIC, READ, Tiny
 from tests.test_db import Case
@@ -231,32 +231,12 @@ class Solve(Tiny):
         self.assertEqual((stopped.returncode, json.loads(stopped.stdout)["reason"]), (1, "links"))
 
 
-def link(con):
-    """Rooms and shared teachers for the starting values, as step 104 will give them."""
-    with con:
-        load = Counter()
-        for group, kind, minutes in con.execute("""
-                SELECT g.id, s.kind_id, sum(n.minutes * n.count) FROM groups g JOIN lines n USING (level_id)
-                JOIN subjects s ON s.id = n.subject_id JOIN kinds k ON k.id = s.kind_id
-                WHERE NOT k.homeroom GROUP BY 1, 2 ORDER BY 3 DESC, 1""").fetchall():
-            teacher = min((t["id"] for t in con.execute("SELECT id FROM teachers WHERE kind_id = ?", [kind])),
-                          key=lambda t: (load[t], t))
-            load[teacher] += minutes
-            con.execute("INSERT INTO links (group_id, kind_id, teacher_id) VALUES (?, ?, ?)", (group, kind, teacher))
-        for group in con.execute("SELECT id FROM groups ORDER BY id").fetchall():
-            con.execute("""
-                UPDATE groups SET room_id = (SELECT min(r.id) FROM rooms r WHERE NOT EXISTS (
-                    SELECT 1 FROM groups o JOIN blocks a ON a.level_id = o.level_id AND a.shift_id = o.shift_id
-                    JOIN blocks b ON b.level_id = groups.level_id AND b.shift_id = groups.shift_id AND b.day_id = a.day_id
-                    WHERE o.room_id = r.id AND a.start < b.end AND b.start < a.end)) WHERE id = ?""", [group["id"]])
-
-
 class RealSchool(Case):
     SEEDS = (1, 2, 3)
 
     def test_three_seeds_side_by_side(self):
         """The starting values, one thread each. Prints seconds and memory."""
-        link(self.db)
+        assign.assign(self.db, save=True)
         folder = solve.db.path().parent
         self.db.close()
         code = """if True:
