@@ -21,6 +21,10 @@ class Broken(NamedTuple):
     detail: str = ""
 
 
+# Rules that the school chooses. All others say that the timetable does not fit the school at all.
+SCHOOL_RULES = {"edge", "max_per_day", "same_day", "alternate", "free_day"}
+
+
 class School:
     """The saved school, read once: the checks run on it without the database, also with sessions in other places."""
 

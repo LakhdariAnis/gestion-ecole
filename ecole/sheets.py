@@ -7,7 +7,7 @@ from contextlib import closing
 
 from ecole import api, db
 from ecole.check import check
-from ecole.generate import OLD
+from ecole.generate import OLD, sentence
 from ecole.reasons import clock
 
 NONE = "لا يوجد توقيت بعد. الحل: أنشئ التوقيت أولا."
@@ -17,11 +17,13 @@ NO_GROUP = "بدون فوج"
 
 def answer():
     """problem: a sentence, or None
+    broken: the rules of the school that are not kept: [{sentence, strict, session or None, teacher or None}]
+    undo: whether there is a move to take back
     school: the texts of the header and the signatures
-    lists: groups, teachers, rooms: [{name: a level or a type, items: [{name, sheet}]}]
+    lists: groups, teachers, rooms: [{name: a level or a type, items: [{id, name, sheet}]}]
 
     The sheet of a group, and of a teacher with one group (see _week):
-        title, level, shift, teacher, usual, days, width, gaps, table, total
+        group (its id), title, level, shift, teacher, usual, days, width, gaps, table, total
         own: only for a teacher: the hours that are not of other teachers
     The sheet of a shared teacher and of a room (see _clock):
         name, kind, hours, axis, days
@@ -45,7 +47,7 @@ def _answer(con):
                      FROM groups g JOIN levels l ON l.id = g.level_id JOIN shifts s ON s.id = g.shift_id
                      LEFT JOIN rooms r ON r.id = g.room_id ORDER BY l.pos, g.id""")
     sessions = defaultdict(list)
-    for s in rows("""SELECT s.group_id, s.day_id, s.start, s.minutes, s.start + s.minutes AS end, n.subject_id,
+    for s in rows("""SELECT s.id, s.locked, s.group_id, s.day_id, s.start, s.minutes, s.start + s.minutes AS end, n.subject_id,
                             CASE n.label WHEN '' THEN j.name ELSE n.label END AS name, j.color, j.kind_id
                      FROM sessions s JOIN lines n ON n.id = s.line_id JOIN subjects j ON j.id = n.subject_id
                      ORDER BY s.start, s.id"""):
@@ -62,7 +64,7 @@ def _answer(con):
         names = [t["name"] for t in teachers if t["homeroom"] and teacher_of.get((group["id"], t["kind_id"])) == t["id"]]
         mine = sessions[group["id"]]
         sheet = {
-            "title": of_name(group["title"]), "level": group["level"], "shift": group["shift"],
+            "group": group["id"], "title": of_name(group["title"]), "level": group["level"], "shift": group["shift"],
             "teacher": teacher["name"] if teacher else "، ".join(names),
             **_week(days, blocks[group["level_id"], group["shift_id"]], mine, teacher and teacher["kind_id"]),
             "table": [{"name": j["name"], "color": j["color"], "other": bool(teacher) and j["kind_id"] != teacher["kind_id"],
@@ -84,7 +86,8 @@ def _answer(con):
         if not mine:
             return None
         several = len({s["name"] for _, s in mine}) > 1
-        cells = [_cell(s, [g["title"], *([s["name"]] if several else []), g["room"] or ""], s["color"]) for g, s in mine]
+        cells = [_cell(s, [g["title"], *([s["name"]] if several else []), g["room"] or ""], s["color"])
+                 | {"id": s["id"], "locked": bool(s["locked"])} for g, s in mine]
         busy = {s["day_id"] for _, s in mine}
         free = set()
         if teacher["free_day"] != "off":
@@ -99,34 +102,44 @@ def _answer(con):
         return {"name": room["name"], "kind": "" if cells else NO_GROUP, "hours": None, **_clock(days, axis, cells, set())}
 
     lists = {
-        "groups": [(g["level"], g["name"], of_group(g)) for g in with_sheet],
+        "groups": [(g["level"], g["id"], g["name"], of_group(g)) for g in with_sheet],
         "teachers": [],
-        "rooms": [("", room["name"], of_room(room)) for room in rows("SELECT id, name FROM rooms ORDER BY id")],
+        "rooms": [("", room["id"], room["name"], of_room(room)) for room in rows("SELECT id, name FROM rooms ORDER BY id")],
     }
     for t in teachers:
         if not t["homeroom"]:
-            lists["teachers"].append((t["kind"], t["name"], of_shared(t)))
+            lists["teachers"].append((t["kind"], t["id"], t["name"], of_shared(t)))
             continue
         his = [g for g in with_sheet if teacher_of.get((g["id"], t["kind_id"])) == t["id"]]
         for g in his:
             name = t["name"] if len(his) == 1 else f"{t['name']} ({g['title']})"
-            lists["teachers"].append((t["kind"], name, of_group(g, t)))
+            lists["teachers"].append((t["kind"], t["id"], name, of_group(g, t)))
 
-    problem = None
+    session_at = {(g["title"], s["day_id"], s["start"]): s["id"] for g in with_sheet for s in sessions[g["id"]]}
+    day_ids = {day["name"]: day["id"] for day in days}
+    # shortcut: two teachers with one name both lead to the first, until the checker gives ids
+    teacher_ids = {t["name"]: t["id"] for t in reversed(teachers) if t["free_day"] != "off"}
+    problem, broken = None, check(con)
     if not any(sessions[g["id"]] for g in with_sheet):
         problem = NONE
-    elif any(b.mode == "strict" for b in check(con)):
+    elif not api.only_school_rules(broken):
         problem = OLD
     return {"problem": problem, "made": problem != NONE,
+            "broken": [] if problem else [
+                {"sentence": sentence(b), "strict": b.mode == "strict",
+                 "session": session_at.get((b.group, day_ids.get(b.day), b.start)),
+                 "teacher": teacher_ids.get(b.teacher) if b.rule == "free_day" else None}
+                for b in sorted(broken, key=lambda b: b.mode != "strict")],
+            "undo": con.execute("SELECT 1 FROM moves").fetchone() is not None,
             "school": {row["key"]: row["value"] for row in rows("SELECT * FROM school")},
             "lists": {key: _by_head(some) for key, some in lists.items()}}
 
 
 def _by_head(some):
     found = {}
-    for head, name, sheet in some:
+    for head, id, name, sheet in some:
         if sheet:
-            found.setdefault(head, []).append({"name": name, "sheet": sheet})
+            found.setdefault(head, []).append({"id": id, "name": name, "sheet": sheet})
     return [{"name": head, "items": items} for head, items in found.items()]
 
 
@@ -168,7 +181,7 @@ def _week(days, blocks, sessions, kind):
     for day in days:
         id = day["id"]
         pieces = _pieces(of_day[id], [s for s in sessions if s["day_id"] == id], kind)
-        found.append({"name": day["name"], "pieces": pieces,
+        found.append({"id": id, "name": day["name"], "pieces": pieces,
                       "band": " و".join(periods(id)) if times[id] and times[id] != times[usual_day] else None})
     return {
         "days": found,
@@ -201,7 +214,7 @@ def _pieces(blocks, sessions, kind):
             pieces.append({"type": "break" if same else "gap", "minutes": start - before[1]})
         piece = {"type": "session" if s else "empty", "minutes": end - start}
         if s:
-            piece |= {"name": s["name"], "length": api.hours(s["minutes"]), "color": s["color"],
+            piece |= {"id": s["id"], "locked": bool(s["locked"]), "start": start, "name": s["name"], "length": api.hours(s["minutes"]), "color": s["color"],
                       "other": kind is not None and s["kind_id"] != kind}
         pieces.append(piece)
         before = start, end
@@ -216,6 +229,6 @@ def _cell(time, texts, color):
 def _clock(days, axis, cells, free):
     """The days along the clock, from axis[0] to axis[1]: what is empty is free time."""
     return {"axis": axis, "hours_shown": [{"start": t, "text": clock(t)} for t in range(axis[0], axis[1] + 1, 60)],
-            "days": [{"name": day["name"], "free": day["id"] in free,
+            "days": [{"id": day["id"], "name": day["name"], "free": day["id"] in free,
                       "cells": sorted((c for c in cells if c["day_id"] == day["id"]), key=lambda c: c["start"])}
                      for day in days]}

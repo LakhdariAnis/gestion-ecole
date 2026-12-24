@@ -42,7 +42,7 @@ function line({ level, sentence, page, soon }) {
   return item;
 }
 
-function showReady({ made, wishes, old, found, checks, longer }) {
+function showReady({ made, wishes, old, locked, found, checks, longer }) {
   place("made").hidden = place("sheets").hidden = !made;
   place("made").textContent = made ?? "";
   const items = [...found, ...checks].map(line);
@@ -52,6 +52,7 @@ function showReady({ made, wishes, old, found, checks, longer }) {
     items.push(...wishes.map(text => element("p", "plain", text)));
   }
   if (!made && !items.length) items.push(element("p", "fine", "كل المعلومات جاهزة. اضغط على الزر."));
+  if (locked) items.unshift(element("p", "plain", locked));
   place("messages").replaceChildren(...items.map(item => {
     const row = document.createElement("li");
     row.append(item);

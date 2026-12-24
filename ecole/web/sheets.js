@@ -9,6 +9,14 @@ let data; // what GET sheets gave: see answer() in ecole/sheets.py
 let list = "groups", at = 0;
 
 const itemsOf = name => data.lists[name].flatMap(head => head.items);
+const sheetNow = () => itemsOf(list)[at].sheet;
+
+// A session can be clicked in تعديل, see move.js. The lock is only for the screen.
+function mark(item, { id, locked }) {
+  if (id === undefined) return; // the hours of a room
+  item.dataset.session = id;
+  if (locked) item.prepend(element("span", "locked", "🔒"));
+}
 
 function box(className, ...children) {
   const made = element("div", className, "");
@@ -76,13 +84,15 @@ function week(sheet) {
   made.append(box("line titles", element("b", "day", "اليوم"),
     box("pieces", ...usual.flatMap((item, index) => index ? [box("gap"), item] : [item]))));
   for (const day of sheet.days) {
-    const pieces = box("pieces", ...day.pieces.map(({ type, minutes, name, length, color, other }) => {
+    const pieces = box("pieces", ...day.pieces.map(piece => {
+      const { type, minutes, name, length, color, other } = piece;
       const item = wide(box(type), minutes);
       if (type === "break") item.append(element("span", "", "استراحة"));
       if (type === "session") {
         item.append(element("b", "", name), element("span", "", length));
         item.classList.toggle("other", other);
         item.style.setProperty("--color", light(color));
+        mark(item, piece);
       }
       return item;
     }));
@@ -91,7 +101,9 @@ function week(sheet) {
     if (drawn.reduce((sum, { minutes }) => sum + minutes, 0) === sheet.width)
       pieces.style.setProperty("--gaps", day.pieces.length - drawn.length);
     const times = day.band ? [element("p", "band", `يوم ${day.name}: ${day.band}`)] : [];
-    made.append(box("line", element("b", "day", day.name), box("content", ...times, pieces)));
+    const row = box("line", element("b", "day", day.name), box("content", ...times, pieces));
+    row.dataset.day = day.id;
+    made.append(row);
   }
   return made;
 }
@@ -107,17 +119,21 @@ function clock({ axis: [from, to], hours_shown, days }) {
   });
   made.append(box("line titles", element("b", "day", "اليوم"), box("pieces", ...marks("hour"))));
   for (const day of days) {
-    const cells = day.cells.map(({ start, minutes, color, time, texts }) => {
+    const cells = day.cells.map(cell => {
+      const { start, minutes, color, time, texts } = cell;
       const [first, ...others] = texts.filter(Boolean);
       const item = box("session", element("span", "", time), element("b", "", first),
         ...others.map(text => element("span", "", text)));
       item.style.right = right(start);
       item.style.width = `${minutes / (to - from) * 100}%`;
       item.style.setProperty("--color", light(color));
+      mark(item, cell);
       return item;
     });
     const free = day.free ? [element("b", "free", "يوم راحة")] : [];
-    made.append(box("line", element("b", "day", day.name), box("pieces", ...(day.free ? [] : marks("mark")), ...cells, ...free)));
+    const row = box("line", element("b", "day", day.name), box("pieces", ...(day.free ? [] : marks("mark")), ...cells, ...free));
+    row.dataset.day = day.id;
+    made.append(row);
   }
   return made;
 }
@@ -177,6 +193,7 @@ function show() {
   if (!all.length) return;
   const sheet = draw(all[at].sheet);
   place("paper").append(sheet);
+  arm();
   fit(sheet);
   // The name of the file when he saves it as PDF.
   document.title = `التوقيت الأسبوعي ${list === "groups" ? all[at].sheet.title : `- ${all[at].name}`}`;

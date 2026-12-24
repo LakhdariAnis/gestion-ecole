@@ -22,6 +22,8 @@ REPLACE = "يوجد توقيت من قبل. كل الحصص غير المثبت�
 MADE = "تم إنشاء توقيت {groups}"
 OLD = "يوجد توقيت، لكنه لم يعد يوافق معلومات المدرسة. الحل: أنشئ التوقيت من جديد."
 
+LOCKED = "عدد الحصص المثبتة: {n}. تبقى في مكانها."
+
 # The rules of the school that check.py says are not kept.
 RULES = {
     "edge": "{group}: {detail} يوم {day} على {time}، وليست في أول الفترة أو آخرها.",
@@ -178,6 +180,7 @@ class Generator:
                 groups = con.execute("""SELECT count(DISTINCT group_id) FROM sessions JOIN groups g ON g.id = group_id
                                         JOIN levels l ON l.id = g.level_id WHERE l.has_timetable""").fetchone()[0]
                 broken = check(con) if groups else []
+                locked = con.execute("SELECT count(*) FROM sessions WHERE locked").fetchone()[0]
             is_right = groups > 0 and all(b.mode == "preferred" for b in broken)
             found = [r for r in self.found if same and r not in checks]
             return {
@@ -185,7 +188,9 @@ class Generator:
                 "cancelled": self.cancelled,
                 "made": MADE.format(groups=api.counted(groups, "groups", groups == 2)) if is_right else None,
                 "wishes": [sentence(b) for b in broken] if is_right else [],
-                "old": OLD if groups and not is_right else None,
+                "old": None if is_right or not groups else
+                       api.rules_broken(broken) if api.only_school_rules(broken) else OLD,
+                "locked": LOCKED.format(n=locked) if locked else None,
                 "found": [_shown(r) for r in found],
                 "checks": [_shown(r) for r in checks],
                 "longer": api.counted(2 * self.seconds, "seconds") if self.longer and same else None,

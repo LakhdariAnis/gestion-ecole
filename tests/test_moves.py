@@ -53,6 +53,10 @@ class Moves(Tiny, Web):
         sentence = "Red A: Music يوم Tre على 10:10، وليست في أول الفترة أو آخرها."
         self.assertEqual((place["grade"], place["force"], place["reasons"]), ("no", True, [sentence]))
         self.asks(moves.FORCE.format(reasons=sentence), "POST", "moves", self.body(music, 3, 610))
+        sheets = self.call("GET", "sheets")[1]
+        self.assertEqual((sheets["problem"], sheets["undo"]), (None, True))
+        self.assertEqual(sheets["broken"], [{"sentence": sentence, "strict": True, "session": music, "teacher": None}])
+        self.assertEqual(self.call("GET", "generate")[1]["old"], api.RULES_BROKEN.format(places="موضع واحد"))
         self.assertEqual([(b.rule, b.mode) for b in check(self.db)], [("edge", "strict")])
         self.change("UPDATE subjects SET edge = 'preferred' WHERE id = 3")
         self.assertEqual(self.places(music)[3, 660]["grade"], "good")
@@ -101,6 +105,7 @@ class Moves(Tiny, Web):
         for what, n in (({"session": latin}, 1), ({"group": 3, "day_id": 3}, 4), ({"group": 3}, 12)):
             self.assertEqual(self.lock(**what), (200, {}))
             self.assertEqual(locked(), n)
+            self.assertEqual(self.call("GET", "generate")[1]["locked"], generate.LOCKED.format(n=n))
             self.assertEqual(self.lock(False, **what), (200, {}))
             self.assertEqual(locked(), 0)
         body = self.body(latin, 3, 610)
@@ -125,8 +130,11 @@ class Moves(Tiny, Web):
                 self.assertNotEqual(*states[-2:])
         for _ in range(moves.KEPT):
             states.pop()
-            self.assertEqual(self.call("POST", "moves/undo", {}), (200, {}))
+            now = self.rows()
+            status, answer = self.call("POST", "moves/undo", {})
+            self.assertEqual(status, 200)
             self.assertEqual(self.rows(), states[-1])
+            self.assertEqual(answer["sessions"], [old[0] for old, new in zip(states[-1], now) if old != new])
         self.assertEqual(len(states), 6)
         self.refuses(409, moves.NOTHING, "POST", "moves/undo", {})
 
@@ -194,6 +202,10 @@ class RealSchool(Case):
                 found = moves.places(School(self.db), session)
                 times.append(time.perf_counter() - began)
             slowest = max(slowest, min(times))
+            others = [id for id, in self.db.execute("SELECT id FROM sessions WHERE id <> ? AND group_id = "
+                                                    "(SELECT group_id FROM sessions WHERE id = ?)", [session, session])]
+            self.assertEqual(sorted(id for place in found for id in place["on"]), sorted(others))
+            self.assertTrue(all(place["on"] and set(place["on"]) <= set(place["with"]) for place in found))
             for place in found:
                 if place["reasons"] == [moves.SAME] or not place["to"]:
                     continue

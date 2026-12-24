@@ -46,6 +46,7 @@ def places(school, session):
     grade: good; warning: a preferred rule is broken; no: not possible
     force: a 'no' that he may still do, after a question
     reasons: sentences
+    on: the ids of the sessions that show this place: each other session of the group shows exactly one
     to: {id: (day, start)} of all sessions that would move"""
     group, chosen = _find(school, session)
     mine = school.sessions[group["id"]]
@@ -66,8 +67,26 @@ def places(school, session):
             found.append({"day_id": s["day_id"], "start": s["start"], "with": [s["id"]], "grade": "no", "force": False,
                           "reasons": [LENGTH.format(minutes=api.hours(s["minutes"]), wanted=api.hours(chosen["minutes"]))],
                           "to": {}})
+    _show_on(found, mine, chosen)
     order = list(school.days)
     return sorted(found, key=lambda p: (order.index(p["day_id"]), p["start"]))
+
+
+def _show_on(found, mine, chosen):
+    """Places of different lengths overlap, but he clicks a session: the one where the chosen session would begin,
+    or end when it goes later in its day, because then the others move up."""
+    of = {}
+    for place in found:
+        day, start = place["day_id"], place["start"]
+        later = place["to"] and day == chosen["day_id"] and start > chosen["start"]
+        edge, at = ("end", start + chosen["minutes"]) if later else ("start", start)
+        of[next(s["id"] for s in mine if s["day_id"] == day and s[edge] == at)] = place
+        place["on"] = []
+    for s in mine:
+        if s is not chosen:
+            place = of.get(s["id"]) or min((p for p in found if s["id"] in p["with"]),
+                                           key=lambda p: ("good", "warning", "no").index(p["grade"]))
+            place["on"].append(s["id"])
 
 
 def _find(school, session):
@@ -199,7 +218,8 @@ def _put(con, rows):
 
 
 def undo(con, body, sure):
-    """Take back the last move. The rules of the school do not matter: it was like this before."""
+    """Take back the last move, and say which sessions went back.
+    The rules of the school do not matter: it was like this before."""
     last = con.execute("SELECT * FROM moves ORDER BY id DESC LIMIT 1").fetchone()
     if not last:
         raise api.Refused(409, NOTHING)
@@ -210,6 +230,7 @@ def undo(con, body, sure):
         raise api.Refused(409, NOT_BACK.format(reasons=" ".join(judged["reasons"])))
     _put(con, rows)
     con.execute("DELETE FROM moves WHERE id = ?", [last["id"]])
+    return {"sessions": [id for id, *_ in rows]}
 
 
 def lock(con, body, sure):
