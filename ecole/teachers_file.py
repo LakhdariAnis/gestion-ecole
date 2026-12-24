@@ -1,4 +1,5 @@
 """The teachers of an Excel file: find their names and types, and save them, all or none."""
+import json
 import re
 import unicodedata
 from contextlib import closing
@@ -13,6 +14,7 @@ MOST_ROWS, MOST_COLUMNS = 2000, 40
 OLD_EXCEL = "افتح الملف في Excel واحفظه بصيغة xlsx ثم أعد المحاولة."
 LOCKED = "هذا الملف محمي بكلمة سر. افتحه في Excel، احذف كلمة السر واحفظه، ثم أعد المحاولة."
 NOT_EXCEL = "هذا الملف ليس ملف Excel، أو هو تالف. اختر ملفا ينتهي اسمه بـ xlsx."
+TOO_BIG = "هذا الملف كبير جدا (أكثر من 5 ميغابايت). احفظ قائمة الأساتذة وحدها في ملف جديد، ثم أعد المحاولة."
 EMPTY = "لا توجد أسماء في هذا الملف. اختر ملفا آخر."
 CHANGED = "تغيرت قائمة الأساتذة بعد فتح الملف، ولم يحفظ شيء. اختر الملف من جديد."
 
@@ -24,6 +26,10 @@ KIND = r"\b(?:ال)?(?:نوع|ماده|تخصص|اختصاص|صفه)\b|\b(?:mati
 NOT_A_NAME = (r"\b(?:ال)?(?:قائمه|مدرسه|موسسه|وزاره|مديريه|جمهوريه|موسم|ابتداييه|مجموع|توقيع|مدير)\b"
               r"|\b(?:liste|ecole|total)\b|^مثال")
 EXAMPLE = "مثال: "
+MODEL_TITLES = ("الاسم واللقب", "النوع")
+MODEL_NAME = "نموذج الأساتذة.xlsx"
+SAVED = "عدد الأساتذة المحفوظين من الملف: {n}."
+LEFT = " بقي في القائمة أساتذة تجريبيون: {n}. احذفهم من صفحة الأساتذة إذا لم تحتج إليهم."
 
 
 def plain(text):
@@ -151,3 +157,95 @@ def people(rows, header, columns, kind, find):
             continue
         found.append((name, text))
     return found
+
+
+def _invented(con):
+    """The teachers that still have a name of the starting values, those with groups first."""
+    names = {t["name"] for t in json.loads((db.HERE / "seed.json").read_text(encoding="utf-8"))["teachers"]}
+    found = [t for t in api.LISTS["teachers"](con)["rows"] if t["name"] in names]
+    return sorted(found, key=lambda t: not t["groups"])
+
+
+def preview(raw, choice):
+    """What the file would add. choice: what he changed himself: sheet, names (one or two columns), kind (-1: none).
+
+    rows: name, text (the type as in the file), kind_id or None, state: new, exists or twice (in the file)"""
+    if any(not re.fullmatch(r"-1|\d{1,3}(,\d{1,3})?", value) for value in choice.values()):
+        raise api.Refused(400, api.INCOMPLETE)
+    pages = sheets(raw)
+    with closing(db.connect()) as con:
+        find = _kind_finder(con)
+        guesses = [guess(rows, find) for _, rows in pages]
+        counts = [len(people(rows, *g[1:], find)) for (_, rows), g in zip(pages, guesses)]
+        if not any(counts):
+            raise api.Refused(409, EMPTY)
+        numbers = {key: [int(n) for n in value.split(",")] for key, value in choice.items()}
+        sheet = numbers.get("sheet", [max(range(len(pages)), key=lambda i: (min(counts[i], guesses[i][0]), counts[i]))])[0]
+        if sheet not in range(len(pages)):
+            raise api.Refused(400, api.INCOMPLETE)
+        rows = pages[sheet][1]
+        _, header, columns, kind = guesses[sheet]
+        columns = numbers.get("names", columns)
+        kind = numbers.get("kind", [-1 if kind is None else kind])[0]
+        existing = {name_key(t["name"]) for t in con.execute("SELECT name FROM teachers")}
+        found, seen = [], set()
+        for name, text in people(rows, header, columns, None if kind < 0 else kind, find):
+            key = name_key(name)
+            state = "exists" if key in existing else "twice" if key in seen else "new"
+            seen.add(key)
+            found.append({"name": name, "text": text, "kind_id": find(text), "state": state})
+        titles = []
+        for c in range(max(map(len, rows), default=0)):
+            cells = [row[c] for row in rows[header or 0:] if c < len(row) and row[c]]
+            if cells:
+                titles.append({"id": c, "name": cells[0][:40]})
+        return {"sheets": [name for name, _ in pages], "sheet": sheet, "columns": titles, "names": columns, "kind": kind,
+                "rows": found, "kinds": [dict(k) for k in con.execute("SELECT id, name FROM kinds ORDER BY id")],
+                "invented": [{key: t[key] for key in ("id", "name", "kind_id", "groups")} for t in _invented(con)]}
+
+
+def save(body):
+    """Add the teachers [{name, kind_id, replaces}], all or none. replaces: the id of an invented teacher or None."""
+    with closing(db.connect()) as con:
+        return api.run(_save, con, body, True)
+
+
+def _save(con, body, sure):
+    if not isinstance(body, list) or not body or not all(
+            isinstance(t, dict) and t.keys() == {"name", "kind_id", "replaces"} and isinstance(t["name"], str)
+            and type(t["kind_id"]) is int and (t["replaces"] is None or type(t["replaces"]) is int) for t in body):
+        raise api.Refused(400, api.INCOMPLETE)
+    invented = {t["id"]: t["kind_id"] for t in _invented(con)}
+    existing = {name_key(t["name"]) for t in con.execute("SELECT name FROM teachers")}
+    for t in body:
+        name, key = _text(t["name"]), name_key(t["name"])
+        if not key:
+            raise api.Refused(400, api.INCOMPLETE)
+        if key in existing or t["replaces"] is not None and invented.pop(t["replaces"], None) != t["kind_id"]:
+            raise api.Refused(409, CHANGED)
+        existing.add(key)
+        if t["replaces"] is None:
+            con.execute("INSERT INTO teachers (name, kind_id) VALUES (?, ?)", [name, t["kind_id"]])
+        else:
+            con.execute("UPDATE teachers SET name = ? WHERE id = ?", [name, t["replaces"]])
+    return {"message": SAVED.format(n=len(body)) + LEFT.format(n=len(invented)) * bool(invented)}
+
+
+def model():
+    """An empty file to fill: the two columns, and one example per type, which people() leaves out."""
+    from openpyxl import Workbook
+    from openpyxl.styles import Font
+    book = Workbook()
+    sheet = book.active
+    sheet.title = "الأساتذة"
+    sheet.sheet_view.rightToLeft = True
+    sheet.append(MODEL_TITLES)
+    with closing(db.connect()) as con:
+        for i, kind in enumerate(con.execute("SELECT name FROM kinds ORDER BY id"), 1):
+            sheet.append((f"{EXAMPLE}الاسم واللقب {i}", kind["name"]))
+    for cell in sheet[1]:
+        cell.font = Font(bold=True)
+        sheet.column_dimensions[cell.column_letter].width = 36
+    file = BytesIO()
+    book.save(file)
+    return file.getvalue()
