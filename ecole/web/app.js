@@ -12,6 +12,7 @@ async function api(method, path, body) {
   try {
     answer = await fetch("/api/" + path, {
       method,
+      keepalive: method !== "GET", // also saved when the page is left at the same moment
       headers: body && { "Content-Type": "application/json" },
       body: body && JSON.stringify(body),
     });
@@ -21,6 +22,9 @@ async function api(method, path, body) {
     throw new Refused(CLOSED);
   }
   showClosed(false);
+  // The server asks before a change that takes something away. The answer null means: he said no.
+  if (data.question)
+    return await ask(data.question, method === "DELETE" ? "حذف" : "نعم") ? api(method, path + "?sure=1", body) : null;
   if (!answer.ok) throw new Refused(data.error);
   return data;
 }
@@ -52,7 +56,8 @@ function say(text, isProblem = false) {
   if (!isProblem) messageTimer = setTimeout(() => { message.textContent = ""; }, 4000);
 }
 
-// Ask before anything that deletes: if (await ask("حذف الحجرة 3؟")) await remove("rooms", 3);
+// Ask before anything that deletes. For teachers, groups and rooms the server gives the question itself.
+// Else: if (await ask("حذف المستوى؟")) await remove("levels", 3);
 function ask(question, yes = "حذف", no = "إلغاء") {
   const dialog = element("dialog", "", "");
   const buttons = element("form", "buttons", "");

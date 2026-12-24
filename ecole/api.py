@@ -13,7 +13,23 @@ UNKNOWN = "هذا الطلب غير معروف. ارجع إلى الصفحة ا�
 INCOMPLETE = "بعض المعلومات ناقصة أو غير صحيحة. راجعها ثم احفظ من جديد."
 GONE = "هذا العنصر لم يعد موجودا. أعد فتح الصفحة لترى القائمة الحالية."
 STALE = "أحد اختياراتك لم يعد موجودا. أعد فتح الصفحة ثم اختر من جديد."
-TEACHER_KIND = "لا يمكن تغيير نوع هذا الأستاذ لأن له {n}. اختر أستاذا آخر مكانه أولا."
+
+# Questions before a change that takes something away.
+REMOVE = "حذف {name}؟"
+REMOVE_GROUP = "حذف الفوج {name}؟"
+AND_TIMETABLE = " يحذف معه توقيته الأسبوعي."
+CHANGE_KIND = "تغيير نوع {name}؟"
+SAME_NAME = "يوجد أستاذ آخر باسم {name}. هل تريد الاسم نفسه لشخصين؟"
+
+# What loses a removed teacher or room: (the groups, how to free them, sentence).
+FREED = {
+    "teachers": ("JOIN links k ON k.group_id = g.id WHERE k.teacher_id = ?",
+                 "DELETE FROM links WHERE teacher_id = ?", " يبقى بدون هذا الأستاذ: {groups}."),
+    "rooms": ("WHERE g.room_id = ?",
+              "UPDATE groups SET room_id = NULL, room_fixed = 0 WHERE room_id = ?", " يبقى بدون حجرة: {groups}."),
+}
+
+NAMED = 4  # the home page names the groups up to this many
 
 # What the database says when it refuses a value, and what the director reads.
 REFUSED = (
@@ -30,8 +46,6 @@ REFUSED = (
 IN_USE = {
     "levels": [("groups", "level_id", "لا يمكن حذف هذا المستوى لأن فيه {n}. احذف الأفواج أولا.")],
     "shifts": [("groups", "shift_id", "لا يمكن حذف هذا الدوام لأن فيه {n}. اختر دواما آخر مكانه أولا.")],
-    "rooms": [("groups", "room_id", "لا يمكن حذف هذه الحجرة لأن فيها {n}. اختر حجرة أخرى مكانها أولا.")],
-    "teachers": [("links", "teacher_id", "لا يمكن حذف هذا الأستاذ لأن له {n}. اختر أستاذا آخر مكانه أولا.")],
     "kinds": [("teachers", "kind_id", "لا يمكن حذف هذا النوع لأن فيه {n}. غيّر نوع الأساتذة أولا."),
               ("subjects", "kind_id", "لا يمكن حذف هذا النوع لأن له {n}. اختر نوعا آخر مكانه أولا.")],
     "subjects": [("lines", "subject_id",
@@ -52,13 +66,22 @@ NOUNS = {
     "days": ("يوم واحد", "يومان", "يوما واحدا", "يومين", "أيام", "يوما", "يوم"),
     "seconds": ("ثانية واحدة", "ثانيتان", "ثانية واحدة", "ثانيتين", "ثوان", "ثانية", "ثانية"),
 }
-NOUNS["links"] = NOUNS["groups"]
 
 
 class Refused(Exception):
+    key = "error"
+
     def __init__(self, status, sentence):
         super().__init__(sentence)
         self.status = status
+
+
+class Question(Refused):
+    """Nothing is saved yet: the page asks, and sends the same call again if the answer is yes."""
+    key = "question"
+
+    def __init__(self, sentence):
+        super().__init__(409, sentence)
 
 
 def counted(n, noun, after_in=False):
@@ -72,11 +95,21 @@ def counted(n, noun, after_in=False):
     return f"{n} {few if n == 0 or 3 <= rest <= 10 else many if rest > 10 else hundred}"
 
 
-def answer(method, parts, body=None):
-    """Answer /api/<table> and /api/<table>/<id>. The id of a row with two keys is written 5-2."""
+def hours(minutes):
+    """As on the sheets: 22 سا و30 د."""
+    whole, rest = divmod(minutes, 60)
+    return " و".join([f"{whole} سا"] * (whole > 0 or not rest) + [f"{rest} د"] * (rest > 0))
+
+
+def answer(method, parts, body=None, sure=False):
+    """Answer /api/<table> and /api/<table>/<id>. The id of a row with two keys is written 5-2.
+
+    sure: the director said yes to the Question that the same call gave before."""
     with closing(db.connect()) as con, con:
         if method == "GET" and parts == ["home"]:
             return home(con)
+        if method == "GET" and len(parts) == 2 and parts[0] == "list" and parts[1] in LISTS:
+            return LISTS[parts[1]](con)
         table, *row_id = parts
         if table not in TABLES or len(row_id) != (method in ("PUT", "DELETE")):
             raise Refused(404, UNKNOWN)
@@ -92,9 +125,18 @@ def answer(method, parts, body=None):
         if row_id and len(ids) != len(keys):
             raise Refused(404, GONE)
         if method == "DELETE":
+            if not sure:
+                _ask_delete(con, table, ids)
+            if table in FREED:
+                con.execute(FREED[table][1], ids)
             return _delete(con, table, where, ids)
 
         values = _values(body, columns)
+        if table == "teachers":
+            if not sure:
+                _ask_same_name(con, ids, values)
+            if con.execute("SELECT 1 FROM kinds WHERE id = ? AND free_day = 'off'", [values.get("kind_id")]).fetchone():
+                values["free_day_id"] = None
         if method == "POST":
             names = ", ".join(f'"{name}"' for name in values)
             sql = f'INSERT INTO "{table}" ({names}) VALUES ({", ".join("?" * len(values))}) RETURNING *'
@@ -103,11 +145,13 @@ def answer(method, parts, body=None):
             values = {name: value for name, value in values.items() if name not in keys}
             if not values:
                 raise Refused(400, INCOMPLETE)
+            if table == "teachers":
+                _change_kind(con, ids, values, sure)
             sql = f'UPDATE "{table}" SET {", ".join(f'"{name}" = ?' for name in values)} WHERE {where} RETURNING *'
         try:
             rows = con.execute(sql, [*values.values(), *ids]).fetchall()
         except sqlite3.IntegrityError as error:
-            raise Refused(409, _why(con, table, ids, values, str(error))) from error
+            raise Refused(409, _why(str(error))) from error
         except (OverflowError, UnicodeError) as error:
             raise Refused(400, INCOMPLETE) from error
         if not rows:
@@ -120,7 +164,46 @@ def _values(body, columns):
         raise Refused(400, INCOMPLETE)
     if not all(value is None or isinstance(value, (str, int, float)) for value in body.values()):
         raise Refused(400, INCOMPLETE)
-    return {name: value.strip() if isinstance(value, str) else value for name, value in body.items()}
+    return {name: " ".join(value.split()) if isinstance(value, str) else value for name, value in body.items()}
+
+
+def _titles(con, rest, ids=()):
+    """The groups with their level, in the order of the school: السنة الأولى أ."""
+    return [row[0] for row in con.execute(f"""SELECT l.name || ' ' || g.name FROM groups g
+        JOIN levels l ON l.id = g.level_id {rest} ORDER BY l.pos, g.id""", ids)]
+
+
+def _lost(con, table, ids):
+    groups = _titles(con, FREED[table][0], ids)
+    return FREED[table][2].format(groups="، ".join(groups)) if groups else ""
+
+
+def _ask_delete(con, table, ids):
+    if table == "groups":
+        for name in _titles(con, "WHERE g.id = ?", ids):
+            timetable = con.execute("SELECT 1 FROM sessions WHERE group_id = ?", ids).fetchone()
+            raise Question(REMOVE_GROUP.format(name=name) + AND_TIMETABLE * bool(timetable))
+    elif table in FREED:
+        for row in con.execute(f'SELECT name FROM "{table}" WHERE id = ?', ids).fetchall():
+            raise Question(REMOVE.format(name=row["name"]) + _lost(con, table, ids))
+
+
+def _change_kind(con, ids, values, sure):
+    """Another type of teacher: the groups have to find another teacher."""
+    old = con.execute("SELECT name, kind_id FROM teachers WHERE id = ?", ids).fetchone()
+    if not old or values.get("kind_id", old["kind_id"]) == old["kind_id"]:
+        return
+    lost = _lost(con, "teachers", ids)
+    if lost and not sure:
+        raise Question(CHANGE_KIND.format(name=old["name"]) + lost)
+    con.execute(FREED["teachers"][1], ids)
+
+
+def _ask_same_name(con, ids, values):
+    """Two people can have one name, but more often it is the same person twice."""
+    same = [str(row["id"]) for row in con.execute("SELECT id FROM teachers WHERE name = ?", [values.get("name")])]
+    if same and not (ids and ids[0] in same):
+        raise Question(SAME_NAME.format(name=values["name"]))
 
 
 def _delete(con, table, where, ids):
@@ -138,15 +221,53 @@ def _delete(con, table, where, ids):
     return {}
 
 
-def _why(con, table, ids, values, error):
+def _why(error):
     if "FOREIGN KEY" in error:
-        if table == "teachers" and ids and "kind_id" in values:
-            groups = con.execute("SELECT count(*) FROM links WHERE teacher_id = ? AND kind_id <> ?",
-                                 [*ids, values["kind_id"]]).fetchone()[0]
-            if groups:
-                return TEACHER_KIND.format(n=counted(groups, "groups", True))
         return STALE
     return next((sentence for pattern, sentence in REFUSED if re.search(pattern, error)), INCOMPLETE)
+
+
+def _rows(con, sql):
+    return [dict(row) for row in con.execute(sql)]
+
+
+def _teachers(con):
+    rows = _rows(con, "SELECT id, name, kind_id, free_day_id FROM teachers ORDER BY kind_id, id")
+    links = _rows(con, """
+        SELECT k.teacher_id, l.name || ' ' || g.name AS title, (
+            SELECT coalesce(sum(n.minutes * n.count), 0) FROM lines n JOIN subjects s ON s.id = n.subject_id
+            WHERE n.level_id = g.level_id AND s.kind_id = k.kind_id) AS minutes
+        FROM links k JOIN groups g ON g.id = k.group_id JOIN levels l ON l.id = g.level_id ORDER BY l.pos, g.id""")
+    for row in rows:
+        mine = [link for link in links if link["teacher_id"] == row["id"]]
+        row["groups"] = [link["title"] for link in mine]
+        row["hours"] = hours(sum(link["minutes"] for link in mine))
+    return {"rows": rows, "kinds": _rows(con, "SELECT * FROM kinds ORDER BY id"),
+            "days": _rows(con, """SELECT id, name FROM days
+                                  WHERE active OR id IN (SELECT free_day_id FROM teachers) ORDER BY pos""")}
+
+
+def _groups(con):
+    return {"rows": _rows(con, """
+                SELECT g.id, g.level_id, g.name, g.shift_id, r.name AS room, (
+                    SELECT group_concat(t.name, '، ') FROM links k JOIN kinds ON kinds.id = k.kind_id
+                    JOIN teachers t ON t.id = k.teacher_id WHERE k.group_id = g.id AND kinds.homeroom) AS teacher
+                FROM groups g JOIN levels l ON l.id = g.level_id LEFT JOIN rooms r ON r.id = g.room_id
+                ORDER BY l.pos, g.id"""),
+            "levels": _rows(con, "SELECT id, name FROM levels ORDER BY pos"),
+            "shifts": _rows(con, "SELECT id, name FROM shifts ORDER BY pos"),
+            "homeroom": " / ".join(k["name"] for k in con.execute("SELECT name FROM kinds WHERE homeroom ORDER BY id"))}
+
+
+def _rooms(con):
+    rows = _rows(con, "SELECT id, name FROM rooms ORDER BY id")
+    for row in rows:
+        row["groups"] = _titles(con, FREED["rooms"][0], [row["id"]])
+    return {"rows": rows}
+
+
+# What the pages of the same name show, in one call.
+LISTS = {"teachers": _teachers, "groups": _groups, "rooms": _rooms}
 
 
 def home(con):
@@ -159,11 +280,11 @@ def home(con):
         "name": school.get("name", ""),
         "year": school.get("year", ""),
         "counts": {table: counted(n, table) for table, n in counts.items()},
-        "next": _next(one, counts),
+        "next": _next(con, one, counts),
     }
 
 
-def _next(one, counts):
+def _next(con, one, counts):
     """The one thing to do now, in the order of the work."""
     if not counts["groups"]:
         return "لا توجد أفواج. اضغط على «الأفواج» وأضفها."
@@ -171,16 +292,19 @@ def _next(one, counts):
         return "لا يوجد أساتذة. اضغط على «الأساتذة» وأضفهم."
     if not counts["rooms"]:
         return "لا توجد حجرات. اضغط على «الحجرات» وأضفها."
-    no_room = one("SELECT count(*) FROM groups WHERE room_id IS NULL")
-    if no_room:
-        return f"{counted(no_room, 'groups')} بدون حجرة. اضغط على «توزيع الأساتذة والحجرات»."
     # A group needs a teacher, and one for each type of teacher among its subjects.
-    no_teacher = one("""
-        SELECT count(*) FROM groups g WHERE NOT EXISTS (SELECT 1 FROM links WHERE group_id = g.id) OR EXISTS (
+    no_teacher = _titles(con, """
+        WHERE NOT EXISTS (SELECT 1 FROM links WHERE group_id = g.id) OR EXISTS (
             SELECT 1 FROM lines n JOIN subjects s ON s.id = n.subject_id WHERE n.level_id = g.level_id
             AND NOT EXISTS (SELECT 1 FROM links k WHERE k.group_id = g.id AND k.kind_id = s.kind_id))""")
-    if no_teacher:
-        return f"{counted(no_teacher, 'groups')} ينقصها أستاذ. اضغط على «توزيع الأساتذة والحجرات»."
+    missing = []
+    for groups, text in ((_titles(con, "WHERE g.room_id IS NULL"), "بدون حجرة"),
+                         (no_teacher, {1: "ينقصه أستاذ", 2: "ينقصهما أستاذ"}.get(len(no_teacher), "ينقصها أستاذ"))):
+        if groups:
+            names = f" ({'، '.join(groups)})" if len(groups) <= NAMED else ""
+            missing.append(f"{counted(len(groups), 'groups')} {text}{names}")
+    if missing:
+        return f"{'، و'.join(missing)}. اضغط على «توزيع الأساتذة والحجرات»."
     no_timetable = one("""
         SELECT count(*) FROM groups g JOIN levels l ON l.id = g.level_id
         WHERE l.has_timetable AND NOT EXISTS (SELECT 1 FROM sessions WHERE group_id = g.id)""")

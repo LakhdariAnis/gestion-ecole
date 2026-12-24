@@ -73,9 +73,9 @@ class Handler(BaseHTTPRequestHandler):
             if parts == ["ping"]:
                 return 200, identity()
             body = self.body() if self.command in ("POST", "PUT") else None
-            return 200, api.answer(self.command, parts, body)
+            return 200, api.answer(self.command, parts, body, urlsplit(self.path).query == "sure=1")
         except api.Refused as refused:
-            return refused.status, {"error": str(refused)}
+            return refused.status, {refused.key: str(refused)}
         except Exception:
             traceback.print_exc()
             return 500, {"error": BROKEN}

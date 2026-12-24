@@ -12,6 +12,7 @@ from contextlib import closing
 from typing import NamedTuple
 
 from ecole import api, db
+from ecole.api import hours
 
 
 class Reason(NamedTuple):
@@ -81,12 +82,6 @@ SHOWN = 4  # names in one sentence
 def reason(key, **words):
     level, page, sentence = SENTENCES[key]
     return Reason(level, sentence.format(**words), page)
-
-
-def hours(minutes):
-    """As on the sheets: 22 سا و30 د."""
-    whole, rest = divmod(minutes, 60)
-    return " و".join([f"{whole} سا"] * (whole > 0 or not rest) + [f"{rest} د"] * (rest > 0))
 
 
 def clock(minutes):
