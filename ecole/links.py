@@ -88,7 +88,11 @@ def propose(con):
         changes += [{"group_id": old["id"], "kind_id": k, "old": a, "new": b} for k, a, b in cells if a != b]
     messages = [m["sentence"] for m in after["messages"]]
     if rooms["message"]:
-        names = "، ".join(c["title"] for c in rooms["changes"] or ())
+        # The message can leave out which half of a double shift, but with the wrong half the rooms are still missing.
+        titles = {}
+        for c in rooms["changes"] or ():
+            titles.setdefault(c["shift_id"], []).append(c["title"])
+        names = "، و".join(f"{'، '.join(titles[s['id']])} إلى «{s['name']}»" for s in before["shifts"] if s["id"] in titles)
         messages.insert(0, rooms["message"] + f" مثلا: {names}." * bool(names))
     return {"changes": changes, "messages": messages}
 

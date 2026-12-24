@@ -79,12 +79,30 @@ function ask(question, yes = "حذف", no = "إلغاء", details) {
   });
 }
 
+// On the desktop he clicks twice. The second click must not press again, nor press what came under the mouse.
+// data-often: a button to press many times in a row.
+addEventListener("click", event => {
+  if (event.detail < 2 || event.target.closest("[data-often]")) return;
+  event.preventDefault();
+  event.stopPropagation();
+}, true);
+
+// When the program is closed, a link would lead to a page of the browser that does not say what to do.
+addEventListener("click", async event => {
+  const link = event.target.closest("a[href]");
+  if (!link || event.defaultPrevented) return;
+  event.preventDefault();
+  await load("ping");
+  location.href = link.href;
+});
+
 const closedBar = element("p", "closed", CLOSED);
 closedBar.setAttribute("role", "alert");
 
 function showClosed(isClosed) {
-  if (isClosed) document.body.prepend(closedBar);
-  else closedBar.remove();
+  if (!isClosed) return closedBar.remove();
+  document.body.prepend(closedBar);
+  say(""); // what it says may never end: "searching..."
 }
 
 addEventListener("unhandledrejection", event => {

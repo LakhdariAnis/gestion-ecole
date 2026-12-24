@@ -107,7 +107,10 @@ class Links(Web):
         with self.db:
             self.db.execute("DELETE FROM rooms WHERE id = 16")
         messages = self.propose()["messages"]
-        self.assertTrue(messages[0].startswith("الحجرات لا تكفي: ينقص 1. غيّر فوجين من الدوام الواحد إلى الدوامين. مثلا: "))
+        self.assertTrue(messages[0].startswith(
+            "الحجرات لا تكفي، العدد الناقص: حجرة واحدة. غيّر فوجين من الدوام الواحد إلى الدوامين. مثلا: "))
+        for name in ("الدوامين: الفوج الأول", "الدوامين: الفوج الثاني"):  # one of each, or they cannot share a room
+            self.assertIn(f"إلى «{name}»", messages[0])
         self.assertIn("بدون حجرة", messages[1])
         self.assertEqual(len(self.accept()["messages"]), 1)
 

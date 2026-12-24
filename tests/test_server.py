@@ -164,7 +164,7 @@ class People(Web):
         teachers, groups, rooms = map(self.rows, ("teachers", "groups", "rooms"))
         self.assertEqual((len(teachers), len(groups), len(rooms)), (31, 24, 16))
         self.assertEqual((teachers[5]["groups"], teachers[5]["hours"]), (["السنة الأولى أ"], "19 سا"))
-        self.assertEqual((teachers[1]["groups"], teachers[1]["hours"]), (["التحضيري أ"], "0 سا"))
+        self.assertEqual((teachers[1]["groups"], teachers[1]["hours"]), (["التحضيري أ"], ""))
         self.assertEqual([teachers[i]["hours"] for i in (25, 26)], ["17 سا", "17 سا"])
         self.assertEqual(groups[5]["teacher"], teachers[5]["name"])
         self.assertIn("السنة الأولى أ", next(r for r in rooms.values() if r["name"] == groups[5]["room"])["groups"])
@@ -189,9 +189,9 @@ class People(Web):
 
     def test_remove_a_group_keeps_the_timetable_of_the_others(self):
         others = self.one("SELECT count(*) FROM sessions WHERE group_id <> 5")
-        self.asks("حذف الفوج السنة الأولى أ؟ يحذف معه توقيته الأسبوعي.", "DELETE", "groups/5")
+        self.asks("حذف فوج السنة الأولى أ؟ يحذف معه توقيته الأسبوعي.", "DELETE", "groups/5")
         self.assertEqual(self.one("SELECT count(*) FROM sessions"), others)
-        self.asks("حذف الفوج التحضيري أ؟", "DELETE", "groups/1")
+        self.asks("حذف فوج التحضيري أ؟", "DELETE", "groups/1")
         self.assertEqual(self.one("SELECT count(*) FROM teachers"), 31)
 
     def test_change_the_type_of_a_teacher(self):
@@ -245,7 +245,7 @@ class Home(Web):
         self.assertIn("20 فوجا بدون توقيت", self.next())
         self.run_sql("""INSERT INTO sessions (group_id, line_id, day_id, start, minutes)
                         SELECT g.id, n.id, 1, 480, n.minutes FROM groups g JOIN lines n USING (level_id)""")
-        self.assertIn("التوقيت جاهز", self.next())
+        self.assertIn("لم يعد يوافق معلومات المدرسة", self.next())  # all sessions at the same time
         self.run_sql("DELETE FROM groups")
         self.assertIn("لا توجد أفواج", self.next())
 

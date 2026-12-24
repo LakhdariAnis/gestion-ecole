@@ -6,7 +6,7 @@ import time
 import unittest
 from unittest import mock
 
-from ecole import assign, generate, solve
+from ecole import assign, generate
 from ecole.check import check
 from ecole.reasons import reason
 from tests.test_check import CALC, GREEK, Tiny
@@ -77,6 +77,7 @@ class Generate(Tiny, Web):
         state = self.ended()
         self.assertEqual((state["made"], state["wishes"], state["longer"]), ("تم إنشاء توقيت 3 أفواج", [], None))
         self.assertEqual(check(self.db), [])
+        self.assertIn("التوقيت جاهز", self.call("GET", "home")[1]["next"])
         # Another run asks first.
         before = self.rows()
         self.assertEqual(self.call("POST", "generate", {}), (409, {"question": generate.REPLACE}))
