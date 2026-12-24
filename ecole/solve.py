@@ -164,19 +164,24 @@ def edges(blocks):
             {(day, max(b.end for b in some)) for (day, _), some in periods.items()})
 
 
-def keep(m, group, x, key_of):
-    """Locked sessions stay where they are."""
-    for (key, day, start), n in Counter((key_of(s), s["day_id"], s["start"]) for s in group.locked).items():
-        if (key, day, start) not in x or n > 1:
+def keep(m, group, x, key_of, locks=None):
+    """Locked sessions stay where they are. locks: collects {index of the variable: session} instead, for blame()."""
+    at = Counter((key_of(s), s["day_id"], s["start"]) for s in group.locked)
+    for s in group.locked:
+        key, day, start = key_of(s), s["day_id"], s["start"]
+        if (key, day, start) not in x or at[key, day, start] > 1:
             raise Stopped("locked", f"{group.title}: a locked session at {start // 60}:{start % 60:02} "
                                     "is outside the study times, breaks a rule or leaves a hole", group.id, (day, start))
-        m.add(x[key, day, start] == 1)
+        if locks is None:
+            m.add(x[key, day, start] == 1)
+        else:
+            locks[x[key, day, start].index] = s
 
 
 class Shared:
     """Step 1: one model for the sessions of shared teachers, for all groups."""
 
-    def __init__(self, school):
+    def __init__(self, school, locks=None):
         self.m = m = cp_model.CpModel()
         self.cost = []  # one variable for each preferred rule that is not kept
         self.x = {}  # group -> its variables, without the pieces
@@ -189,7 +194,7 @@ class Shared:
             items = g.first + [Item(("piece", minutes), None, minutes, n) for minutes, n in pieces.items()]
             x = place(m, g.blocks, items, school.step)
             in_first = {i.key: i for i in g.first}
-            keep(m, g, x, lambda s: s["line_id"] if s["line_id"] in in_first else ("piece", s["minutes"]))
+            keep(m, g, x, lambda s: s["line_id"] if s["line_id"] in in_first else ("piece", s["minutes"]), locks)
             self.x[g.id] = {at: v for at, v in x.items() if at[0] in in_first}
 
             firsts, lasts = edges(g.blocks)
@@ -393,6 +398,37 @@ class Run:
         self.possible.add(group.id)
 
 
+def blame(data, seconds, seed, alone):
+    """Locked sessions that cannot stay together, without one too many, or []: they are not the reason, or time is up.
+
+    alone: the data has one group, and the sessions of its own teacher do not fit either."""
+    end = time.monotonic() + seconds
+    school, locks = School(data), {}
+    if alone:
+        [g] = school.groups
+        m = cp_model.CpModel()
+        keep(m, g, place(m, g.blocks, g.first + g.rest, school.step), lambda s: s["line_id"], locks)
+    else:
+        m = Shared(school, locks).m
+
+    def core(some):
+        """Those of some locks that are enough to make it impossible. None: possible, or not known."""
+        s = cp_model.CpSolver()
+        s.parameters.num_workers = 1  # only one worker names the assumptions
+        s.parameters.random_seed = seed
+        s.parameters.max_time_in_seconds = max(0.01, min(seconds / 6, end - time.monotonic()))
+        m.clear_assumptions()
+        m.add_assumptions([m.get_bool_var_from_proto_index(i) for i in some])
+        return list(s.sufficient_assumptions_for_infeasibility()) if s.solve(m) == cp_model.INFEASIBLE else None
+
+    found = core(list(locks))
+    for i in found or []:
+        if i in found and time.monotonic() < end:
+            fewer = core([j for j in found if j != i])
+            found = found if fewer is None else fewer
+    return [locks[i] for i in found or []]
+
+
 def why(stopped, data, seconds, threads, seed):
     """The reasons in Arabic. If nothing fits: each rule that is enough to relax, found by trying one at a time."""
     title = {g["id"]: next(v["name"] for v in data["levels"] if v["id"] == g["level_id"]) + " " + g["name"]
@@ -409,7 +445,11 @@ def why(stopped, data, seconds, threads, seed):
     if stopped.group:  # it has no timetable even alone, so the others do not matter
         data = data | {"groups": [g for g in data["groups"] if g["id"] == stopped.group]}
     found, end = [], time.monotonic() + seconds
+    if any(s["group_id"] in title for s in data["locked"]):
+        found += _locked_together(blame(data, seconds / 2, seed, bool(stopped.group)), data, title)
     for key, words, relaxed in relaxations(data):
+        if found and key == "relax_locked":
+            continue
         left = min(seconds / 6, end - time.monotonic())
         if len(found) == 2 or left <= 0:
             break
@@ -422,6 +462,13 @@ def why(stopped, data, seconds, threads, seed):
         return found
     return [reasons.reason("impossible_group", group=title[stopped.group]) if stopped.group
             else reasons.reason("impossible")]
+
+
+def _locked_together(sessions, data, title):
+    if not sessions:
+        return []
+    day = {d["id"]: d["name"] for d in data["days"]}
+    return [reasons.locked_together([(title[s["group_id"]], day[s["day_id"]], s["start"]) for s in sessions])]
 
 
 def relaxations(data):

@@ -185,7 +185,27 @@ class Solver(Tiny):
         self.by_hand()
         self.change("UPDATE lines SET count = 3 WHERE id = 22", "UPDATE lines SET count = 7 WHERE id = 21",
                     "UPDATE subjects SET max_per_day = 3", "UPDATE sessions SET locked = 1 WHERE line_id = 22")
-        self.explains(reason("relax_locked"))
+        with self.assertRaises(solve.Stopped) as caught:
+            solve.Run(solve.read(self.db), 20).timetable()
+        data = solve.read(self.db)
+        found = solve.blame(data | {"groups": [g for g in data["groups"] if g["id"] == 3]}, 20, 1, alone=True)
+        self.assertEqual([s["line_id"] for s in found], [22] * 4)  # any 4 of the 5: 3 are allowed
+        [found] = solve.why(caught.exception, solve.read(self.db), 20, 1, 1)
+        self.assertIn("الحصص المثبتة معا: Blue A يوم ", found.sentence)
+
+    def test_locked_sessions_that_cannot_stay_together(self):
+        self.by_hand()
+        self.change("UPDATE sessions SET locked = 1 WHERE group_id = 3 OR group_id = 1 AND day_id = 2 AND start = 500",
+                    "UPDATE sessions SET day_id = 2, start = 500 WHERE group_id = 3 AND line_id = 25",
+                    "UPDATE sessions SET day_id = 3, start = 660 WHERE group_id = 3 AND day_id = 2 AND start = 500 AND line_id <> 25")
+        self.explains(reasons.locked_together([("Red A", "Due", 500), ("Blue A", "Due", 500)]),
+                      reason("relax_teacher", teacher="Teacher 50", n="3 أفواج"))
+
+    def test_one_locked_session_against_a_rule(self):
+        self.by_hand()  # Music of Red A is on day 3
+        self.change("UPDATE sessions SET locked = 1 WHERE group_id = 1", "UPDATE teachers SET free_day_id = 3 WHERE id = 30")
+        self.explains(reasons.locked_together([("Red A", "Tre", 660)]),
+                      reason("relax_chosen_day", teacher="Teacher 30", day="Tre"))
 
     def test_locked_session_in_a_wrong_place(self):
         self.by_hand()

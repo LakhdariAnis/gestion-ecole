@@ -1,4 +1,4 @@
--- Schema version 6. Times are minutes from midnight. A mode is 'strict', 'preferred' or 'off'.
+-- Schema version 7. Times are minutes from midnight. A mode is 'strict', 'preferred' or 'off'.
 -- A foreign key without ON DELETE refuses to delete a row that is in use.
 
 -- The texts of the printed sheets, and solver_seconds: the longest time of the solver.
@@ -157,3 +157,15 @@ CREATE TABLE sessions (
     locked INTEGER NOT NULL DEFAULT 0 CHECK (locked IN (0, 1)),
     CHECK (start + minutes <= 1440)
 ) STRICT;
+
+-- The last moves by hand, so that he can go back. before: where the sessions were, as JSON: [[session, day, start]].
+CREATE TABLE moves (
+    id INTEGER PRIMARY KEY,
+    before TEXT NOT NULL
+) STRICT;
+
+-- Going back is only possible in the same timetable.
+CREATE TRIGGER sessions_delete AFTER DELETE ON sessions
+BEGIN
+    DELETE FROM moves;
+END;

@@ -22,9 +22,10 @@ REPLACE = "يوجد توقيت من قبل. كل الحصص غير المثبت�
 MADE = "تم إنشاء توقيت {groups}"
 OLD = "يوجد توقيت، لكنه لم يعد يوافق معلومات المدرسة. الحل: أنشئ التوقيت من جديد."
 
-# The preferred rules of check.py that are not kept.
-WISHES = {
+# The rules of the school that check.py says are not kept.
+RULES = {
     "edge": "{group}: {detail} يوم {day} على {time}، وليست في أول الفترة أو آخرها.",
+    "max_per_day": "{group}: عدد حصص {detail} يوم {day} أكثر من المسموح.",
     "same_day": "{group}: {detail} في نفس اليوم ({day}).",
     "alternate": "{group}: {detail} يوم {day} وفي اليوم الذي قبله.",
     "free_day": "{teacher}: بدون يوم راحة.",
@@ -183,7 +184,7 @@ class Generator:
                 "running": False,
                 "cancelled": self.cancelled,
                 "made": MADE.format(groups=api.counted(groups, "groups", groups == 2)) if is_right else None,
-                "wishes": [_wish(b) for b in broken] if is_right else [],
+                "wishes": [sentence(b) for b in broken] if is_right else [],
                 "old": OLD if groups and not is_right else None,
                 "found": [_shown(r) for r in found],
                 "checks": [_shown(r) for r in checks],
@@ -191,11 +192,12 @@ class Generator:
             }
 
 
-def _wish(broken):
+def sentence(broken):
+    """What the checker found, for the director."""
     rule = "chosen_day" if broken.rule == "free_day" and broken.day else broken.rule
-    return WISHES[rule].format(group=broken.group, teacher=broken.teacher, day=broken.day,
-                               time="" if broken.start is None else reasons.clock(broken.start),
-                               detail=broken.detail.replace(" + ", " و"))
+    return RULES[rule].format(group=broken.group, teacher=broken.teacher, day=broken.day,
+                              time="" if broken.start is None else reasons.clock(broken.start),
+                              detail=broken.detail.replace(" + ", " و"))
 
 
 def _shown(reason):

@@ -60,6 +60,9 @@ SENTENCES = {
                                            "الحل: اختر أستاذا آخر لأحد الأفواج."),
     # The solver proved that nothing fits, and found something with this one rule relaxed
     "relax_locked": ("stop", "timetable", "لا يوجد حل مع الحصص المثبتة. الحل: ألغ تثبيت بعض الحصص."),
+    "locked_one": ("stop", "timetable", "لا يوجد حل مع هذه الحصة المثبتة: {sessions}. الحل: ألغ تثبيتها."),
+    "locked_together": ("stop", "timetable", "لا يوجد حل إذا بقيت هذه الحصص المثبتة معا: {sessions}. "
+                                             "الحل: ألغ تثبيت واحدة منها."),
     "relax_chosen_day": ("stop", "teachers", "لا يوجد حل مع يوم الراحة المختار: {teacher}، يوم {day}. "
                                              "الحل: اختر يوما آخر، أو اجعله «تلقائي»."),
     "relax_free_day": ("stop", "rules", "لا يوجد حل مع يوم راحة لكل «{kind}». "
@@ -107,6 +110,12 @@ def _of(groups):
 
 def clock(minutes):
     return f"{minutes // 60}:{minutes % 60:02}"
+
+
+def locked_together(sessions):
+    """sessions: the group, day and start of each."""
+    return reason("locked_one" if len(sessions) == 1 else "locked_together",
+                  sessions=_names(f"{group} يوم {day} على {clock(start)}" for group, day, start in sessions))
 
 
 def _names(names):
