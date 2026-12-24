@@ -30,7 +30,7 @@ function sessionOf(id) {
 function arm() {
   chosen = null;
   placeOf.clear();
-  const can = data.made && list !== "rooms";
+  const can = data.made && (list === "groups" || list === "teachers");
   const active = editing && can;
   document.body.classList.toggle("editing", active);
   place("edit").hidden = !can;
@@ -282,11 +282,4 @@ addEventListener("keydown", event => {
     if (cost < least) [best, least] = [button, cost];
   }
   best?.focus();
-});
-
-// The paper gets the whole sheet, not the one of تعديل.
-addEventListener("beforeprint", () => {
-  if (!editing) return;
-  editing = false;
-  show();
 });
