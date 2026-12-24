@@ -43,7 +43,7 @@ class Quick(Tiny):
 
     def test_all_days_off(self):
         self.change("UPDATE days SET active = 0")
-        self.assertEqual({r.page for r in reasons.find(self.db)}, {"times"})
+        self.assertEqual({r.page for r in reasons.find(self.db)}, {"days"})
 
     def test_hours_that_fit_no_shift(self):
         self.count(1, READ, 5)

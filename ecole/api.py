@@ -22,8 +22,10 @@ AND_TIMETABLE = " يحذف معه توقيته الأسبوعي."
 CHANGE_KIND = "تغيير نوع {name}؟"
 REMOVE_LINE = "حذف حصة «{name}» من {level}؟"
 AND_ITS_LINES = " تحذف معه حصصه وأوقاته."
+AND_ITS_TIMES = " تحذف معه أوقاته."
 AND_ITS_RULES = " تحذف معها قاعدتها مع: {names}."
 STAYS = " التوقيت الحالي يبقى كما هو حتى تنشئ توقيتا جديدا."
+DAY_OFF = "إيقاف الدراسة يوم {name}؟ تبقى أوقاته محفوظة، وترجع إذا أرجعته يوم دراسة."
 SAME_NAME = "يوجد أستاذ آخر باسم {name}. هل تريد الاسم نفسه لشخصين؟"
 
 # What loses a removed teacher or room: (the groups, how to free them, sentence).
@@ -62,9 +64,9 @@ IN_USE = {
               ("subjects", "kind_id", "لا يمكن حذف هذا النوع لأن له {n}. اختر نوعا آخر مكانه أولا.")],
     "subjects": [("lines", "subject_id",
                   "لا يمكن حذف هذه المادة لأن لها حصصا في بعض المستويات. احذف هذه الحصص أولا.")],
-    "days": [("blocks", "day_id", "لا يمكن حذف هذا اليوم لأن فيه أوقات دراسة. احذف أوقاته أولا."),
+    "days": [("blocks", "day_id", "لا يمكن حذف هذا اليوم لأن له أوقات دراسة. أوقف الدراسة فيه بدلا من حذفه."),
              ("teachers", "free_day_id", "لا يمكن حذف هذا اليوم لأنه يوم راحة لبعض الأساتذة. غيّر يوم راحتهم أولا."),
-             ("sessions", "day_id", "لا يمكن حذف هذا اليوم لأن فيه حصصا في التوقيت الحالي. احذف التوقيت أولا.")],
+             ("sessions", "day_id", "لا يمكن حذف هذا اليوم لأن فيه حصصا في التوقيت الحالي. أوقف الدراسة فيه بدلا من حذفه.")],
 }
 
 # One, two, one and two after "لأن فيه", 3 to 10, 11 to 99, round hundreds.
@@ -151,7 +153,11 @@ def answer(method, parts, body=None, sure=False):
                 _ask_same_name(con, ids, values)
             if con.execute("SELECT 1 FROM kinds WHERE id = ? AND free_day = 'off'", [values.get("kind_id")]).fetchone():
                 values["free_day_id"] = None
+        if table == "days" and method == "PUT" and values.get("active") == 0 and not sure:
+            _ask_day_off(con, ids)
         if method == "POST":
+            if "pos" in columns and "pos" not in values:  # last
+                values["pos"] = con.execute(f'SELECT coalesce(max(pos), 0) + 1 FROM "{table}"').fetchone()[0]
             names = ", ".join(f'"{name}"' for name in values)
             sql = f'INSERT INTO "{table}" ({names}) VALUES ({", ".join("?" * len(values))}) RETURNING *'
         else:
@@ -171,6 +177,18 @@ def answer(method, parts, body=None, sure=False):
         if not rows:
             raise Refused(404, GONE)
         return dict(rows[0])
+
+
+def run(action, con, body, sure):
+    """Do all of an action of a page, or nothing."""
+    try:
+        with con:
+            con.execute("BEGIN IMMEDIATE")
+            return action(con, body, sure)
+    except sqlite3.IntegrityError as error:
+        raise Refused(409, why(str(error))) from error
+    except (sqlite3.ProgrammingError, OverflowError, UnicodeError) as error:
+        raise Refused(400, INCOMPLETE) from error
 
 
 def cleaned(body, columns):
@@ -214,9 +232,11 @@ def _question(con, table, ids):
                                   FROM lines n JOIN subjects s ON s.id = n.subject_id JOIN levels l ON l.id = n.level_id
                                   WHERE n.id = ?""", ids):
             return REMOVE_LINE.format(**row) + STAYS * in_timetable(con, "id = ?", ids)
-    elif table in (*FREED, "levels", "subjects"):
+    elif table in (*FREED, "levels", "subjects", "shifts", "days"):
         for row in con.execute(f'SELECT name FROM "{table}" WHERE id = ?', ids):
-            lost = _lost(con, table, ids) if table in FREED else AND_ITS_LINES if table == "levels" else _rules(con, ids)
+            lost = {"levels": AND_ITS_LINES, "shifts": AND_ITS_TIMES, "days": ""}.get(table)
+            if lost is None:
+                lost = _lost(con, table, ids) if table in FREED else _rules(con, ids)
             return REMOVE.format(name=row["name"]) + lost
     return None
 
@@ -256,6 +276,12 @@ def _ask_same_name(con, ids, values):
     same = [str(row["id"]) for row in con.execute("SELECT id FROM teachers WHERE name = ?", [values.get("name")])]
     if same and not (ids and ids[0] in same):
         raise Question(SAME_NAME.format(name=values["name"]))
+
+
+def _ask_day_off(con, ids):
+    for row in con.execute("SELECT name FROM days WHERE id = ? AND active", ids):
+        in_use = con.execute("SELECT 1 FROM sessions WHERE day_id = ?", ids).fetchone()
+        raise Question(DAY_OFF.format(name=row["name"]) + STAYS * bool(in_use))
 
 
 def _delete(con, table, where, ids):
