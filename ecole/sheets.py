@@ -13,6 +13,9 @@ from ecole.reasons import clock
 NONE = "لا يوجد توقيت بعد. الحل: أنشئ التوقيت أولا."
 FROM_TO = "من {start} إلى {end}"
 NO_GROUP = "بدون فوج"
+GENERAL = "التوقيت العام"
+TEACHERS = "قائمة الأساتذة"
+ON_A_PAGE = 36  # teachers
 
 
 def answer():
@@ -20,13 +23,16 @@ def answer():
     broken: the rules of the school that are not kept: [{sentence, strict, session or None, teacher or None}]
     undo: whether there is a move to take back
     school: the texts of the header and the signatures
-    lists: groups, teachers, rooms: [{name: a level or a type, items: [{id, name, sheet}]}]
+    lists: groups, teachers, rooms, office: [{name: a level or a type, items: [{id, name, sheet}]}]
 
     The sheet of a group, and of a teacher with one group (see _week):
         group (its id), title, level, shift, teacher, usual, days, width, gaps, table, total
         own: only for a teacher: the hours that are not of other teachers
     The sheet of a shared teacher and of a room (see _clock):
         name, kind, hours, axis, days
+    The sheets of the director (office):
+        name, days, groups: [{title, days: [[{time, name, teacher, color}]]}], only the sessions of shared teachers
+        name, teachers: [{name, kind, groups, hours}]
     """
     with closing(db.connect()) as con:
         return _answer(con)
@@ -101,10 +107,37 @@ def _answer(con):
                  for p in _periods(blocks[g["level_id"], g["shift_id"]])]
         return {"name": room["name"], "kind": "" if cells else NO_GROUP, "hours": None, **_clock(days, axis, cells, set())}
 
+    def general():
+        name_of = {t["id"]: t["name"] for t in teachers}
+        shared = {t["kind_id"] for t in teachers if not t["homeroom"]}
+        return {"name": GENERAL, "days": [day["name"] for day in days], "groups": [
+            {"title": g["title"], "days": [
+                [{"time": f"{clock(s['start'])} - {clock(s['end'])}", "name": s["name"], "color": s["color"],
+                  "teacher": name_of.get(teacher_of.get((g["id"], s["kind_id"])), "")}
+                 for s in sessions[g["id"]] if s["day_id"] == day["id"] and s["kind_id"] in shared]
+                for day in days]} for g in with_sheet]}
+
+    def of_teachers():
+        """One page, or more when there are many teachers."""
+        found = []
+        for t in teachers:
+            his, minutes = defaultdict(list), 0  # level -> its groups
+            for g in groups:
+                if teacher_of.get((g["id"], t["kind_id"])) == t["id"]:
+                    his[g["level"]].append(g["name"])
+                    minutes += sum(s["minutes"] for s in sessions[g["id"]] if s["kind_id"] == t["kind_id"])
+            found.append({"name": t["name"], "kind": t["kind"],
+                          "hours": api.hours(minutes) if minutes or not his else "",  # unknown for preschool
+                          "groups": "، ".join(f"{level} {' '.join(names)}" for level, names in his.items()) or NO_GROUP})
+        pages = [found[at:at + ON_A_PAGE] for at in range(0, len(found), ON_A_PAGE)]
+        return [{"name": f"{TEACHERS} {n}" if len(pages) > 1 else TEACHERS, "teachers": page}
+                for n, page in enumerate(pages, 1)]
+
     lists = {
         "groups": [(g["level"], g["id"], g["name"], of_group(g)) for g in with_sheet],
         "teachers": [],
         "rooms": [("", room["id"], room["name"], of_room(room)) for room in rows("SELECT id, name FROM rooms ORDER BY id")],
+        "office": [("", n, sheet["name"], sheet) for n, sheet in enumerate([general(), *of_teachers()])],
     }
     for t in teachers:
         if not t["homeroom"]:

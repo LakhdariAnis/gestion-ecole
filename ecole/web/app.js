@@ -14,11 +14,12 @@ async function api(method, path, body) {
     answer = await fetch("/api/" + path, {
       method,
       // Also saved when the page is left at the same moment. The browser refuses this for more than 64 KB.
-      keepalive: method !== "GET" && !path.startsWith("teachers-file/"),
+      keepalive: method !== "GET" && !path.startsWith("teachers-file/") && path !== "pdf",
       headers: body && { "Content-Type": isFile ? "application/octet-stream" : "application/json" },
       body: isFile ? body : body && JSON.stringify(body),
     });
-    data = await answer.json();
+    if (answer.headers.get("Content-Type") === "application/pdf") data = await answer.blob();
+    else data = await answer.json();
   } catch {
     showClosed(true);
     throw new Refused(CLOSED);

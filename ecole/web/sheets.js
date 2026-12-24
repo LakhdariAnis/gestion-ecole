@@ -1,5 +1,6 @@
 // The page عرض وطباعة. One sheet at a time, in its real size: what he sees is what is printed.
-// The address keeps the choice: sheets.html#groups-3 is the fourth group.
+// The address keeps the choice: sheets.html#groups-3 is the fourth group. #groups-3-level is for ecole/pdf.py: the page
+// then holds all the sheets to print, here those of the level of this group.
 "use strict";
 
 const place = id => document.getElementById(id);
@@ -138,7 +139,36 @@ function clock({ axis: [from, to], hours_shown, days }) {
   return made;
 }
 
+// The week of all groups, with only the sessions of shared teachers. Not along the clock: the names need the room.
+// shortcut: one page for up to about 30 groups, a second page when a school has more
+function general({ name, days, groups }) {
+  const made = box("week general");
+  made.append(box("line titles", element("b", "day", "الفوج"), ...days.map(day => element("b", "cell", day))));
+  for (const { title, days } of groups)
+    made.append(box("line", element("b", "day", title), ...days.map(sessions => box("cell", ...sessions.map(session => {
+      const item = box("session", element("b", "", `${session.name} `), element("span", "", session.time),
+        element("p", "", session.teacher));
+      item.style.setProperty("--color", light(session.color));
+      return item;
+    })))));
+  return box("sheet", officeHead(name), made);
+}
+
+function teachersTable({ name, teachers }) {
+  const made = element("table", "staff", "");
+  const titles = made.createTHead().insertRow();
+  const body = made.createTBody();
+  for (const title of ["الأستاذ", "النوع", "الأفواج", "الحجم الساعي"]) titles.append(element("th", "", title));
+  for (const { name, kind, groups, hours } of teachers)
+    body.insertRow().append(...[name, kind, groups, hours].map(text => element("td", "", text)));
+  return box("sheet", officeHead(name), box("whole", made));
+}
+
+const officeHead = title => box("office-head", element("span", "", data.school.name), element("h2", "", title),
+  element("span", "", `الموسم الدراسي: ${data.school.year}`));
+
 function draw(sheet) {
+  if (list === "office") return sheet.teachers ? teachersTable(sheet) : general(sheet);
   if (list === "rooms") {
     const title = box("room", element("h2", "", sheet.name), element("p", "", sheet.kind));
     return box("sheet", title, clock(sheet));
@@ -161,9 +191,10 @@ function draw(sheet) {
 // Long names get smaller letters until they fit, whatever the letters of this PC are.
 const SMALLEST = 7; // points
 function fit(sheet) {
-  for (const item of sheet.querySelectorAll(".session, .period, .day, .subjects th, .subjects td, .facts, .middle")) {
+  for (const item of sheet.querySelectorAll(".session, .period, .day, .subjects th, .subjects td, .facts, .middle, .whole")) {
     let size = parseFloat(getComputedStyle(item).fontSize) * 0.75;
-    while (size > SMALLEST && (item.scrollHeight > item.clientHeight + 1 || item.scrollWidth > item.clientWidth + 1))
+    const smallest = item.closest(".general") ? 5 : SMALLEST;
+    while (size > smallest && (item.scrollHeight > item.clientHeight + 1 || item.scrollWidth > item.clientWidth + 1))
       item.style.fontSize = `${size -= 0.5}pt`;
   }
 }
@@ -187,16 +218,58 @@ function show() {
   place("choices").querySelector("[aria-pressed=true]")?.scrollIntoView({ block: "nearest" });
   place("before").disabled = at === 0;
   place("after").disabled = at >= all.length - 1;
-  place("print").hidden = list === "rooms"; // only to look at
-  place("print").disabled = !all.length;
+  place("out").hidden = list === "rooms" || !all.length; // the rooms are only to look at
   place("paper").replaceChildren();
   if (!all.length) return;
   const sheet = draw(all[at].sheet);
   place("paper").append(sheet);
   arm();
   fit(sheet);
-  // The name of the file when he saves it as PDF.
-  document.title = `التوقيت الأسبوعي ${list === "groups" ? all[at].sheet.title : `- ${all[at].name}`}`;
+  showRanges();
+}
+
+// What طباعة and حفظ PDF take: {range: [text, sheets, name of the file]}.
+function ranges() {
+  const all = itemsOf(list), mine = all[at];
+  if (list === "office") return { one: ["هذه الورقة فقط", [mine], mine.name] };
+  if (list === "teachers") {
+    const shared = all.filter(({ sheet }) => sheet.axis);
+    return {
+      one: ["هذه الورقة فقط", [mine], `توقيت ${mine.name}`],
+      ...(shared.length && { shared: ["أساتذة عدة أفواج", shared, "توقيت أساتذة عدة أفواج"] }),
+      all: ["كل الأساتذة", all, "توقيت كل الأساتذة"],
+    };
+  }
+  const level = data.lists.groups.find(({ items }) => items.includes(mine));
+  return {
+    one: ["هذه الورقة فقط", [mine], `توقيت ${level.name} ${mine.name}`],
+    level: [level.name, level.items, `توقيت ${level.name}`],
+    all: ["كل الأفواج", all, "توقيت كل الأفواج"],
+  };
+}
+
+const range = () => ranges()[place("range").value];
+const papers = n => n === 2 ? "ورقتان" : n < 11 ? `${n} أوراق` : `${n} ورقة`;
+
+// Another sheet: back to this sheet only, so that he does not print 20 pages by mistake.
+function showRanges() {
+  const all = Object.entries(ranges());
+  place("range").replaceChildren(...all.map(([key, [text, { length }]]) => {
+    const option = element("option", "", length > 1 ? `${text} (${papers(length)})` : text);
+    option.value = key;
+    return option;
+  }));
+  place("range").hidden = all.length === 1;
+  nameFile();
+}
+
+// The browser proposes the title as the name of the file when he prints to PDF.
+const nameFile = () => { document.title = range()[2]; };
+
+function drawRange() {
+  const made = range()[1].map(({ sheet }) => draw(sheet));
+  place("paper").replaceChildren(...made);
+  made.forEach(fit);
 }
 
 function choose(name, index) {
@@ -211,16 +284,82 @@ function choose(name, index) {
 for (const button of place("types").children) button.onclick = () => choose(button.dataset.list, 0);
 place("before").onclick = () => choose(list, at - 1);
 place("after").onclick = () => choose(list, at + 1);
+place("range").onchange = nameFile;
 place("print").onclick = () => print();
 
-load("sheets").then(answer => {
+// The paper gets what he chose, and the whole sheet instead of the one of تعديل. Then the page is as before.
+let printing = false;
+addEventListener("beforeprint", () => {
+  if (!data?.made || inFile || list === "rooms") return;
+  if (editing) {
+    editing = false;
+    show();
+  }
+  if (range()[1].length < 2) return;
+  printing = true;
+  drawRange();
+});
+addEventListener("afterprint", () => {
+  if (!printing) return;
+  printing = false;
+  const chosen = place("range").value;
+  show();
+  place("range").value = chosen;
+  nameFile();
+});
+
+const BY_PRINTING = "الحل: افتح نافذة الطباعة، ثم اختر «حفظ بتنسيق PDF» مكان اسم الطابعة.";
+
+place("pdf").onclick = async () => {
+  const button = place("pdf"), text = button.textContent;
+  // No sign that Windows refuses in the name of a file.
+  const name = range()[2].replace(/[\s\\/:*?"<>|]+/g, "_") + ".pdf";
+  button.disabled = true;
+  button.textContent = "⏳ انتظر…";
+  say(`يتم إعداد الملف (${range()[1].length > 1 ? papers(range()[1].length) : "ورقة واحدة"})…`);
+  let made;
+  try {
+    made = await api("POST", "pdf", { list, at, range: place("range").value });
+  } finally {
+    button.disabled = false;
+    button.textContent = text;
+  }
+  if (!(made instanceof Blob)) {
+    if (await ask("تعذر إعداد ملف PDF على هذا الحاسوب.", "فتح نافذة الطباعة", "إلغاء", element("p", "", BY_PRINTING))) print();
+    return;
+  }
+  const link = element("a", "", "");
+  link.href = URL.createObjectURL(made);
+  link.download = name;
+  // The link is not in the page: app.js, which follows every link by itself, does not see this click.
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+  say(`✓ تم حفظ الملف في مجلد التنزيلات: ${name}`);
+};
+
+function start(answer) {
   data = answer;
   const { problem, made } = data;
   place("problem").hidden = !problem;
   if (problem) place("problem").append(problem + " ", element("b", "", "افتح الصفحة"));
   place("side").classList.toggle("nothing", !made);
   if (!made) return;
-  const [name, index] = location.hash.slice(1).split("-");
+  const [name, index] = asked;
   if (name in data.lists) [list, at] = [name, Number(index) || 0];
   show();
-});
+  if (!inFile) return;
+  place("range").value = asked[2];
+  drawRange();
+}
+
+const asked = location.hash.slice(1).split("-");
+const inFile = asked.length === 3;
+if (inFile) {
+  // The browser makes the file as soon as the page is loaded: the page must wait for the data here.
+  addEventListener("DOMContentLoaded", () => {
+    const call = new XMLHttpRequest();
+    call.open("GET", "/api/sheets", false);
+    call.send();
+    start(JSON.parse(call.responseText));
+  });
+} else load("sheets").then(start);

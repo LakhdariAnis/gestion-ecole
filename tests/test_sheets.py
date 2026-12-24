@@ -1,3 +1,5 @@
+from unittest import mock
+
 from ecole import api, assign, sheets, solve
 from ecole.generate import OLD
 from tests.test_check import Tiny
@@ -113,6 +115,28 @@ class Small(Tiny, Web):
         self.assertEqual([head["name"] for head in answer["lists"]["groups"]], ["Red"])
         self.assertNotIn("Teacher 3", items(answer, "teachers"))
         self.assertEqual(items(answer, "rooms")["Room 2"]["days"][0]["cells"][0]["texts"], ["Blue A", "Early"])
+
+    def test_general(self):
+        general = self.sheets()["lists"]["office"][0]["items"][0]["sheet"]
+        self.assertEqual((general["name"], general["days"]), (sheets.GENERAL, ["Uno", "Due", "Tre"]))
+        found = {(g["title"], day, s["time"], s["name"], s["teacher"])
+                 for g in general["groups"] for day, some in zip(general["days"], g["days"]) for s in some}
+        self.assertLessEqual({("Blue A", "Uno", "8:20 - 9:10", "Music", "Teacher 30"),
+                              ("Red A", "Tre", "11:00 - 11:50", "Music", "Teacher 30")}, found)
+        self.assertFalse({name for *_, name, _ in found} & {"Calc", "Read"})  # of the homeroom teachers
+        shared = [c for sheet in items(self.sheets(), "teachers").values() if "axis" in sheet
+                  for day in sheet["days"] for c in day["cells"]]
+        self.assertEqual(len(found), len(shared))
+
+    def test_list_of_teachers(self):
+        self.change("DELETE FROM links WHERE teacher_id = 1")
+        rows = {t["name"]: t for t in self.sheets()["lists"]["office"][0]["items"][1]["sheet"]["teachers"]}
+        self.assertEqual(len(rows), self.one("SELECT count(*) FROM teachers"))
+        self.assertEqual(rows["Teacher 1"]["groups"], sheets.NO_GROUP)
+        self.assertEqual((rows["Teacher 30"]["groups"], rows["Teacher 30"]["hours"]), ("Red A B، Blue A", "2 سا و30 د"))
+        with mock.patch.object(sheets, "ON_A_PAGE", len(rows) - 1):
+            pages = self.sheets()["lists"]["office"][0]["items"][1:]
+        self.assertEqual([len(page["sheet"]["teachers"]) for page in pages], [len(rows) - 1, 1])
 
     def test_nothing_yet(self):
         self.change("DELETE FROM sessions")

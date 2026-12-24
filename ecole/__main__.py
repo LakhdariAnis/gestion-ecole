@@ -11,10 +11,10 @@ from datetime import datetime
 from pathlib import Path
 
 from ecole import db
+from ecole.pdf import find_edge
 from ecole.server import HOST, Server, identity
 
 PORTS = range(8020, 8040)
-EDGE = r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\msedge.exe"
 MAX_LOG = 1_000_000  # bytes
 FAILED = ("تعذر فتح البرنامج.\nالحل: أعد تشغيل الحاسوب، ثم افتح البرنامج من جديد.\n"
           "إذا تكرر ذلك، أرسل الملف log.txt الموجود في المجلد data إلى من أعطاك البرنامج.")
@@ -66,18 +66,6 @@ def show(url):
             traceback.print_exc()
     if not webbrowser.open(url):
         raise OSError("no browser opened the page")
-
-
-def find_edge():
-    if os.name != "nt":
-        return None
-    import winreg
-    for root in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
-        try:
-            return winreg.QueryValue(root, EDGE).strip('"')
-        except OSError:
-            pass
-    return None
 
 
 def tell(message):
