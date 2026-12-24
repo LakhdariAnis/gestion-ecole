@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>النسخ الاحتياطية</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="list copies">
+<header><h1>النسخ الاحتياطية</h1><a class="button" id="back" href="settings.html">الإعدادات</a></header>
+<main>
+<section id="broken" role="alert" hidden>
+<h2>ملف معلومات المدرسة تالف أو مفقود</h2>
+<p id="advice"></p>
+<button class="button main" id="last">استرجاع آخر نسخة سليمة</button>
+<button class="button" id="new">البدء بمدرسة جديدة</button>
+</section>
+<p class="explain" id="explain">البرنامج يحفظ نسخة من كل شيء وحده: كل يوم، وقبل كل تغيير كبير. إذا ضاع منك شيء، استرجع نسخة من قبل ذلك.</p>
+<div class="tools">
+<a class="button main" id="save" href="/api/copies/file">حفظ نسخة في مكان آخر</a>
+<button class="button" id="open">فتح نسخة</button>
+<span id="how">ينزل ملف واحد. انقله إلى مفتاح USB، وافتحه من هنا عند الحاجة.</span>
+<input type="file" id="file" accept=".db" hidden>
+</div>
+<div class="scroll"><table><thead><tr><th>التاريخ</th><th>الوقت</th><th>السبب</th><th></th></tr></thead><tbody id="rows"></tbody></table><p class="empty" id="none" hidden>لا توجد نسخ بعد.</p></div>
+</main>
+<script src="app.js"></script>
+<script src="copies.js"></script>
+</body>
+</html>

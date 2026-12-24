@@ -42,7 +42,8 @@ function line({ level, sentence, page, soon }) {
   return item;
 }
 
-function showReady({ made, wishes, old, locked, found, checks, longer }) {
+function showReady({ made, wishes, old, locked, found, checks, longer, previous }) {
+  place("previous").hidden = !previous;
   place("made").hidden = place("sheets").hidden = !made;
   place("made").textContent = made ?? "";
   const items = [...found, ...checks].map(line);
@@ -94,6 +95,11 @@ async function press(path, body = {}) {
 
 place("start").onclick = () => press("generate");
 place("longer").onclick = () => press("generate?sure=1", { longer: true });
+place("previous").onclick = async () => {
+  if (!await api("POST", "copies/previous", {})) return;
+  await follow();
+  say("رجع التوقيت السابق.");
+};
 place("enough").onclick = () => press("generate/enough");
 place("cancel").onclick = () => press("generate/cancel");
 follow();

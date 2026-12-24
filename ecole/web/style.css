@@ -301,3 +301,10 @@ dialog:has(.changes) { width: 860px; max-width: 95vw; }
 .unknown label { display: flex; align-items: center; gap: 12px; margin-top: 6px; }
 .excel .end { display: flex; align-items: center; gap: 24px; }
 .excel .end label { display: flex; flex: 1; align-items: center; gap: 10px; }
+
+/* The copies */
+.copies [hidden] { display: none; }
+#broken { padding: 16px 20px; border-inline-start: 6px solid var(--danger); background: #fdecea; }
+#broken h2 { margin: 0 0 4px; color: var(--danger); font-size: 24px; }
+#broken .button { margin-top: 12px; }
+.copies .explain { margin: 0; }

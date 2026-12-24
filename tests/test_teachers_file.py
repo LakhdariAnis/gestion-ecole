@@ -67,7 +67,7 @@ class Read(Case):
                 self.assertEqual(find(text), kind, text)
 
     def test_not_excel(self):
-        for raw, sentence in ((b"name;type", teachers_file.NOT_EXCEL), (b"PK\3\4 damaged", teachers_file.NOT_EXCEL),
+        for raw, sentence in ((b"name;type", teachers_file.WRONG_FILE), (b"PK\3\4 damaged", teachers_file.WRONG_FILE),
                               (bytes.fromhex("D0CF11E0A1B11AE1"), teachers_file.OLD_EXCEL),
                               (b"<html><table>", teachers_file.OLD_EXCEL)):
             with self.assertRaises(api.Refused) as refused:
@@ -96,7 +96,7 @@ class Import(Web):
         self.assertEqual(list(self.db.iterdump()), before)
 
     def test_refused_files(self):
-        self.assertEqual(self.read(b"x"), (409, {"error": teachers_file.NOT_EXCEL}))
+        self.assertEqual(self.read(b"x"), (409, {"error": teachers_file.WRONG_FILE}))
         self.assertEqual(self.read(excel([("الاسم", "النوع")])), (409, {"error": teachers_file.EMPTY}))
         with mock.patch.object(teachers_file, "MAX_FILE", 10):
             self.assertEqual(self.read(b"x" * 11), (413, {"error": teachers_file.TOO_BIG}))

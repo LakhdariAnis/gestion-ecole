@@ -12,7 +12,7 @@ import time
 import traceback
 from contextlib import closing
 
-from ecole import api, db, reasons
+from ecole import api, copies, db, reasons
 from ecole.check import check
 
 INPUT = ("days", "kinds", "subjects", "pairs", "levels", "lines", "blocks", "groups", "teachers", "links")
@@ -65,6 +65,7 @@ def save(con, data, sessions):
         wrong = [b for b in check(con) if b.mode == "strict"]
         if wrong:
             raise Stopped("wrong", f"The checker refuses the new timetable: {wrong[0]}")
+        db.copy("generate")  # reads the disk, where the old timetable still is
 
 
 class Generator:
@@ -181,6 +182,7 @@ class Generator:
                                         JOIN levels l ON l.id = g.level_id WHERE l.has_timetable""").fetchone()[0]
                 broken = check(con) if groups else []
                 locked = con.execute("SELECT count(*) FROM sessions WHERE locked").fetchone()[0]
+                previous = copies.previous(con) is not None
             is_right = groups > 0 and all(b.mode == "preferred" for b in broken)
             found = [r for r in self.found if same and r not in checks]
             return {
@@ -194,6 +196,7 @@ class Generator:
                 "found": [_shown(r) for r in found],
                 "checks": [_shown(r) for r in checks],
                 "longer": api.counted(2 * self.seconds, "seconds") if self.longer and same else None,
+                "previous": previous,
             }
 
 

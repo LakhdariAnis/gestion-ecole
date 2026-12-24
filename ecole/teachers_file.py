@@ -13,7 +13,7 @@ MOST_ROWS, MOST_COLUMNS = 2000, 40
 
 OLD_EXCEL = "افتح الملف في Excel واحفظه بصيغة xlsx ثم أعد المحاولة."
 LOCKED = "هذا الملف محمي بكلمة سر. افتحه في Excel، احذف كلمة السر واحفظه، ثم أعد المحاولة."
-NOT_EXCEL = "هذا الملف ليس ملف Excel، أو هو تالف. اختر ملفا ينتهي اسمه بـ xlsx."
+WRONG_FILE = "هذا الملف ليس ملف Excel، أو هو تالف. اختر ملفا ينتهي اسمه بـ xlsx."
 TOO_BIG = "هذا الملف كبير جدا (أكثر من 5 ميغابايت). احفظ قائمة الأساتذة وحدها في ملف جديد، ثم أعد المحاولة."
 EMPTY = "لا توجد أسماء في هذا الملف. اختر ملفا آخر."
 CHANGED = "تغيرت قائمة الأساتذة بعد فتح الملف، ولم يحفظ شيء. اختر الملف من جديد."
@@ -88,7 +88,7 @@ def sheets(raw):
                     found.append((sheet.title, [[_text(value) for value in row] for row in rows]))
             return found
     except Exception as error:  # a damaged file fails in many ways
-        raise api.Refused(409, NOT_EXCEL) from error
+        raise api.Refused(409, WRONG_FILE) from error
 
 
 def _is_name(text, find):
@@ -228,6 +228,7 @@ def _save(con, body, sure):
             con.execute("INSERT INTO teachers (name, kind_id) VALUES (?, ?)", [name, t["kind_id"]])
         else:
             con.execute("UPDATE teachers SET name = ? WHERE id = ?", [name, t["replaces"]])
+    db.copy("import")  # reads the disk, where nothing has changed yet
     return {"message": SAVED.format(n=len(body)) + LEFT.format(n=len(invented)) * bool(invented)}
 
 
