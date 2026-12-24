@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>التوقيت الأسبوعي</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="home">
+<header>
+<h1 id="name"></h1>
+<p>الموسم الدراسي: <span id="year"></span></p>
+</header>
+<main>
+<!-- When the page of a button exists: replace aria-disabled="true" by href="page.html" and remove the badge. -->
+<nav class="cards">
+<a class="card" aria-disabled="true"><b>الأساتذة</b><span data-count="teachers"></span><i>قريبا</i></a>
+<a class="card" aria-disabled="true"><b>الأفواج</b><span data-count="groups"></span><i>قريبا</i></a>
+<a class="card" aria-disabled="true"><b>الحجرات</b><span data-count="rooms"></span><i>قريبا</i></a>
+<a class="card" aria-disabled="true"><b>توزيع الأساتذة والحجرات</b><i>قريبا</i></a>
+<a class="card" aria-disabled="true"><b>إنشاء التوقيت</b><i>قريبا</i></a>
+<a class="card" aria-disabled="true"><b>عرض وطباعة</b><i>قريبا</i></a>
+</nav>
+<p class="next"><b>الخطوة التالية:</b> <span id="next"></span></p>
+<a class="button" aria-disabled="true">الإعدادات <i>قريبا</i></a>
+</main>
+<script src="app.js"></script>
+<script>
+load("home").then(home => {
+  document.getElementById("name").textContent = home.name;
+  document.getElementById("year").textContent = home.year;
+  document.getElementById("next").textContent = home.next;
+  for (const place of document.querySelectorAll("[data-count]"))
+    place.textContent = home.counts[place.dataset.count];
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,107 @@
+"""The web server: the pages of ecole/web/ and the data under /api/, for this computer only."""
+import json
+import os
+import socketserver
+import time
+import traceback
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import unquote, urlsplit
+
+from ecole import api, db
+
+HOST = "127.0.0.1"
+WEB = Path(__file__).resolve().parent / "web"
+# Not from mimetypes: on Windows it reads the registry, where .js is often wrong.
+TYPES = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
+         ".js": "text/javascript; charset=utf-8"}
+MAX_BODY = 1_000_000
+BROKEN = "حدث خلل غير متوقع. أغلق البرنامج وافتحه من جديد."
+
+
+def identity():
+    """What this program answers to a second start, which must be of the same school."""
+    return {"data": str(db.path().resolve())}
+
+
+class Server(ThreadingHTTPServer):
+    # On Windows this option lets two programs share one port.
+    allow_reuse_address = os.name != "nt"
+    idle = 0  # seconds without a call
+    solver = None  # the running solver process, a subprocess.Popen
+
+    def __init__(self, port):
+        super().__init__((HOST, port), Handler)
+
+    def server_bind(self):
+        # Without the name lookup of HTTPServer, which can take seconds on a PC without internet.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address
+
+    def wait_until_unused(self, limit=180, step=5):
+        """Come back when no page has called for `limit` seconds and no solver runs."""
+        while self.idle < limit:
+            # Counted in steps, not read from a clock: the sleep of the PC must not count.
+            time.sleep(step)
+            self.idle += step
+            if self.solver and self.solver.poll() is None:
+                self.idle = 0
+
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.server.idle = 0
+        # Another name for this address is a website that tries to read the data through the browser.
+        if self.headers.get("Host") not in [f"{name}:{self.server.server_port}" for name in (HOST, "localhost")]:
+            return self.reply(403, {"error": api.UNKNOWN})
+        parts = [unquote(part) for part in urlsplit(self.path).path.split("/")[1:]]
+        if parts[0] == "api":
+            return self.reply(*self.data(parts[1:]))
+        files = {file.name: file for file in WEB.iterdir()}
+        file = files.get("/".join(parts) or "index.html")
+        if self.command == "GET" and file:
+            return self.reply(200, file.read_bytes(), TYPES[file.suffix])
+        self.send_response(302)  # an old or mistyped address leads home
+        self.send_header("Location", "/")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    do_POST = do_PUT = do_DELETE = do_GET
+
+    def data(self, parts):
+        try:
+            if parts == ["ping"]:
+                return 200, identity()
+            body = self.body() if self.command in ("POST", "PUT") else None
+            return 200, api.answer(self.command, parts, body)
+        except api.Refused as refused:
+            return refused.status, {"error": str(refused)}
+        except Exception:
+            traceback.print_exc()
+            return 500, {"error": BROKEN}
+
+    def body(self):
+        try:
+            length = int(self.headers.get("Content-Length", 0))
+            if not 0 < length <= MAX_BODY:
+                raise ValueError(length)
+            raw = self.rfile.read(length)
+            # Other types can be sent by any website without the browser asking first.
+            if self.headers.get_content_type() != "application/json":
+                raise ValueError(self.headers.get_content_type())
+            return json.loads(raw)
+        except ValueError as error:
+            raise api.Refused(400, api.INCOMPLETE) from error
+
+    def reply(self, status, content, kind="application/json"):
+        if not isinstance(content, bytes):
+            content = json.dumps(content).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(content)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(content)
+
+    def log_message(self, *args):
+        """No line per call: on Windows the program has no window to write to."""

@@ -1,0 +1,94 @@
+// Shared by every page: load, save, remove, say, ask, and the call that keeps the program open.
+"use strict";
+
+const CLOSED = "البرنامج مغلق. افتحه من جديد.";
+const BROKEN = "حدث خلل غير متوقع. أعد فتح الصفحة.";
+
+// A sentence for the director. If the page does not catch it, it is shown by itself.
+class Refused extends Error {}
+
+async function api(method, path, body) {
+  let answer, data;
+  try {
+    answer = await fetch("/api/" + path, {
+      method,
+      headers: body && { "Content-Type": "application/json" },
+      body: body && JSON.stringify(body),
+    });
+    data = await answer.json();
+  } catch {
+    showClosed(true);
+    throw new Refused(CLOSED);
+  }
+  showClosed(false);
+  if (!answer.ok) throw new Refused(data.error);
+  return data;
+}
+
+const load = table => api("GET", table);
+// Without an id a new row is added. Both give back the row as it was saved.
+const save = (table, row, id) =>
+  id === undefined ? api("POST", table, row) : api("PUT", `${table}/${encodeURIComponent(id)}`, row);
+const remove = (table, id) => api("DELETE", `${table}/${encodeURIComponent(id)}`);
+
+function element(tag, className, text) {
+  const made = document.createElement(tag);
+  made.className = className;
+  made.textContent = text;
+  return made;
+}
+
+// The message at the bottom. A problem stays until the next message or a click on it.
+const message = element("p", "message", "");
+message.setAttribute("role", "status");
+message.onclick = () => { message.textContent = ""; };
+document.body.append(message);
+let messageTimer;
+
+function say(text, isProblem = false) {
+  clearTimeout(messageTimer);
+  message.classList.toggle("problem", isProblem);
+  message.textContent = text;
+  if (!isProblem) messageTimer = setTimeout(() => { message.textContent = ""; }, 4000);
+}
+
+// Ask before anything that deletes: if (await ask("حذف الحجرة 3؟")) await remove("rooms", 3);
+function ask(question, yes = "حذف", no = "إلغاء") {
+  const dialog = element("dialog", "", "");
+  const buttons = element("form", "buttons", "");
+  buttons.method = "dialog";
+  const cancel = element("button", "button", no);
+  const confirm = element("button", "button danger", yes);
+  confirm.value = "yes";
+  cancel.autofocus = true;
+  buttons.append(confirm, cancel);
+  dialog.append(element("p", "", question), buttons);
+  document.body.append(dialog);
+  dialog.showModal();
+  return new Promise(resolve => {
+    dialog.onclose = () => {
+      dialog.remove();
+      resolve(dialog.returnValue === "yes");
+    };
+  });
+}
+
+const closedBar = element("p", "closed", CLOSED);
+closedBar.setAttribute("role", "alert");
+
+function showClosed(isClosed) {
+  if (isClosed) document.body.prepend(closedBar);
+  else closedBar.remove();
+}
+
+addEventListener("unhandledrejection", event => {
+  const refused = event.reason instanceof Refused;
+  if (refused) event.preventDefault();
+  if (event.reason?.message !== CLOSED) say(refused ? event.reason.message : BROKEN, true);
+});
+
+// The program ends by itself 3 minutes after the last call.
+setInterval(() => load("ping").catch(() => {}), 15000);
+
+// Back to a page that the browser kept: its numbers may be old.
+addEventListener("pageshow", event => { if (event.persisted) location.reload(); });
