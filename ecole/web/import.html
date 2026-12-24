@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>استيراد الأساتذة من Excel</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="list excel">
+<header><h1>استيراد الأساتذة من Excel</h1><a class="button" href="teachers.html">الأساتذة</a></header>
+<main>
+<input type="file" id="file" accept=".xlsx,.xls" hidden>
+<section id="start">
+<p>اختر ملف Excel فيه اسم كل أستاذ ونوعه. ترى أولا ما سيضاف، ولا يحفظ شيء قبل موافقتك.</p>
+<button class="button main big" id="choose">اختيار الملف</button>
+<p>ليس عندك ملف؟ نزّل النموذج، واكتب فيه الأسماء والأنواع، ثم اختره هنا.</p>
+<a class="button" href="/api/teachers-file/model">تنزيل نموذج فارغ</a>
+</section>
+<section id="preview" hidden>
+<div class="tools">
+<label id="sheets">الورقة<select id="sheet"></select></label>
+<label>عمود الأسماء<select id="first"></select></label>
+<label>عمود ثان للأسماء<select id="second"></select></label>
+<label>عمود الأنواع<select id="kind"></select></label>
+<button class="button" id="other">ملف آخر</button>
+</div>
+<div class="unknown" id="unknown"></div>
+<div class="scroll"><table><thead><tr><th>إضافة</th><th>الاسم</th><th>النوع</th><th>الحالة</th><th>يأخذ مكان</th></tr></thead><tbody id="rows"></tbody></table></div>
+<div class="end">
+<label id="replacing"><input type="checkbox" id="replace" checked><span>وضع الجدد مكان الأساتذة التجريبيين، مع أفواج كل واحد منهم</span></label>
+<b id="count" role="status"></b>
+<button class="button main" id="save">حفظ المختارين</button>
+</div>
+</section>
+<section id="done" hidden>
+<p class="next" id="result"></p>
+<p><a class="button main" href="teachers.html">عرض الأساتذة</a></p>
+</section>
+</main>
+<script src="app.js"></script>
+<script src="import.js"></script>
+</body>
+</html>

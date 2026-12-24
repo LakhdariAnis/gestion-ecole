@@ -8,13 +8,15 @@ const BROKEN = "حدث خلل غير متوقع. أعد فتح الصفحة.";
 class Refused extends Error {}
 
 async function api(method, path, body) {
+  const isFile = body instanceof ArrayBuffer;
   let answer, data;
   try {
     answer = await fetch("/api/" + path, {
       method,
-      keepalive: method !== "GET", // also saved when the page is left at the same moment
-      headers: body && { "Content-Type": "application/json" },
-      body: body && JSON.stringify(body),
+      // Also saved when the page is left at the same moment. The browser refuses this for more than 64 KB.
+      keepalive: method !== "GET" && !path.startsWith("teachers-file/"),
+      headers: body && { "Content-Type": isFile ? "application/octet-stream" : "application/json" },
+      body: isFile ? body : body && JSON.stringify(body),
     });
     data = await answer.json();
   } catch {

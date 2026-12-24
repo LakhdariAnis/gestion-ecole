@@ -6,9 +6,9 @@ import time
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qsl, quote, unquote, urlsplit
 
-from ecole import api, db, hours, links, settings, sheets, times
+from ecole import api, db, hours, links, settings, sheets, teachers_file, times
 from ecole.generate import Generator
 
 HOST = "127.0.0.1"
@@ -17,6 +17,7 @@ WEB = Path(__file__).resolve().parent / "web"
 TYPES = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
          ".js": "text/javascript; charset=utf-8"}
 MAX_BODY = 1_000_000
+EXCEL = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 BROKEN = "حدث خلل غير متوقع. أغلق البرنامج وافتحه من جديد."
 
 
@@ -72,11 +73,19 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if parts == ["ping"]:
                 return 200, identity()
+            if (self.command, parts) == ("POST", ["teachers-file", "read"]):
+                choice = {key: value for key, value in parse_qsl(urlsplit(self.path).query)
+                          if key in ("sheet", "names", "kind")}
+                return 200, teachers_file.preview(self.file(), choice)
+            if (self.command, parts) == ("GET", ["teachers-file", "model"]):
+                return 200, teachers_file.model(), EXCEL, teachers_file.MODEL_NAME
             body = self.body() if self.command in ("POST", "PUT") else None
             if parts[0] == "distribution":
                 return 200, links.answer(self.command, parts[1:], body)
             if (self.command, parts) == ("GET", ["sheets"]):
                 return 200, sheets.answer()
+            if (self.command, parts) == ("POST", ["teachers-file", "save"]):
+                return 200, teachers_file.save(body)
             sure = urlsplit(self.path).query == "sure=1"
             if parts[0] == "hours":
                 return 200, hours.answer(self.command, parts[1:], body, sure)
@@ -108,13 +117,25 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError as error:
             raise api.Refused(400, api.INCOMPLETE) from error
 
-    def reply(self, status, content, kind="application/json"):
+    def file(self):
+        """The bytes of an Excel file."""
+        length = self.headers.get("Content-Length", "")
+        # As in body(): a type that no website can send without the browser asking first.
+        if not length.isdecimal() or length == "0" or self.headers.get_content_type() != "application/octet-stream":
+            raise api.Refused(400, teachers_file.NOT_EXCEL)
+        if int(length) > teachers_file.MAX_FILE:
+            raise api.Refused(413, teachers_file.TOO_BIG)
+        return self.rfile.read(int(length))
+
+    def reply(self, status, content, kind="application/json", download=None):
         if not isinstance(content, bytes):
             content = json.dumps(content).encode()
         self.send_response(status)
         self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(len(content)))
         self.send_header("Cache-Control", "no-store")
+        if download:
+            self.send_header("Content-Disposition", f"attachment; filename*=UTF-8''{quote(download)}")
         self.end_headers()
         self.wfile.write(content)
 
