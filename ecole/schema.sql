@@ -1,4 +1,4 @@
--- Schema version 4. Times are minutes from midnight. A mode is 'strict', 'preferred' or 'off'.
+-- Schema version 5. Times are minutes from midnight. A mode is 'strict', 'preferred' or 'off'.
 -- A foreign key without ON DELETE refuses to delete a row that is in use.
 
 -- The texts of the printed sheets, and solver_seconds: the longest time of the solver.
@@ -23,6 +23,7 @@ CREATE TABLE kinds (
 ) STRICT;
 
 -- edge: only as the first or the last session of a period.
+-- edge_rule: the page of the rules shows it, also when it is off.
 -- short: empty means: use the name.
 -- max_per_day: most sessions of the subject on one day of a group, whatever their labels.
 CREATE TABLE subjects (
@@ -32,7 +33,8 @@ CREATE TABLE subjects (
     color TEXT NOT NULL CHECK (color GLOB '#[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f]'),
     kind_id INTEGER NOT NULL REFERENCES kinds (id),
     edge TEXT NOT NULL DEFAULT 'off' CHECK (edge IN ('strict', 'preferred', 'off')),
-    max_per_day INTEGER NOT NULL DEFAULT 1 CHECK (max_per_day > 0)
+    max_per_day INTEGER NOT NULL DEFAULT 1 CHECK (max_per_day > 0),
+    edge_rule INTEGER NOT NULL DEFAULT 0 CHECK (edge_rule IN (0, 1))
 ) STRICT;
 
 -- same_day: the two subjects are never on the same day.

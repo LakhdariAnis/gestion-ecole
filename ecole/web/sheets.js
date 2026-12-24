@@ -36,7 +36,11 @@ const light = color => "#" + [1, 3, 5].map(from =>
   Math.round(255 - (255 - parseInt(color.slice(from, from + 2), 16)) * 0.6).toString(16).padStart(2, "0")).join("");
 
 const signatures = () => box("signatures",
-  ...["sign_teacher", "sign_director", "sign_inspector"].map(key => element("p", "", data.school[key])));
+  ...["sign_teacher", "sign_director", "sign_inspector"].map(key => {
+    const place = element("div", "", data.school[key]);
+    if (key === "sign_director") place.append(element("p", "", data.school.director));
+    return place;
+  }));
 
 function subjects({ table, total }) {
   const made = element("table", "subjects", "");

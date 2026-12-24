@@ -62,7 +62,7 @@ def _answer(con):
         names = [t["name"] for t in teachers if t["homeroom"] and teacher_of.get((group["id"], t["kind_id"])) == t["id"]]
         mine = sessions[group["id"]]
         sheet = {
-            "title": _of(group["title"]), "level": group["level"], "shift": group["shift"],
+            "title": of_name(group["title"]), "level": group["level"], "shift": group["shift"],
             "teacher": teacher["name"] if teacher else "، ".join(names),
             **_week(days, blocks[group["level_id"], group["shift_id"]], mine, teacher and teacher["kind_id"]),
             "table": [{"name": j["name"], "color": j["color"], "other": bool(teacher) and j["kind_id"] != teacher["kind_id"],
@@ -130,7 +130,7 @@ def _by_head(some):
     return [{"name": head, "items": items} for head, items in found.items()]
 
 
-def _of(name):
+def of_name(name):
     """The name after "of": السنة الأولى أ gives للسنة الأولى أ."""
     return "لل" + name[2:] if name.startswith("ال") else "ل" + name
 

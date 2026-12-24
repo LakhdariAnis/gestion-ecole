@@ -96,6 +96,12 @@ addEventListener("click", async event => {
   location.href = link.href;
 });
 
+// العودة إلى القيم الأصلية: data-reset says for which settings. The server asks first.
+for (const button of document.querySelectorAll("[data-reset]"))
+  button.onclick = async () => {
+    if (await api("POST", "settings/reset", { page: button.dataset.reset })) location.reload();
+  };
+
 const closedBar = element("p", "closed", CLOSED);
 closedBar.setAttribute("role", "alert");
 

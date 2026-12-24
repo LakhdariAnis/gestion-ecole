@@ -210,6 +210,7 @@ class Upgrade(Tiny):
         self.db.commit()
         self.refused("UPDATE lines SET level_id = NULL")
         self.db.rollback()
+        self.db.execute("ALTER TABLE subjects DROP COLUMN edge_rule")
         self.db.execute("PRAGMA user_version = 3")
 
         def rows():

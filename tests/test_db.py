@@ -104,7 +104,8 @@ class File(Case):
 
     def test_file_of_version_1_opens_and_keeps_its_data(self):
         self.db.execute("ALTER TABLE lines DROP COLUMN morning")
-        self.db.execute("DELETE FROM school WHERE key = 'solver_seconds'")
+        self.db.execute("ALTER TABLE subjects DROP COLUMN edge_rule")
+        self.db.execute("DELETE FROM school WHERE key IN ('solver_seconds', 'director')")
         self.db.commit()
         self.db.execute("PRAGMA user_version = 1")
         lines = self.one("SELECT count(*) FROM lines")
@@ -119,6 +120,8 @@ class File(Case):
         self.assertEqual(self.one("PRAGMA user_version"), db.VERSION)
         self.assertEqual(self.one("SELECT count(*) FROM lines WHERE morning = 0"), lines)
         self.assertEqual(self.one("SELECT value FROM school WHERE key = 'solver_seconds'"), "60")
+        self.assertEqual(self.one("SELECT value FROM school WHERE key = 'director'"), "")
+        self.assertEqual(self.one("SELECT group_concat(edge) FROM subjects WHERE edge_rule"), "strict")
 
     def test_no_upgrade_without_a_copy(self):
         self.db.execute("PRAGMA user_version = 2")

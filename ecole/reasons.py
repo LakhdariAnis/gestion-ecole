@@ -48,6 +48,10 @@ SENTENCES = {
                                        "وفي اليوم {most} على الأكثر. الحل: أنقص عدد الحصص، أو ارفع العدد المسموح في اليوم."),
     "two_subjects": ("stop", "rules", "{level}: {a} و{b} ليستا في نفس اليوم، فيلزم {needed}، لكن {shift} فيه {days}. "
                                       "الحل: أنقص عدد الحصص، أو اجعل القاعدة «مفضلة»."),
+    "edge_places": ("stop", "rules", "{level}: {n} يجب أن تكون في أول الفترة أو آخرها ({subjects})، وأكثر ما يمكن في {shift} "
+                                     "هو {places}. الحل: اجعل القاعدة «مفضلة» لبعض هذه المواد."),
+    "alternate_days": ("stop", "rules", "{level}، {subject}: لا تأتي في يومين متتاليين، وأكثر ما يمكن في {shift} هو {most}، "
+                                        "لكن حصصها تحتاج إلى {needed}. الحل: أنقص عدد الحصص، أو اجعل قاعدة التناوب «مفضلة»."),
     "long": ("stop", "hours", "{level}، {subject}: مدة الحصة {minutes}، لكن أطول وقت بدون استراحة في {shift} {time}. "
                               "الحل: أنقص مدة الحصة، أو غيّر الأوقات."),
     "uneven": ("warning", "links", "«{kind}»: الساعات مختلفة كثيرا. {a}: {most}، {b}: {least}. "
@@ -267,6 +271,17 @@ def _sessions(timed, levels, shifts, subjects, pairs, lines, blocks):
             if p["same_day"] == "strict" and count[a] and count[b] and needed[a] + needed[b] > days:
                 yield reason("two_subjects", **names, a=subjects[a]["name"], b=subjects[b]["name"],
                              needed=api.counted(needed[a] + needed[b], "days"), days=api.counted(days, "days"))
+        for s in dict.fromkeys(s for p in pairs if p["alternate"] == "strict" and count[p["subject_a"]] and count[p["subject_b"]]
+                               for s in (p["subject_a"], p["subject_b"])):
+            if needed[s] > (days + 1) // 2:
+                yield reason("alternate_days", **names, subject=subjects[s]["name"],
+                             most=api.counted((days + 1) // 2, "days"), needed=api.counted(needed[s], "days", True))
+        edge = [s for s in count if count[s] and subjects[s]["edge"] == "strict"]
+        places = {shift: 2 * len({(b["day_id"], b["period"]) for b in blocks[level, shift]}) for shift in used}
+        shift = min(used, key=places.get)
+        if sum(count[s] for s in edge) > places[shift]:
+            yield reason("edge_places", level=names["level"], shift=shifts[shift]["name"], n=api.counted(sum(count[s] for s in edge), "sessions"),
+                         subjects=_names(subjects[s]["name"] for s in edge), places=api.counted(places[shift], "sessions"))
         longest = {shift: max(b["end"] - b["start"] for b in blocks[level, shift]) for shift in used}
         shift = min(used, key=longest.get)
         for s, minutes in dict.fromkeys((n["subject_id"], n["minutes"]) for n in lines[level]):

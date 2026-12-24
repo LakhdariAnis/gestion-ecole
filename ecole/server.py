@@ -8,7 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
-from ecole import api, db, hours, links, sheets, times
+from ecole import api, db, hours, links, settings, sheets, times
 from ecole.generate import Generator
 
 HOST = "127.0.0.1"
@@ -82,6 +82,10 @@ class Handler(BaseHTTPRequestHandler):
                 return 200, hours.answer(self.command, parts[1:], body, sure)
             if parts[0] == "times":
                 return 200, times.answer(self.command, parts[1:], body, sure)
+            if parts[0] == "settings":
+                if parts[1:] == ["season"] and self.server.generator.running():
+                    raise api.Refused(409, settings.BUSY)
+                return 200, settings.answer(self.command, parts[1:], body, sure)
             if parts[0] == "generate":
                 return 200, self.server.generator.answer(self.command, parts[1:], body, sure)
             return 200, api.answer(self.command, parts, body, sure)

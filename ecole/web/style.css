@@ -71,19 +71,6 @@ button, input, select { font: inherit; color: inherit; }
   font-size: 20px;
 }
 
-/* A page that does not exist yet */
-[aria-disabled] { border-color: var(--line); border-style: dashed; color: var(--soft); cursor: default; }
-[aria-disabled]:hover { background: #fff; }
-[aria-disabled] b { color: var(--ink); }
-[aria-disabled] i {
-  padding: 0 12px;
-  border-radius: 12px;
-  background: #e6ebf0;
-  font-size: 16px;
-  font-style: normal;
-  font-weight: 400;
-}
-
 /* Messages */
 .message, .closed { padding: 12px 24px; color: #fff; font-size: 20px; text-align: center; }
 .message {
@@ -218,6 +205,32 @@ dialog:has(.choices) { width: 760px; max-width: 95vw; }
 .days td input:not(.check) { min-width: 150px; }
 .days .do .button { padding: 2px 12px; }
 .days .messages:not(:empty) { margin-bottom: 12px; }
+
+/* The rules, and the school */
+.reset { margin-inline-end: 12px; border-color: var(--line); font-weight: 400; }
+.explain { margin-bottom: 12px; padding: 8px 16px; border-inline-start: 6px solid var(--accent); background: #fff; }
+#rules { margin: 0; padding: 0; list-style: none; }
+#rules li { display: flex; align-items: center; gap: 16px; padding: 8px 16px; border-bottom: 1px solid var(--line); }
+#rules .new { background: #fff6dc; }
+#rules .sentence { flex: 1; }
+#rules .types { flex-wrap: nowrap; }
+#rules .types .button { min-width: 96px; }
+#rules .end { width: 88px; }
+#rules .remove { min-height: 40px; padding: 2px 16px; }
+.add { display: flex; align-items: center; gap: 12px; }
+.add label { font-weight: 600; }
+.add select, .school select, .school input { min-height: 48px; padding: 4px 12px; border: 2px solid var(--line); border-radius: 8px; background: #fff; }
+.add .button { margin-inline-start: auto; }
+.school { padding-block: 16px; }
+.school header { display: flex; align-items: center; margin-bottom: 12px; }
+.school h1 { flex: 1; }
+.school main { display: grid; gap: 12px; }
+.school fieldset { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin: 0; padding: 4px 16px 12px; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
+.school legend { padding: 0 8px; color: var(--accent); font-weight: 600; }
+.school label { display: grid; gap: 2px; }
+.school input { width: 100%; }
+.school :is(.button, label) { align-self: end; }
+.school [aria-invalid] { border-color: var(--danger); background: #fdecea; }
 
 /* The page of shifts, rooms and teachers: 24 rows, everything above the table stays in view */
 .links { max-width: 1600px; padding: 10px 16px; font-size: 16px; }

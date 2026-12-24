@@ -6,6 +6,7 @@
     {"key": "district", "value": "التجربة 01"},
     {"key": "name", "value": "مدرسة التجربة"},
     {"key": "year", "value": "2026/2027"},
+    {"key": "director", "value": ""},
     {"key": "sign_teacher", "value": "توقيع الأستاذ(ة)"},
     {"key": "sign_director", "value": "توقيع وختم السيد(ة) المدير(ة)"},
     {"key": "sign_inspector", "value": "توقيع وختم السيد(ة) المفتش(ة)"},
@@ -33,7 +34,7 @@
     {"id": 6, "name": "التاريخ", "short": "تاريخ", "color": "#ffe6c3", "kind_id": 1, "edge": "off", "max_per_day": 1},
     {"id": 7, "name": "الجغرافيا", "short": "جغرافيا", "color": "#cdcb7f", "kind_id": 1, "edge": "off", "max_per_day": 1},
     {"id": 8, "name": "التربية الفنية", "short": "فنية", "color": "#ffc4eb", "kind_id": 1, "edge": "off", "max_per_day": 1},
-    {"id": 9, "name": "التربية البدنية", "short": "بدنية", "color": "#8fd082", "kind_id": 2, "edge": "strict", "max_per_day": 1},
+    {"id": 9, "name": "التربية البدنية", "short": "بدنية", "color": "#8fd082", "kind_id": 2, "edge": "strict", "max_per_day": 1, "edge_rule": 1},
     {"id": 10, "name": "اللغة الفرنسية", "short": "فرنسية", "color": "#d7baff", "kind_id": 3, "edge": "off", "max_per_day": 1},
     {"id": 11, "name": "اللغة الإنجليزية", "short": "إنجليزية", "color": "#f2a4a4", "kind_id": 4, "edge": "off", "max_per_day": 1}
   ],

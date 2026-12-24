@@ -23,6 +23,7 @@ CHANGE_KIND = "تغيير نوع {name}؟"
 REMOVE_LINE = "حذف حصة «{name}» من {level}؟"
 AND_ITS_LINES = " تحذف معه حصصه وأوقاته."
 AND_ITS_TIMES = " تحذف معه أوقاته."
+REMOVE_PAIR = "حذف القاعدتين بين {a} و{b}؟"
 AND_ITS_RULES = " تحذف معها قاعدتها مع: {names}."
 STAYS = " التوقيت الحالي يبقى كما هو حتى تنشئ توقيتا جديدا."
 DAY_OFF = "إيقاف الدراسة يوم {name}؟ تبقى أوقاته محفوظة، وترجع إذا أرجعته يوم دراسة."
@@ -37,6 +38,11 @@ FREED = {
 }
 
 NAMED = 4  # the home page names the groups up to this many
+
+NO_SCHOOL_NAME = "اسم المؤسسة فارغ. اكتبه ثم احفظ من جديد."
+SECONDS = range(10, 3601)
+NOT_SECONDS = f"المدة يجب أن تكون من {SECONDS[0]} إلى {SECONDS[-1]} ثانية."
+LAST_HOMEROOM = "يجب أن يبقى نوع واحد على الأقل لكل أستاذ منه فوج واحد، لأنه يدرّس كل ما ليس له أستاذ خاص."
 
 STEP = 5  # minutes
 NOT_A_STEP = "المدة يجب أن تكون من مضاعفات 5 دقائق، مثل 30 أو 45 أو 60."
@@ -147,7 +153,9 @@ def answer(method, parts, body=None, sure=False):
             return done
 
         values = cleaned(body, columns)
-        _refuse_values(table, values)
+        _refuse_values(table, values, ids)
+        if table == "kinds" and values.get("homeroom"):  # its group studies every day
+            values["free_day"] = "off"
         if table == "teachers":
             if not sure:
                 _ask_same_name(con, ids, values)
@@ -176,6 +184,8 @@ def answer(method, parts, body=None, sure=False):
             raise Refused(400, INCOMPLETE) from error
         if not rows:
             raise Refused(404, GONE)
+        if table == "kinds":
+            _keep_homeroom(con)
         return dict(rows[0])
 
 
@@ -199,8 +209,14 @@ def cleaned(body, columns):
     return {name: " ".join(value.split()) if isinstance(value, str) else value for name, value in body.items()}
 
 
-def _refuse_values(table, values):
+def _refuse_values(table, values, ids):
     """What the database would take, but is wrong."""
+    if table == "school":
+        key, value = values.get("key", *ids), values.get("value")
+        if key == "name" and value == "":
+            raise Refused(409, NO_SCHOOL_NAME)
+        if key == "solver_seconds" and not (re.fullmatch("[0-9]{1,9}", str(value)) and int(value) in SECONDS):
+            raise Refused(409, NOT_SECONDS)
     minutes, color = values.get("minutes"), str(values.get("color"))
     if table == "lines" and isinstance(minutes, int) and minutes % STEP:
         raise Refused(409, NOT_A_STEP)
@@ -232,9 +248,13 @@ def _question(con, table, ids):
                                   FROM lines n JOIN subjects s ON s.id = n.subject_id JOIN levels l ON l.id = n.level_id
                                   WHERE n.id = ?""", ids):
             return REMOVE_LINE.format(**row) + STAYS * in_timetable(con, "id = ?", ids)
-    elif table in (*FREED, "levels", "subjects", "shifts", "days"):
+    elif table == "pairs":
+        for row in con.execute("""SELECT a.name AS a, b.name AS b FROM pairs p JOIN subjects a ON a.id = p.subject_a
+                                  JOIN subjects b ON b.id = p.subject_b WHERE p.id = ?""", ids):
+            return REMOVE_PAIR.format(**row)
+    elif table in (*FREED, "levels", "subjects", "shifts", "days", "kinds"):
         for row in con.execute(f'SELECT name FROM "{table}" WHERE id = ?', ids):
-            lost = {"levels": AND_ITS_LINES, "shifts": AND_ITS_TIMES, "days": ""}.get(table)
+            lost = {"levels": AND_ITS_LINES, "shifts": AND_ITS_TIMES, "days": "", "kinds": ""}.get(table)
             if lost is None:
                 lost = _lost(con, table, ids) if table in FREED else _rules(con, ids)
             return REMOVE.format(name=row["name"]) + lost
@@ -299,7 +319,14 @@ def _delete(con, table, where, ids):
         raise
     if not found:
         raise Refused(404, GONE)
+    if table == "kinds":
+        _keep_homeroom(con)
     return {}
+
+
+def _keep_homeroom(con):
+    if not con.execute("SELECT 1 FROM kinds WHERE homeroom").fetchone():
+        raise Refused(409, LAST_HOMEROOM)
 
 
 def why(error):

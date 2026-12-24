@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>معلومات المؤسسة</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="school">
+<header>
+<h1>معلومات المؤسسة</h1>
+<button class="button reset" data-reset="school">العودة إلى القيم الأصلية</button>
+<a class="button" href="settings.html">الإعدادات</a>
+</header>
+<main>
+<fieldset>
+<legend>المؤسسة</legend>
+<label>مديرية التربية لولاية<input data-key="directorate" maxlength="80" autocomplete="off"></label>
+<label>المقاطعة<input data-key="district" maxlength="80" autocomplete="off"></label>
+<label>المؤسسة<input data-key="name" maxlength="80" autocomplete="off"></label>
+<label>اسم المدير(ة)، تحت التوقيع<input data-key="director" maxlength="80" autocomplete="off"></label>
+</fieldset>
+<fieldset>
+<legend>الموسم الدراسي</legend>
+<label>الموسم الدراسي<input data-key="year" maxlength="80" autocomplete="off"></label>
+<button class="button" id="season">بداية موسم جديد</button>
+</fieldset>
+<fieldset>
+<legend>أعلى الورقة</legend>
+<label>السطر الأول<input data-key="header_1" maxlength="80" autocomplete="off"></label>
+<label>السطر الثاني<input data-key="header_2" maxlength="80" autocomplete="off"></label>
+</fieldset>
+<fieldset>
+<legend>أسفل الورقة، من اليمين إلى اليسار</legend>
+<label>التوقيع الأول<input data-key="sign_teacher" maxlength="80" autocomplete="off"></label>
+<label>التوقيع الثاني<input data-key="sign_director" maxlength="80" autocomplete="off"></label>
+<label>التوقيع الثالث<input data-key="sign_inspector" maxlength="80" autocomplete="off"></label>
+</fieldset>
+<fieldset>
+<legend>إنشاء التوقيت</legend>
+<label>أطول مدة للبحث عن توقيت<select data-key="solver_seconds"></select></label>
+</fieldset>
+</main>
+<script src="app.js"></script>
+<script src="school.js"></script>
+</body>
+</html>

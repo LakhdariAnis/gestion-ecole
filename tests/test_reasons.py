@@ -104,6 +104,21 @@ class Quick(Tiny):
         self.change("UPDATE pairs SET same_day = 'preferred'")
         self.finds()
 
+    def test_too_many_sessions_at_the_edges(self):
+        self.change(f"UPDATE subjects SET edge = 'strict' WHERE id = {CALC}")
+        self.finds()  # Blue needs all 6 places
+        self.count(2, CALC, 6), self.count(2, READ, 4)
+        self.finds(reason("edge_places", level="Blue", n="7 حصص", subjects="Calc، Music", shift="Early", places="6 حصص"))
+        self.change(f"UPDATE subjects SET edge = 'preferred' WHERE id = {CALC}")
+        self.finds()
+
+    def test_too_many_days_to_alternate(self):
+        self.change(f"INSERT INTO pairs (subject_a, subject_b, alternate) VALUES ({CALC}, {READ}, 'strict')")
+        words = {"level": "Blue", "shift": "Early", "most": "يومان", "needed": "3 أيام"}
+        self.finds(reason("alternate_days", subject="Calc", **words), reason("alternate_days", subject="Read", **words))
+        self.change(f"UPDATE pairs SET alternate = 'preferred' WHERE subject_a = {CALC}")
+        self.finds()
+
     def test_long_session(self):
         self.change("UPDATE lines SET minutes = 150, count = 1 WHERE id = 21", "UPDATE lines SET count = 7 WHERE id = 22",
                     "UPDATE subjects SET max_per_day = 3")
