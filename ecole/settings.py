@@ -190,7 +190,7 @@ def _put_times(con, start, levels):
 
 
 def _reset_rules(con, start):
-    kinds = _put_back(con, "kinds", _rows(start, "SELECT * FROM kinds"), ("name", "homeroom", "free_day"))
+    kinds = _put_back(con, "kinds", _rows(start, "SELECT * FROM kinds"), ("name", "homeroom", "free_day", "words"))
     _remove_added(con, "kinds", kinds)
     first = _rows(start, "SELECT * FROM subjects")
     subjects = _match(con, "subjects", first)
