@@ -106,6 +106,8 @@ class File(Case):
         self.db.execute("ALTER TABLE lines DROP COLUMN morning")
         self.db.execute("ALTER TABLE subjects DROP COLUMN edge_rule")
         self.db.execute("ALTER TABLE kinds DROP COLUMN words")
+        self.db.execute("DROP TRIGGER sessions_delete")
+        self.db.execute("DROP TABLE moves")
         self.db.execute("DELETE FROM school WHERE key IN ('solver_seconds', 'director')")
         self.db.commit()
         self.db.execute("PRAGMA user_version = 1")

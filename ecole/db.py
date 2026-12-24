@@ -8,7 +8,7 @@ from datetime import datetime
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-VERSION = 6
+VERSION = 7
 
 
 class Newer(RuntimeError):
@@ -102,6 +102,10 @@ def _upgrade(db):
         for kind in json.loads((HERE / "seed.json").read_text(encoding="utf-8"))["kinds"]:
             db.execute("UPDATE kinds SET words = ? WHERE name = ?", [kind["words"], kind["name"]])
         db.execute("PRAGMA user_version = 6")
+    if _version(db) == 6:
+        db.execute("CREATE TABLE moves (id INTEGER PRIMARY KEY, before TEXT NOT NULL) STRICT")
+        db.execute("CREATE TRIGGER sessions_delete AFTER DELETE ON sessions BEGIN DELETE FROM moves; END")
+        db.execute("PRAGMA user_version = 7")
     db.execute("COMMIT")
 
 

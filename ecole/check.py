@@ -21,107 +21,138 @@ class Broken(NamedTuple):
     detail: str = ""
 
 
+class School:
+    """The saved school, read once: the checks run on it without the database, also with sessions in other places."""
+
+    def __init__(self, con):
+        def rows(sql):
+            return [dict(row) for row in con.execute(sql)]
+
+        self.days = {d["id"]: d["name"] for d in rows("SELECT * FROM days WHERE active ORDER BY pos, id")}
+        self.names = {d["id"]: d["name"] for d in rows("SELECT * FROM days")}
+        self.subjects = {s["id"]: s for s in rows("SELECT * FROM subjects")}
+        self.lines = {n["id"]: n for n in rows("SELECT * FROM lines")}
+        self.pairs = rows("SELECT * FROM pairs")
+        self.links = {(k["group_id"], k["kind_id"]): k["teacher_id"] for k in rows("SELECT * FROM links")}
+        self.groups = {g["id"]: g for g in rows("""
+            SELECT g.*, l.has_timetable, l.name || ' ' || g.name AS title
+            FROM groups g JOIN levels l ON l.id = g.level_id ORDER BY l.pos, g.id""")}
+        self.teachers = {t["id"]: t for t in rows("""
+            SELECT t.*, k.free_day FROM teachers t JOIN kinds k ON k.id = t.kind_id ORDER BY t.id""")}
+        self.rooms = rows("SELECT * FROM rooms ORDER BY id")
+        self.sessions = defaultdict(list)
+        for s in rows("SELECT *, start + minutes AS end FROM sessions ORDER BY start, id"):
+            self.sessions[s["group_id"]].append(s)
+        times = defaultdict(lambda: defaultdict(list))  # (level, shift) -> day -> blocks
+        for b in rows("SELECT * FROM blocks ORDER BY start"):
+            if b["day_id"] in self.days:
+                times[b["level_id"], b["shift_id"]][b["day_id"]].append(b)
+        self.blocks = {g["id"]: times[g["level_id"], g["shift_id"]] for g in self.groups.values()}
+        self.study_days = {day for g in self.groups.values() if g["has_timetable"] for day in self.blocks[g["id"]]}
+
+    def teacher(self, group, session):
+        """The id of the teacher of a session, or None."""
+        return self.links.get((group["id"], self.subjects[self.lines[session["line_id"]]["subject_id"]]["kind_id"]))
+
+
 def check(con):
     """Every broken rule of the saved timetable. An empty list means that it is right."""
-    found = []
-    days = {d["id"]: d["name"] for d in con.execute("SELECT * FROM days WHERE active ORDER BY pos, id")}
-    names = {d["id"]: d["name"] for d in con.execute("SELECT * FROM days")}
-    subjects = {s["id"]: s for s in con.execute("SELECT * FROM subjects")}
-    lines = {n["id"]: n for n in con.execute("SELECT * FROM lines")}
-    pairs = con.execute("SELECT * FROM pairs").fetchall()
-    links = {(k["group_id"], k["kind_id"]): k["teacher_id"] for k in con.execute("SELECT * FROM links")}
-    groups = con.execute("""SELECT g.*, l.has_timetable, l.name || ' ' || g.name AS title
-                            FROM groups g JOIN levels l ON l.id = g.level_id ORDER BY l.pos, g.id""").fetchall()
-    sessions = defaultdict(list)
-    for s in con.execute("SELECT *, start + minutes AS end FROM sessions ORDER BY start, id"):
-        sessions[s["group_id"]].append(s)
-
+    found, school = [], School(con)
     in_room, of_teacher = defaultdict(list), defaultdict(list)  # (day, start, end, group)
-    study_days = set()
-    for group in groups:
-        title, mine = group["title"], sessions[group["id"]]
-        blocks = defaultdict(list)
-        for b in con.execute("SELECT * FROM blocks WHERE level_id = ? AND shift_id = ? ORDER BY start",
-                             (group["level_id"], group["shift_id"])):
-            if b["day_id"] in days:
-                blocks[b["day_id"]].append(b)
+    for id, group in school.groups.items():
+        title, mine = group["title"], school.sessions[id]
         # A group without a timetable is in its room during all its times.
-        uses = mine if group["has_timetable"] else [b for day in blocks.values() for b in day]
+        uses = mine if group["has_timetable"] else [b for day in school.blocks[id].values() for b in day]
         if group["room_id"] is None:
             found.append(Broken("no_room", "strict", title))
         else:
             in_room[group["room_id"]] += [(s["day_id"], s["start"], s["end"], title) for s in uses]
         if not group["has_timetable"]:
-            found += [Broken("count", "strict", title, "", names[s["day_id"]], s["start"], "0") for s in mine]
+            found += [Broken("count", "strict", title, "", school.names[s["day_id"]], s["start"], "0") for s in mine]
             continue
-        study_days |= blocks.keys()
+        found += check_group(school, group, mine)
+        for teacher, use in uses_of_teachers(school, group, mine):
+            of_teacher[teacher].append(use)
+    for teacher in school.teachers.values():
+        found += check_teacher(school, teacher, of_teacher[teacher["id"]])
+    for room in school.rooms:
+        found += _twice("room_twice", in_room[room["id"]], school.names, detail=room["name"])
+    return found
 
-        found += _times(title, mine, blocks, days, names)
-        found += _counts(title, group["level_id"], mine, lines, subjects, names)
 
-        by_day = defaultdict(list)  # (subject, day) -> sessions
-        without = set()
-        for s in mine:
-            subject = subjects[lines[s["line_id"]]["subject_id"]]
-            by_day[subject["id"], s["day_id"]].append(s)
-            teacher = links.get((group["id"], subject["kind_id"]))
-            if teacher is None:
-                without.add(subject["name"])
-            else:
-                of_teacher[teacher].append((s["day_id"], s["start"], s["end"], title))
-        found += [Broken("no_teacher", "strict", title, detail=name) for name in sorted(without)]
+def uses_of_teachers(school, group, mine):
+    """(teacher, (day, start, end, group)) for each session that has a teacher."""
+    for s in mine:
+        teacher = school.teacher(group, s)
+        if teacher is not None:
+            yield teacher, (s["day_id"], s["start"], s["end"], group["title"])
 
-        def name_of(subject):
-            row = con.execute("SELECT name FROM teachers WHERE id = ?",
-                              [links.get((group["id"], subject["kind_id"]))]).fetchone()
-            return row["name"] if row else ""
 
-        for (subject, day), some in by_day.items():
-            subject = subjects[subject]
-            if len(some) > subject["max_per_day"]:
-                found.append(Broken("max_per_day", "strict", title, name_of(subject), names[day],
-                                    some[subject["max_per_day"]]["start"], subject["name"]))
-            if subject["edge"] != "off":
-                for s in some:
-                    if not _at_edge(s, mine, blocks[day]):
-                        found.append(Broken("edge", subject["edge"], title, name_of(subject), names[day],
-                                            s["start"], subject["name"]))
+def check_group(school, group, mine):
+    """The broken rules inside one group. mine: its sessions, in the order of their start."""
+    names, subjects, lines, blocks = school.names, school.subjects, school.lines, school.blocks[group["id"]]
+    title, found = group["title"], []
+    found += _times(title, mine, blocks, school.days, names)
+    found += _counts(title, group["level_id"], mine, lines, subjects, names)
 
-        # A pair speaks about a group only when it has both subjects.
-        has = {n["subject_id"] for n in lines.values() if n["level_id"] == group["level_id"]}
-        alternate = {}
-        for pair in pairs:
-            a, b = pair["subject_a"], pair["subject_b"]
-            if not {a, b} <= has:
-                continue
-            if pair["same_day"] != "off":
-                for day in blocks:
-                    if by_day.get((a, day)) and by_day.get((b, day)):
-                        late = max(by_day[a, day][0], by_day[b, day][0], key=lambda s: s["start"])
-                        found.append(Broken("same_day", pair["same_day"], title,
-                                            name_of(subjects[lines[late["line_id"]]["subject_id"]]), names[day],
-                                            late["start"], f"{subjects[a]['name']} + {subjects[b]['name']}"))
-            for subject in (a, b):
-                if pair["alternate"] != "off" and alternate.get(subject) != "strict":
-                    alternate[subject] = pair["alternate"]
-        for subject, mode in alternate.items():
-            for day, following in itertools.pairwise(d for d in days if d in blocks):
-                if by_day.get((subject, day)) and by_day.get((subject, following)):
-                    found.append(Broken("alternate", mode, title, name_of(subjects[subject]), names[following],
-                                        by_day[subject, following][0]["start"], subjects[subject]["name"]))
+    by_day = defaultdict(list)  # (subject, day) -> sessions
+    without = set()
+    for s in mine:
+        subject = subjects[lines[s["line_id"]]["subject_id"]]
+        by_day[subject["id"], s["day_id"]].append(s)
+        if school.teacher(group, s) is None:
+            without.add(subject["name"])
+    found += [Broken("no_teacher", "strict", title, detail=name) for name in sorted(without)]
 
-    for teacher in con.execute("""SELECT t.*, k.free_day FROM teachers t JOIN kinds k ON k.id = t.kind_id
-                                  ORDER BY t.id"""):
-        work = of_teacher[teacher["id"]]
-        found += _twice("teacher_twice", work, names, teacher=teacher["name"])
-        if teacher["free_day"] == "off" or not work:
+    def name_of(subject):
+        teacher = school.links.get((group["id"], subject["kind_id"]))
+        return school.teachers[teacher]["name"] if teacher else ""
+
+    for (subject, day), some in by_day.items():
+        subject = subjects[subject]
+        if len(some) > subject["max_per_day"]:
+            found.append(Broken("max_per_day", "strict", title, name_of(subject), names[day],
+                                some[subject["max_per_day"]]["start"], subject["name"]))
+        if subject["edge"] != "off":
+            for s in some:
+                if not _at_edge(s, mine, blocks.get(day, ())):
+                    found.append(Broken("edge", subject["edge"], title, name_of(subject), names[day],
+                                        s["start"], subject["name"]))
+
+    # A pair speaks about a group only when it has both subjects.
+    has = {n["subject_id"] for n in lines.values() if n["level_id"] == group["level_id"]}
+    alternate = {}
+    for pair in school.pairs:
+        a, b = pair["subject_a"], pair["subject_b"]
+        if not {a, b} <= has:
             continue
-        busy = {day for day, *_ in work}
-        wanted = teacher["free_day_id"]
-        if wanted in busy or wanted is None and study_days <= busy:
-            found.append(Broken("free_day", teacher["free_day"], "", teacher["name"], names.get(wanted, "")))
-    for room in con.execute("SELECT * FROM rooms ORDER BY id"):
-        found += _twice("room_twice", in_room[room["id"]], names, detail=room["name"])
+        if pair["same_day"] != "off":
+            for day in blocks:
+                if by_day.get((a, day)) and by_day.get((b, day)):
+                    late = max(by_day[a, day][0], by_day[b, day][0], key=lambda s: s["start"])
+                    found.append(Broken("same_day", pair["same_day"], title,
+                                        name_of(subjects[lines[late["line_id"]]["subject_id"]]), names[day],
+                                        late["start"], f"{subjects[a]['name']} + {subjects[b]['name']}"))
+        for subject in (a, b):
+            if pair["alternate"] != "off" and alternate.get(subject) != "strict":
+                alternate[subject] = pair["alternate"]
+    for subject, mode in alternate.items():
+        for day, following in itertools.pairwise(d for d in school.days if d in blocks):
+            if by_day.get((subject, day)) and by_day.get((subject, following)):
+                found.append(Broken("alternate", mode, title, name_of(subjects[subject]), names[following],
+                                    by_day[subject, following][0]["start"], subjects[subject]["name"]))
+    return found
+
+
+def check_teacher(school, teacher, work):
+    """The broken rules of one teacher. work: the uses of the teacher in all groups."""
+    found = list(_twice("teacher_twice", work, school.names, teacher=teacher["name"]))
+    if teacher["free_day"] == "off" or not work:
+        return found
+    busy = {day for day, *_ in work}
+    wanted = teacher["free_day_id"]
+    if wanted in busy or wanted is None and school.study_days <= busy:
+        found.append(Broken("free_day", teacher["free_day"], "", teacher["name"], school.names.get(wanted, "")))
     return found
 
 
