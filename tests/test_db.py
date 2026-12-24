@@ -124,7 +124,7 @@ class File(Case):
         self.assertEqual(self.one("SELECT count(*) FROM lines WHERE morning = 0"), lines)
         self.assertEqual(self.one("SELECT value FROM school WHERE key = 'solver_seconds'"), "60")
         self.assertEqual(self.one("SELECT value FROM school WHERE key = 'director'"), "")
-        self.assertEqual(self.one("SELECT group_concat(edge) FROM subjects WHERE edge_rule"), "strict")
+        self.assertEqual(self.one("SELECT group_concat(edge) FROM subjects WHERE edge_rule"), "strict,strict,strict")
         self.assertEqual(self.one("SELECT count(*) FROM kinds WHERE words <> ''"), 4)
 
     def test_no_upgrade_without_a_copy(self):

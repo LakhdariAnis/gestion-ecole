@@ -42,6 +42,8 @@ class Rules(Settings):
     def test_sentences(self):
         self.assertEqual(self.rules(), {
             "التربية البدنية في أول الفترة أو آخرها": "strict",
+            "اللغة الفرنسية في أول الفترة أو آخرها": "strict",
+            "اللغة الإنجليزية في أول الفترة أو آخرها": "strict",
             "اللغة الفرنسية واللغة الإنجليزية ليستا في نفس اليوم": "strict",
             "التناوب بين اللغة الفرنسية واللغة الإنجليزية: لا تأتي أي منهما في يومين متتاليين": "preferred",
             "يوم راحة في الأسبوع لأستاذ التربية البدنية": "strict",
@@ -52,19 +54,20 @@ class Rules(Settings):
         for rule in self.ok("GET", "settings/rules")["rules"]:
             self.ok("PUT", f"{rule['table']}/{rule['id']}", {rule["field"]: "off"})
         after = self.rules()
-        self.assertEqual((len(after), set(after.values())), (6, {"off"}))  # a rule that is off can come back
+        self.assertEqual((len(after), set(after.values())), (8, {"off"}))  # a rule that is off can come back
 
     def test_add_and_remove(self):
         sentence = "التربية العلمية والتكنولوجية في أول الفترة أو آخرها"
         self.ok("PUT", f"subjects/{SCIENCE}", {"edge": "strict", "edge_rule": 1})
         self.assertEqual(self.rules()[sentence], "strict")
-        self.assertEqual([s["id"] for s in self.ok("GET", "settings/rules")["subjects"] if s["has_edge"]], [SCIENCE, SPORT])
+        self.assertEqual([s["id"] for s in self.ok("GET", "settings/rules")["subjects"] if s["has_edge"]],
+                         [SCIENCE, SPORT, FRENCH, ENGLISH])
         self.ok("PUT", f"subjects/{SCIENCE}", {"edge": "off", "edge_rule": 0})
         self.assertNotIn(sentence, self.rules())
         self.refuses(409, "توجد قاعدة لهاتين المادتين من قبل. غيّر القاعدة الموجودة.",
                      "POST", "pairs", {"subject_a": ENGLISH, "subject_b": FRENCH, "same_day": "strict"})
         self.asks("حذف القاعدتين بين اللغة الفرنسية واللغة الإنجليزية؟", "DELETE", "pairs/1")
-        self.assertEqual(len(self.rules()), 4)
+        self.assertEqual(len(self.rules()), 6)
 
 
 class Kinds(Settings):
