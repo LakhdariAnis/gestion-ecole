@@ -8,7 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
-from ecole import api, db
+from ecole import api, db, links
 
 HOST = "127.0.0.1"
 WEB = Path(__file__).resolve().parent / "web"
@@ -73,6 +73,8 @@ class Handler(BaseHTTPRequestHandler):
             if parts == ["ping"]:
                 return 200, identity()
             body = self.body() if self.command in ("POST", "PUT") else None
+            if parts[0] == "distribution":
+                return 200, links.answer(self.command, parts[1:], body)
             return 200, api.answer(self.command, parts, body, urlsplit(self.path).query == "sure=1")
         except api.Refused as refused:
             return refused.status, {refused.key: str(refused)}
