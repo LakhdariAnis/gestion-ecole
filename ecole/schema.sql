@@ -1,4 +1,4 @@
--- Schema version 3. Times are minutes from midnight. A mode is 'strict', 'preferred' or 'off'.
+-- Schema version 4. Times are minutes from midnight. A mode is 'strict', 'preferred' or 'off'.
 -- A foreign key without ON DELETE refuses to delete a row that is in use.
 
 -- The texts of the printed sheets, and solver_seconds: the longest time of the solver.
@@ -23,6 +23,7 @@ CREATE TABLE kinds (
 ) STRICT;
 
 -- edge: only as the first or the last session of a period.
+-- short: empty means: use the name.
 -- max_per_day: most sessions of the subject on one day of a group, whatever their labels.
 CREATE TABLE subjects (
     id INTEGER PRIMARY KEY,
@@ -55,9 +56,10 @@ CREATE TABLE levels (
 
 -- The weekly sessions of a level. An empty label means: show the name of the subject.
 -- morning: a hard session, rather in the first period of the day. A wish, never a rule.
+-- level_id empty: he removed the line, but the saved timetable still has sessions of it. Gone with the next timetable.
 CREATE TABLE lines (
     id INTEGER PRIMARY KEY,
-    level_id INTEGER NOT NULL REFERENCES levels (id) ON DELETE CASCADE,
+    level_id INTEGER REFERENCES levels (id) ON DELETE CASCADE,
     subject_id INTEGER NOT NULL REFERENCES subjects (id),
     label TEXT NOT NULL DEFAULT '',
     minutes INTEGER NOT NULL CHECK (minutes > 0),

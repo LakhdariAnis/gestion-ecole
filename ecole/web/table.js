@@ -1,4 +1,4 @@
-// The list of the pages teachers, groups and rooms. A change in a box is saved at once.
+// The list of the pages teachers, groups, rooms, hours and subjects. A change in a box is saved at once.
 // Tab or Enter saves a name, Esc puts the old one back.
 "use strict";
 
@@ -8,14 +8,21 @@ const MOST_AT_ONCE = 50;
 const plain = text => text.replace(/[\u064B-\u0652\u0640]/g, "").replace(/[أإآ]/g, "ا").replace(/ى/g, "ي").replace(/ة/g, "ه");
 
 // table, rows: what GET list/<table> gave
+// source: another address that gives the rows. onData: called with its answer after every change
 // columns: title, and one of
-//   field             a text box
+//   field             a text box. type: "number" or "color". hint: shown in the empty box.
+//                     The first text box is the name of the row
 //   field, options    a choice of {id, name}. isFixed: only in a new row. when(row): whether the row has it
-//   text(row), none   to read only, and what to show when it is empty
-// filter: {field, options}: buttons that show one type at a time
+//   text(row), none   to read only, and what to show when it is empty. With isFixed: instead of the name of the choice
+//   color(row)        with isFixed: a mark in front of the cell
+// filter: {field, options}: buttons that show one type at a time. Without options: only choose() changes it
+// start(rows): the first values of a new row, from the rows on show
 // propose(row, rows): a name for a new row
 // nextNames(rows, count): new rows are saved at once with these names, several at a time
-function showList({ table, rows, addText, columns, filter, hasSearch, propose, nextNames }) {
+// place: where the list is. Gives back choose(id, rows): show the rows of this type
+function showList({ table, rows, addText, columns, filter, hasSearch, propose, nextNames, start,
+                    source = "list/" + table, onData, place = document.querySelector("main") }) {
+  const nameField = columns.find(({ field, options }) => field && !options).field;
   let chosen = null; // the id of the type on show, null: all
   let draft = null; // the new row that is not saved yet
 
@@ -43,7 +50,7 @@ function showList({ table, rows, addText, columns, filter, hasSearch, propose, n
     search.oninput = showRows;
     tools.append(labelled("بحث", search));
   }
-  if (filter) {
+  if (filter?.options) {
     for (const option of [{ id: null, name: "الكل" }, ...filter.options]) {
       const button = element("button", "button", option.name + " ");
       button.append(element("b", "", ""));
@@ -61,7 +68,7 @@ function showList({ table, rows, addText, columns, filter, hasSearch, propose, n
   const body = sheet.createTBody();
   const empty = element("p", "empty", "القائمة فارغة.");
   scroll.append(sheet, empty);
-  document.querySelector("main").append(tools, types, scroll);
+  place.append(tools, ...(types.children.length ? [types] : []), scroll);
 
   function labelled(text, box) {
     const label = element("label", "", text);
@@ -75,7 +82,7 @@ function showList({ table, rows, addText, columns, filter, hasSearch, propose, n
     for (const line of body.rows) {
       const { row } = line;
       line.hidden = row !== draft
-        && (chosen !== null && row[filter.field] !== chosen || !plain(row.name).includes(wanted));
+        && (chosen !== null && row[filter.field] !== chosen || !plain(row[nameField]).includes(wanted));
       shown += !line.hidden;
     }
     empty.hidden = shown > 0;
@@ -91,7 +98,9 @@ function showList({ table, rows, addText, columns, filter, hasSearch, propose, n
   }
 
   async function reload() {
-    rows = (await load("list/" + table)).rows;
+    const data = await load(source);
+    rows = data.rows;
+    onData?.(data);
   }
 
   function drawAll() {
@@ -111,6 +120,7 @@ function showList({ table, rows, addText, columns, filter, hasSearch, propose, n
   function makeLine(row) {
     const line = document.createElement("tr");
     const isNew = row === draft;
+    line.boxes = [];
     const updates = columns.map(column => makeCell(line, column, isNew));
     line.row = row;
     line.update = next => {
@@ -139,16 +149,26 @@ function showList({ table, rows, addText, columns, filter, hasSearch, propose, n
   // Gives back the function that shows a row in the cell.
   function makeCell(line, column, isNew) {
     const cell = line.insertCell();
-    const { field, options } = column;
+    const { field, options, type } = column;
     if (!field || column.isFixed && !isNew) {
       return row => {
-        const text = field ? options.find(option => option.id === row[field]).name : column.text(row);
+        const text = column.text ? column.text(row) : options.find(option => option.id === row[field]).name;
         cell.textContent = text || (isNew ? "" : column.none);
         cell.classList.toggle("none", !text);
+        if (column.color) {
+          cell.classList.add("colored");
+          cell.style.setProperty("--color", column.color(row));
+        }
       };
     }
     const box = document.createElement(options ? "select" : "input");
     box.setAttribute("aria-label", column.title);
+    line.boxes.push([column, box]);
+    if (type) box.className = type;
+    if (column.hint) box.placeholder = column.hint;
+    if (type === "color") box.type = type;
+    // Not the type "number" of the browser: there the wheel of the mouse changes the number while he scrolls.
+    if (type === "number") box.inputMode = "numeric";
     if (options) box.append(...options.map(option => new Option(option.name, option.id ?? "")));
     box.onchange = () => isNew ? changeDraft(line, column, box) : change(line, column, box);
     if (!options) {
@@ -159,7 +179,7 @@ function showList({ table, rows, addText, columns, filter, hasSearch, propose, n
           if (isNew) saveDraft(line);
           else change(line, column, box);
         } else if (event.key === "Escape" && !isNew) {
-          box.value = line.row[field];
+          box.value = line.row[field] ?? "";
           box.removeAttribute("aria-invalid");
           say("");
         }
@@ -172,17 +192,24 @@ function showList({ table, rows, addText, columns, filter, hasSearch, propose, n
       box.hidden = !isOn;
       dash.hidden = isOn;
       if (options) box.value = row[field] ?? "";
-      else if (row === old || box.value === old[field]) box.value = row[field]; // else he is writing in it
+      else if (row === old || box.value === String(old[field])) box.value = row[field] ?? ""; // else he is writing in it
     };
   }
 
-  const valueOf = (box, options) =>
-    options ? options[box.selectedIndex].id : box.value = box.value.trim().replace(/\s+/g, " ");
+  function valueOf(box, { options, type }) {
+    if (options) return options[box.selectedIndex].id;
+    box.value = box.value.trim().replace(/\s+/g, " ");
+    if (type !== "number") return box.value;
+    // Also the digits of an Arabic keyboard. What is not a number is refused by the server.
+    const digits = box.value.replace(/[٠-٩]/g, digit => digit.charCodeAt(0) - 0x660);
+    return /^\d+$/.test(digits) ? Number(box.value = digits) : box.value || null;
+  }
 
-  async function change(line, { field, options }, box) {
+  async function change(line, column, box) {
+    const { field, options } = column;
     await inTurn(async () => {
       // Read here: Enter and leaving the box both call this, and the second call must find nothing to do.
-      const value = valueOf(box, options);
+      const value = valueOf(box, column);
       if (value === line.row[field]) return box.removeAttribute("aria-invalid");
       let saved;
       try {
@@ -203,13 +230,18 @@ function showList({ table, rows, addText, columns, filter, hasSearch, propose, n
     });
   }
 
-  function changeDraft(line, { field, options }, box) {
+  function changeDraft(line, column, box) {
     if (line.row !== draft) return; // saved or cancelled in the meantime
-    draft.name = valueOf(line.querySelector("input")); // the browser may not have told yet that it changed
-    const proposed = propose?.(draft, rows);
-    draft[field] = valueOf(box, options);
-    if (field !== "name" && draft.name === proposed) draft.name = propose?.(draft, rows) ?? draft.name;
+    const before = { ...draft };
+    readDraft(line); // the browser may not have told yet that another box changed
+    before[nameField] = draft[nameField];
+    if (column.field !== nameField && propose && draft[nameField] === propose(before, rows))
+      draft[nameField] = propose(draft, rows);
     line.update(draft);
+  }
+
+  function readDraft(line) {
+    for (const [column, box] of line.boxes) draft[column.field] = valueOf(box, column);
   }
 
   function dropDraft() {
@@ -220,11 +252,15 @@ function showList({ table, rows, addText, columns, filter, hasSearch, propose, n
   }
 
   async function saveDraft(line) {
-    const box = line.querySelector("input");
-    draft.name = valueOf(box);
+    if (line.row !== draft) return;
+    readDraft(line);
+    const isWrong = ([{ field, type }]) => type === "number" && !(draft[field] > 0);
+    const isName = ([{ field }]) => field === nameField;
+    const [, box] = line.boxes.find(isWrong) ?? line.boxes.find(isName);
     await inTurn(async () => {
       if (line.row !== draft) return; // a second press on the button
       let saved;
+      for (const [, other] of line.boxes) other.removeAttribute("aria-invalid");
       try {
         saved = await save(table, draft);
       } catch (error) {
@@ -268,10 +304,11 @@ function showList({ table, rows, addText, columns, filter, hasSearch, propose, n
       });
     }
     if (!draft) {
-      draft = { name: "" };
+      draft = { [nameField]: "" };
       for (const { field, options } of columns) if (options) draft[field] = options[0].id;
       if (chosen !== null) draft[filter.field] = chosen;
-      draft.name = propose?.(draft, rows) ?? "";
+      Object.assign(draft, start?.(rows.filter(row => chosen === null || row[filter.field] === chosen)));
+      draft[nameField] = propose?.(draft, rows) ?? "";
       body.prepend(makeLine(draft));
       showRows();
     }
@@ -300,4 +337,13 @@ function showList({ table, rows, addText, columns, filter, hasSearch, propose, n
   }
 
   drawAll();
+
+  return {
+    choose(id, newRows) {
+      chosen = id;
+      rows = newRows;
+      draft = null;
+      drawAll();
+    },
+  };
 }

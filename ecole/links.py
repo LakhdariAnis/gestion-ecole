@@ -33,7 +33,8 @@ def page(con):
 
     kinds = rows("SELECT id, name, homeroom FROM kinds ORDER BY homeroom DESC, id")
     needs = {(n["level_id"], n["kind_id"]) for n in rows(
-        "SELECT DISTINCT n.level_id, s.kind_id FROM lines n JOIN subjects s ON s.id = n.subject_id")}
+        """SELECT DISTINCT n.level_id, s.kind_id FROM lines n JOIN subjects s ON s.id = n.subject_id
+           JOIN levels l ON l.id = n.level_id WHERE l.has_timetable""")}
     homeroom = [k["id"] for k in kinds if k["homeroom"]]
     links = {(k["group_id"], k["kind_id"]): k for k in rows("SELECT * FROM links")}
     clash = {}
