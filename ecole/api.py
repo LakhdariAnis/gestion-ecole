@@ -4,7 +4,7 @@ import sqlite3
 from contextlib import closing
 
 from ecole import db
-from ecole.check import check
+from ecole.check import SCHOOL_RULES, check
 
 # The tables a page may read and change. The timetable is not here: it changes only under the rules of the solver.
 TABLES = ("school", "days", "kinds", "subjects", "pairs", "levels", "lines", "shifts", "blocks", "rooms",
@@ -36,6 +36,10 @@ FREED = {
     "rooms": ("WHERE g.room_id = ?",
               "UPDATE groups SET room_id = NULL, room_fixed = 0 WHERE room_id = ?", " يبقى بدون حجرة: {groups}."),
 }
+
+# After a move by hand that he insisted on, or when a rule became strict since.
+RULES_BROKEN = ("التوقيت يخالف قواعد المدرسة في {places}. الحل: انقل حصصا في صفحة «عرض وطباعة»، "
+                "أو أنشئ التوقيت من جديد.")
 
 NAMED = 4  # the home page names the groups up to this many
 
@@ -82,6 +86,7 @@ NOUNS = {
     "rooms": ("حجرة واحدة", "حجرتان", "حجرة واحدة", "حجرتين", "حجرات", "حجرة", "حجرة"),
     "subjects": ("مادة واحدة", "مادتان", "مادة واحدة", "مادتين", "مواد", "مادة", "مادة"),
     "sessions": ("حصة واحدة", "حصتان", "حصة واحدة", "حصتين", "حصص", "حصة", "حصة"),
+    "places": ("موضع واحد", "موضعان", "موضع واحد", "موضعين", "مواضع", "موضعا", "موضع"),
     "days": ("يوم واحد", "يومان", "يوما واحدا", "يومين", "أيام", "يوما", "يوم"),
     "seconds": ("ثانية واحدة", "ثانيتان", "ثانية واحدة", "ثانيتين", "ثوان", "ثانية", "ثانية"),
 }
@@ -425,10 +430,20 @@ def _next(con, one, counts):
         WHERE l.has_timetable AND NOT EXISTS (SELECT 1 FROM sessions WHERE group_id = g.id)""")
     if no_timetable:
         return f"{counted(no_timetable, 'groups')} بدون توقيت. اضغط على «إنشاء التوقيت»."
-    broken = [b.group for b in check(con) if b.mode == "strict"]
+    broken = [b for b in check(con) if b.mode == "strict"]
+    if broken and only_school_rules(broken):
+        return rules_broken(broken)
     if broken:
-        return f"{_outdated(con, broken)} لم يعد يوافق معلومات المدرسة. اضغط على «إنشاء التوقيت»."
+        return f"{_outdated(con, [b.group for b in broken])} لم يعد يوافق معلومات المدرسة. اضغط على «إنشاء التوقيت»."
     return "التوقيت جاهز. اضغط على «عرض وطباعة»."
+
+
+def only_school_rules(broken):
+    return all(b.rule in SCHOOL_RULES for b in broken if b.mode == "strict")
+
+
+def rules_broken(broken):
+    return RULES_BROKEN.format(places=counted(sum(b.mode == "strict" for b in broken), "places", after_in=True))
 
 
 def _outdated(con, broken):

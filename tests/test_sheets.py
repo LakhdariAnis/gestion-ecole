@@ -84,6 +84,12 @@ class Small(Tiny, Web):
         self.change("UPDATE kinds SET free_day = 'off' WHERE id = 5")
         self.assertEqual(free(), [False, False, False])
 
+    def test_broken_free_day_leads_to_the_teacher(self):
+        self.change("UPDATE teachers SET free_day_id = 2 WHERE id = 50")
+        answer = self.sheets()
+        self.assertEqual([(b["session"], b["teacher"]) for b in answer["broken"]], [(None, 50)])
+        self.assertFalse(answer["undo"])
+
     def test_homeroom_teacher(self):
         sheet = items(self.sheets(), "teachers")["Teacher 1"]
         self.assertEqual({p["name"] for p in shown(sheet) if p["other"]}, {"Greek", "Latin", "Music"})

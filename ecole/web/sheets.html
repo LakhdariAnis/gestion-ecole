@@ -24,13 +24,26 @@
 <button class="button" id="before" data-often>السابق</button>
 <button class="button" id="after" data-often>التالي</button>
 </div>
+<button class="button" id="edit">تعديل</button>
 <button class="button main" id="print">طباعة</button>
 </nav>
 <main>
 <a class="problem" id="problem" href="generate.html" hidden></a>
+<div id="state" hidden></div>
+<div id="tools" hidden>
+<h2 id="whose"></h2>
+<button class="button" id="undo" data-often>تراجع</button>
+<button class="button" id="lock-all"></button>
+<a class="button" href="generate.html">أعد إنشاء الباقي</a>
+</div>
+<div id="guide" hidden>
+<p id="line" role="status"></p>
+<ul aria-label="معنى الألوان"><li data-grade="good">ممكن</li><li data-grade="warning">مع تنبيه</li><li data-grade="no">غير ممكن</li></ul>
+</div>
 <div id="paper"></div>
 </main>
 <script src="app.js"></script>
 <script src="sheets.js"></script>
+<script src="move.js"></script>
 </body>
 </html>

@@ -92,11 +92,74 @@ a.problem { display: block; margin-bottom: 8px; padding: 8px 16px; border-inline
 
 .signatures { display: flex; flex: none; justify-content: space-between; height: 20mm; padding: 0 6mm; font-weight: 600; }
 
+.session { position: relative; }
+.locked { position: absolute; top: 0; inset-inline-end: 1px; font-size: 10pt !important; }
+
+/* تعديل: only the timetable, as big as the window, with the text of a screen */
+#state { margin-bottom: 8px; border-inline-start: 6px solid; background: #fff; }
+#state > p, #state button, #state summary { display: block; width: 100%; padding: 3px 14px; border: 0; background: none; font-size: 16px; font-weight: 600; text-align: start; cursor: pointer; }
+#state > p { cursor: default; }
+#state button { color: var(--accent); text-decoration: underline; }
+#state.fine { border-color: #1c6b3a; background: #e6f4ea; }
+#state.warning { border-color: #e08a00; background: #fff6dc; }
+#state.stop { border-color: var(--danger); background: #fdecea; }
+#state details { position: relative; }
+#state .all { position: absolute; z-index: 3; inset-inline: 0; max-height: 50vh; overflow: auto; border: 2px solid var(--ink); background: #fff; }
+#tools { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+#tools h2 { flex: 1; margin: 0; font-size: 20px; line-height: 1.3; }
+#tools .button { min-height: 40px; padding: 2px 14px; font-size: 16px; white-space: nowrap; }
+#guide { display: flex; align-items: center; gap: 12px; height: 60px; margin-bottom: 8px; padding: 2px 14px; border: 2px solid var(--line); background: #fff; }
+#line { flex: 1; max-height: 54px; overflow: auto; font-size: 17px; line-height: 27px; font-weight: 600; }
+#guide ul { display: flex; flex: none; gap: 6px; margin: 0; padding: 0; list-style: none; font-size: 16px; }
+#guide li { padding: 2px 8px; border: 1px solid #000; }
+[data-grade="good"] { --mark: "✓"; --back: #a9e2b8; --edge: #14602f; }
+[data-grade="warning"] { --mark: "!"; --back: #ffc56b; --edge: #8a4b00; }
+[data-grade="no"] { --mark: "✕"; --back: #d5d8db; --edge: #4b5866; }
+#guide li { background: var(--back); }
+[data-grade]::before { content: var(--mark); color: var(--edge); font-weight: 700; }
+#guide li::before { margin-inline-end: 6px; }
+
+@media screen {
+  .editing main { display: flex; flex-direction: column; }
+  .editing :is(#state, #tools, #guide) { flex: none; }
+  .editing #print { display: none; }
+  .editing #paper { flex: 1; min-height: 430px; }
+  .editing .sheet { width: 100%; height: 100%; }
+  .editing .sheet > :not(.week) { display: none; }
+  .editing :is(.session, .day, .period, .band) { font-size: 16px; }
+  .editing .day { flex-direction: column; gap: 4px; }
+  .editing .session { padding-top: 24px; }
+  .editing .session span { font-size: 1em; }
+  .editing .clock .session { bottom: 32px; }
+  .editing .clock .session span ~ span:last-of-type { display: none; } /* the room: its line is for the lock */
+  .week:has(.spot) .session:not(.chosen) { background: #fff; } /* only the places have a colour */
+  .editing .clock .free { bottom: 32px; }
+  .editing .locked { display: none; } /* the button shows it */
+  .pick { position: absolute; inset: 0; padding: 0; border: 0; background: none; cursor: pointer; }
+  .pick:hover { box-shadow: inset 0 0 0 3px var(--accent); }
+  .pick:focus-visible, .spot:focus-visible, .session .lock:focus-visible { outline-offset: -4px; }
+  .lock { padding: 0; border: 1px solid transparent; border-radius: 6px; background: none; font-size: 16px; line-height: 24px; width: 30px; height: 26px; opacity: 0.45; cursor: pointer; }
+  .lock:hover, .lock:focus-visible { border-color: #000; background: #fff; opacity: 1; }
+  .lock.on { border-color: #000; background: #fff; opacity: 1; }
+  .session .lock { position: absolute; top: 0; inset-inline-end: 0; }
+  .editing .session[data-grade] { background: var(--back); }
+  .editing .session[data-grade]::before { position: absolute; top: 0; inset-inline-start: 6px; font-size: 20px; line-height: 24px; }
+  .editing .session.chosen { background: #fff; box-shadow: inset 0 0 0 5px var(--accent); }
+  .session.marked { box-shadow: inset 0 0 0 4px var(--ink); }
+  .clock .pieces > .spot { top: auto; height: 32px; padding: 0; border: 1px solid #000; background: var(--back); font-size: 18px; line-height: 28px; cursor: pointer; }
+  .spot:hover { box-shadow: inset 0 0 0 3px var(--accent); }
+}
+
+/* A low window: the name of the session stays easy to read, its length is seen from its width. */
+@media screen and (max-height: 740px) {
+  .editing .week:not(.clock) .session span { display: none; }
+}
+
 /* No room for the address and the date that the browser would add. */
 @page { size: A4 landscape; margin: 0; }
 @media print {
   .sheets { display: block; height: auto; padding: 0; background: #fff; }
-  #side, .problem, .message, .closed, dialog { display: none !important; }
+  #side, .problem, .locked, #state, #tools, #guide, .message, .closed, dialog { display: none !important; }
   .sheets main { padding: 0; overflow: visible; }
   .sheet { margin: 8mm; }
   #paper .sheet { outline: none; }

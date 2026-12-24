@@ -289,7 +289,7 @@ dialog:has(.changes) { width: 860px; max-width: 95vw; }
 /* Teachers from an Excel file */
 .import { margin-inline: auto 12px; }
 .excel [hidden] { display: none; }
-#start:not([hidden]) { display: grid; gap: 20px; justify-items: center; padding-top: 48px; text-align: center; }
+.excel #start:not([hidden]) { display: grid; gap: 20px; justify-items: center; padding-top: 48px; text-align: center; }
 #preview:not([hidden]) { display: flex; flex: 1; flex-direction: column; gap: 10px; min-height: 0; }
 .excel .tools { gap: 8px 20px; }
 .excel .tools label { font-size: 16px; }
