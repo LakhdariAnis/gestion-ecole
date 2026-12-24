@@ -133,3 +133,35 @@ dialog::backdrop { background: rgb(0 0 0 / 50%); }
 .do .button + .button { margin-inline-start: 8px; }
 .remove { border-color: var(--line); color: var(--danger); }
 .empty { padding: 24px; text-align: center; }
+
+/* The page of shifts, rooms and teachers: 24 rows, everything above the table stays in view */
+.links { max-width: 1600px; padding: 10px 16px; font-size: 16px; }
+.links header { justify-content: flex-start; gap: 16px; margin-bottom: 8px; }
+.links h1 { flex: 1; font-size: 26px; }
+.links main { gap: 8px; }
+.numbers { display: flex; flex-wrap: wrap; gap: 0 20px; }
+.numbers span { white-space: nowrap; }
+.messages { flex: none; max-height: 118px; margin: 0; padding: 0; overflow: auto; list-style: none; }
+.messages li + li { margin-top: 4px; }
+.messages :is(button, p) { width: 100%; padding: 3px 12px; border: 0; border-inline-start: 6px solid; text-align: start; }
+.messages button { cursor: pointer; }
+.messages .stop { border-color: var(--danger); background: #fdecea; }
+.messages .warning { border-color: #e08a00; background: #fff6dc; }
+.messages .fine { border-color: #1c6b3a; background: #e6f4ea; }
+.links .scroll { scroll-padding-block: 44px 72px; }
+.links table { min-width: 1080px; table-layout: fixed; }
+.links :is(th, td) { padding: 2px 6px; }
+.links tbody th { font-weight: 600; }
+.links th:nth-child(1) { width: 10%; }
+.links th:nth-child(2) { width: 14%; }
+.links th:nth-child(3) { width: 12%; }
+.links .cell { display: flex; align-items: center; gap: 2px; }
+.links td select { flex: 1; min-width: 0; min-height: 36px; padding: 0 4px; }
+.links td select.empty { padding: 0 4px; border-color: #e08a00; background: #fff6dc; text-align: start; }
+.links .marked :is(th, td) { background: #cfe3f1; }
+.pin { flex: none; width: 26px; height: 36px; padding: 0; border: 0; background: none; cursor: pointer; }
+dialog:has(.changes) { width: 860px; max-width: 95vw; }
+.changes { max-height: 55vh; margin-top: 12px; overflow: auto; font-size: 16px; }
+.changes table { width: 100%; border-collapse: collapse; }
+.changes :is(th, td) { padding: 4px 10px; border-bottom: 1px solid var(--line); text-align: start; }
+.changes .new { background: #fff6dc; }

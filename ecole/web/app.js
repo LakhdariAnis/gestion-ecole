@@ -58,16 +58,17 @@ function say(text, isProblem = false) {
 
 // Ask before anything that deletes. For teachers, groups and rooms the server gives the question itself.
 // Else: if (await ask("حذف المستوى؟")) await remove("levels", 3);
-function ask(question, yes = "حذف", no = "إلغاء") {
+// details: an element to show under the question, when nothing is lost.
+function ask(question, yes = "حذف", no = "إلغاء", details) {
   const dialog = element("dialog", "", "");
   const buttons = element("form", "buttons", "");
   buttons.method = "dialog";
   const cancel = element("button", "button", no);
-  const confirm = element("button", "button danger", yes);
+  const confirm = element("button", details ? "button main" : "button danger", yes);
   confirm.value = "yes";
   cancel.autofocus = true;
   buttons.append(confirm, cancel);
-  dialog.append(element("p", "", question), buttons);
+  dialog.append(element("p", "", question), ...(details ? [details] : []), buttons);
   document.body.append(dialog);
   dialog.showModal();
   return new Promise(resolve => {

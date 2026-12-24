@@ -10,8 +10,12 @@ from tests.test_db import Case
 
 
 class Quick(Tiny):
+    def found(self):
+        """Without the ids of the groups, which have their own tests."""
+        return [r._replace(groups=()) for r in reasons.find(self.db)]
+
     def finds(self, *expected):
-        self.assertEqual(reasons.find(self.db), list(expected))
+        self.assertEqual(self.found(), list(expected))
 
     def count(self, level, subject, count):
         self.change(f"UPDATE lines SET count = {count} WHERE id = {level * 10 + subject}")
@@ -27,7 +31,7 @@ class Quick(Tiny):
         self.change("DELETE FROM links WHERE group_id > 1 AND kind_id = 5")
         self.finds(reason("teacher", n="فوجان", kind="Kind 5", groups="Red B، Blue A"))
         self.assertEqual(reasons.find(self.db)[0], (
-            "stop", "فوجان بدون «Kind 5»: Red B، Blue A. الحل: اختر أستاذا لكل فوج، أو أضف أستاذا.", "links"))
+            "stop", "فوجان بدون «Kind 5»: Red B، Blue A. الحل: اختر أستاذا لكل فوج، أو أضف أستاذا.", "links", (2, 3)))
 
     def test_no_room(self):
         self.change("UPDATE groups SET room_id = NULL WHERE id = 2")
@@ -60,6 +64,20 @@ class Quick(Tiny):
                     "UPDATE levels SET has_timetable = 0 WHERE id = 2")  # it still needs its room
         self.finds(reason("same_room", **words))
 
+    def test_groups_of_a_message(self):
+        self.change("UPDATE groups SET room_id = 1 WHERE id = 3", "DELETE FROM links WHERE group_id = 2 AND kind_id = 4",
+                    "INSERT INTO teachers (id, name, kind_id) VALUES (41, 'Teacher 41', 4)")
+        self.assertEqual([(r.page, r.groups) for r in reasons.find(self.db)], [("links", (2,)), ("links", (1, 3))])
+        self.change("INSERT INTO links (group_id, kind_id, teacher_id) VALUES (2, 4, 40)",
+                    "UPDATE groups SET room_id = NULL WHERE id = 3")
+        self.assertEqual([r.groups for r in reasons.find(self.db)], [(3,), (1, 2)])  # no room, uneven hours
+
+    def test_homeroom_teacher_with_two_groups(self):
+        kind, teacher = self.db.execute("SELECT kind_id, teacher_id FROM links WHERE group_id = 1 AND kind_id = 1").fetchone()
+        self.change(f"UPDATE links SET teacher_id = {teacher} WHERE group_id = 2 AND kind_id = {kind}")
+        self.assertIn(reason("homeroom_twice", teacher=self.one("SELECT name FROM teachers WHERE id = ?", teacher),
+                             kind="Home", n="فوجان", groups="Red A، Red B"), self.found())
+
     def test_teacher_with_too_many_hours(self):
         # Latin of three groups at once: 4 sessions a day, and one day is free.
         self.change("UPDATE pairs SET same_day = 'off', alternate = 'off'", "UPDATE groups SET shift_id = 1, room_id = 2",
@@ -67,12 +85,12 @@ class Quick(Tiny):
         self.count(1, LATIN, 4), self.count(1, CALC, 1)
         self.count(2, LATIN, 5), self.count(2, CALC, 1)
         words = {"teacher": "Teacher 50", "hours": "7 سا و30 د", "shifts": " مع أفواج (Early)"}
-        self.assertIn(reason("too_much_free_day", **words, time="6 سا و40 د"), reasons.find(self.db))
+        self.assertIn(reason("too_much_free_day", **words, time="6 سا و40 د"), self.found())
         self.change("UPDATE kinds SET free_day = 'preferred'")
         self.assertNotIn("Teacher 50", str(reasons.find(self.db)))
         self.change("UPDATE groups SET shift_id = 1")
         self.assertIn(reason("too_much", **words | {"hours": "10 سا و50 د", "shifts": ""}, time="10 سا"),
-                      reasons.find(self.db))
+                      self.found())
 
     def test_too_many_sessions(self):
         self.count(2, CALC, 7), self.count(2, READ, 3)
@@ -197,7 +215,7 @@ class Solver(Tiny):
         before = list(self.db.iterdump())
         *_, trying, stopped = self.command()
         self.assertEqual((trying["phase"], stopped["reason"]), ("why", "impossible"))
-        self.assertEqual(stopped["reasons"], [reason("relax_free_day", kind="Kind 4")._asdict()])
+        self.assertEqual(stopped["reasons"], [reason("relax_free_day", kind="Kind 4")._asdict() | {"groups": []}])
         self.assertEqual(list(self.db.iterdump()), before)
         self.change("UPDATE groups SET room_id = NULL WHERE id = 2")
         [stopped] = self.command()
@@ -227,6 +245,7 @@ class Seed(Case):
         done = subprocess.run([sys.executable, "-m", "ecole.solve"], capture_output=True, encoding="utf-8")
         self.assertLess(time.monotonic() - began, 60)
         [found] = json.loads(done.stdout.splitlines()[-1])["reasons"]
-        self.assertEqual(found, reason(
+        self.assertTrue(found.pop("groups"))
+        self.assertEqual(found | {"groups": ()}, reason(
             "too_much_free_day", teacher="أستاذ(ة) التربية البدنية 1", hours="20 سا و30 د", time="20 سا",
             shifts=" مع أفواج (الدوام الواحد، الدوامين: الفوج الأول)")._asdict())

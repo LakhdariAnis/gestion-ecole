@@ -260,7 +260,8 @@ class Home(Web):
 class Pages(Web):
     def test_files(self):
         for path, kind in (("/", "text/html"), ("/teachers.html", "text/html"), ("/groups.html", "text/html"),
-                           ("/rooms.html", "text/html"), ("/table.js", "text/javascript"), ("/style.css", "text/css"), ("/app.js", "text/javascript")):
+                           ("/rooms.html", "text/html"), ("/links.html", "text/html"),
+                           ("/links.js", "text/javascript"), ("/table.js", "text/javascript"), ("/style.css", "text/css"), ("/app.js", "text/javascript")):
             answer, raw = self.raw("GET", path)
             self.assertEqual((answer.status, answer.headers.get_content_type()), (200, kind))
             self.assertTrue(raw)
