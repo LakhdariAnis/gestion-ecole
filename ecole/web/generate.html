@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>إنشاء التوقيت</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="generate">
+<header>
+<h1>إنشاء التوقيت</h1>
+<a class="button" href="/">الصفحة الرئيسية</a>
+</header>
+<main>
+<section id="running" hidden>
+<ol class="steps" id="steps">
+<li>توزيع الحصص المشتركة</li>
+<li>ملء توقيت الأفواج</li>
+<li>مراجعة</li>
+</ol>
+<p class="seconds" id="seconds"></p>
+<p class="now" id="now" role="status"></p>
+<div class="buttons">
+<button class="button main" id="enough" hidden>اكتفِ بهذه النتيجة</button>
+<button class="button" id="cancel">إلغاء</button>
+</div>
+<p>يمكنك إغلاق هذه الصفحة: العمل يستمر. لا تغيّر معلومات المدرسة قبل النهاية.</p>
+</section>
+<section id="ready" hidden>
+<h2 id="made" tabindex="-1"></h2>
+<!-- When the page exists: replace aria-disabled="true" by href="page.html" and remove the badge. -->
+<a class="button" id="sheets" aria-disabled="true">عرض وطباعة <i>قريبا</i></a>
+<ul class="messages" id="messages" aria-live="polite"></ul>
+<button class="button" id="longer"></button>
+<button class="button big" id="start">إنشاء التوقيت</button>
+</section>
+</main>
+<script src="app.js"></script>
+<script src="generate.js"></script>
+</body>
+</html>

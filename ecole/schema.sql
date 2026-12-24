@@ -1,6 +1,7 @@
--- Schema version 2. Times are minutes from midnight. A mode is 'strict', 'preferred' or 'off'.
+-- Schema version 3. Times are minutes from midnight. A mode is 'strict', 'preferred' or 'off'.
 -- A foreign key without ON DELETE refuses to delete a row that is in use.
 
+-- The texts of the printed sheets, and solver_seconds: the longest time of the solver.
 CREATE TABLE school (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL

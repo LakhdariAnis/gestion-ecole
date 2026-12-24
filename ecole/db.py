@@ -6,7 +6,7 @@ import sqlite3
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-VERSION = 2
+VERSION = 3
 
 
 def path():
@@ -24,7 +24,7 @@ def connect():
         db.execute("PRAGMA foreign_keys = ON")
         if _version(db) == 0:
             _create(db)
-        if _version(db) == 1:
+        if _version(db) in (1, 2):
             _upgrade(db)
         if _version(db) != VERSION:
             raise RuntimeError(f"{file}: schema version {_version(db)}, this program knows {VERSION}")
@@ -51,11 +51,14 @@ def _create(db):
 
 
 def _upgrade(db):
-    """From version 1 to 2."""
+    """To version 3."""
     db.execute("BEGIN IMMEDIATE")
     if _version(db) == 1:
         db.execute("ALTER TABLE lines ADD COLUMN morning INTEGER NOT NULL DEFAULT 0 CHECK (morning IN (0, 1))")
         db.execute("PRAGMA user_version = 2")
+    if _version(db) == 2:
+        db.execute("INSERT OR IGNORE INTO school VALUES ('solver_seconds', '60')")
+        db.execute("PRAGMA user_version = 3")
     db.execute("COMMIT")
 
 

@@ -8,7 +8,8 @@
     {"key": "year", "value": "2026/2027"},
     {"key": "sign_teacher", "value": "توقيع الأستاذ(ة)"},
     {"key": "sign_director", "value": "توقيع وختم السيد(ة) المدير(ة)"},
-    {"key": "sign_inspector", "value": "توقيع وختم السيد(ة) المفتش(ة)"}
+    {"key": "sign_inspector", "value": "توقيع وختم السيد(ة) المفتش(ة)"},
+    {"key": "solver_seconds", "value": "60"}
   ],
   "days": [
     {"id": 1, "name": "الأحد", "pos": 1},
