@@ -1,0 +1,205 @@
+// The page عرض وطباعة. One sheet at a time, in its real size: what he sees is what is printed.
+// The address keeps the choice: sheets.html#groups-3 is the fourth group.
+"use strict";
+
+const place = id => document.getElementById(id);
+const PERIODS = ["الفترة الصباحية", "الفترة المسائية"];
+
+let data; // what GET sheets gave: see answer() in ecole/sheets.py
+let list = "groups", at = 0;
+
+const itemsOf = name => data.lists[name].flatMap(head => head.items);
+
+function box(className, ...children) {
+  const made = element("div", className, "");
+  made.append(...children);
+  return made;
+}
+
+// The top of every sheet: the school on the right, the title in the middle, whose sheet it is on the left.
+function head(title, under, facts) {
+  const { school } = data;
+  const column = pairs => box("facts", ...pairs.map(([name, value]) => {
+    const line = element("p", "", `${name}: `);
+    line.append(element("b", "", value));
+    return line;
+  }));
+  return box("head",
+    column([["مديرية التربية لولاية", school.directorate], ["المقاطعة", school.district], ["المؤسسة", school.name]]),
+    box("middle", element("p", "", school.header_1), element("p", "", school.header_2),
+      element("h2", "", title), element("p", "under", under)),
+    column([["الموسم الدراسي", school.year], ...facts]));
+}
+
+// The colour of a subject, lighter: it saves ink, and the text stays clear in black and white.
+const light = color => "#" + [1, 3, 5].map(from =>
+  Math.round(255 - (255 - parseInt(color.slice(from, from + 2), 16)) * 0.6).toString(16).padStart(2, "0")).join("");
+
+const signatures = () => box("signatures",
+  ...["sign_teacher", "sign_director", "sign_inspector"].map(key => element("p", "", data.school[key])));
+
+function subjects({ table, total }) {
+  const made = element("table", "subjects", "");
+  const all = [...table, { name: "المجموع", ...total }];
+  for (const [title, key] of [["المادة", "name"], ["عدد الحصص", "count"], ["الحجم الساعي", "hours"]]) {
+    const row = made.insertRow();
+    const first = element("th", "", title);
+    first.scope = "row";
+    row.append(first, ...all.map(subject => {
+      const cell = element(key === "name" ? "th" : "td", subject.other ? "other" : "", subject[key]);
+      if (key === "name" && subject.color) cell.style.setProperty("--color", light(subject.color));
+      return cell;
+    }));
+  }
+  return made;
+}
+
+// The timetable of a group: pieces side by side, as wide as they are long.
+function week(sheet) {
+  const made = box("week");
+  made.style.setProperty("--width", sheet.width);
+  made.style.setProperty("--gaps", sheet.gaps);
+  const wide = (item, minutes) => {
+    item.style.setProperty("--minutes", minutes);
+    return item;
+  };
+  const usual = sheet.usual.map((period, index) => {
+    const item = wide(box("period"), period.minutes);
+    if (sheet.usual.length === PERIODS.length) item.append(element("b", "", PERIODS[index]), " ");
+    item.append(period.text);
+    return item;
+  });
+  made.append(box("line titles", element("b", "day", "اليوم"),
+    box("pieces", ...usual.flatMap((item, index) => index ? [box("gap"), item] : [item]))));
+  for (const day of sheet.days) {
+    const pieces = box("pieces", ...day.pieces.map(({ type, minutes, name, length, color, other }) => {
+      const item = wide(box(type), minutes);
+      if (type === "break") item.append(element("span", "", "استراحة"));
+      if (type === "session") {
+        item.append(element("b", "", name), element("span", "", length));
+        item.classList.toggle("other", other);
+        item.style.setProperty("--color", light(color));
+      }
+      return item;
+    }));
+    // A full day with fewer gaps than the others is stretched to the end of its line.
+    const drawn = day.pieces.filter(({ type }) => type !== "gap");
+    if (drawn.reduce((sum, { minutes }) => sum + minutes, 0) === sheet.width)
+      pieces.style.setProperty("--gaps", day.pieces.length - drawn.length);
+    const times = day.band ? [element("p", "band", `يوم ${day.name}: ${day.band}`)] : [];
+    made.append(box("line", element("b", "day", day.name), box("content", ...times, pieces)));
+  }
+  return made;
+}
+
+// The week of a shared teacher or of a room: every session at its time, what is empty is free.
+function clock({ axis: [from, to], hours_shown, days }) {
+  const right = minutes => `${(minutes - from) / (to - from) * 100}%`;
+  const made = box("week clock");
+  const marks = className => hours_shown.map(({ start, text }) => {
+    const mark = element("span", className, className === "hour" ? text : "");
+    mark.style.right = right(start);
+    return mark;
+  });
+  made.append(box("line titles", element("b", "day", "اليوم"), box("pieces", ...marks("hour"))));
+  for (const day of days) {
+    const cells = day.cells.map(({ start, minutes, color, time, texts }) => {
+      const [first, ...others] = texts.filter(Boolean);
+      const item = box("session", element("span", "", time), element("b", "", first),
+        ...others.map(text => element("span", "", text)));
+      item.style.right = right(start);
+      item.style.width = `${minutes / (to - from) * 100}%`;
+      item.style.setProperty("--color", light(color));
+      return item;
+    });
+    const free = day.free ? [element("b", "free", "يوم راحة")] : [];
+    made.append(box("line", element("b", "day", day.name), box("pieces", ...(day.free ? [] : marks("mark")), ...cells, ...free)));
+  }
+  return made;
+}
+
+function draw(sheet) {
+  if (list === "rooms") {
+    const title = box("room", element("h2", "", sheet.name), element("p", "", sheet.kind));
+    return box("sheet", title, clock(sheet));
+  }
+  if (sheet.axis) {
+    return box("sheet", head("التوقيت الأسبوعي للأستاذ(ة)", sheet.name, [["النوع", sheet.kind], ["الحجم الساعي", sheet.hours]]),
+      clock(sheet), signatures());
+  }
+  const facts = [["المستوى", sheet.level], ["الأستاذ(ة)", sheet.teacher]];
+  if (sheet.own) facts.push(["الحجم الساعي للأستاذ(ة)", sheet.own]);
+  const made = box("sheet", head(`التوقيت الأسبوعي ${sheet.title}`, sheet.shift, facts), subjects(sheet), week(sheet));
+  if (sheet.own) {
+    made.classList.add("own");
+    made.append(element("p", "note", "الحصص الرمادية يدرّسها أساتذة آخرون."));
+  }
+  made.append(signatures());
+  return made;
+}
+
+// Long names get smaller letters until they fit, whatever the letters of this PC are.
+const SMALLEST = 7; // points
+function fit(sheet) {
+  for (const item of sheet.querySelectorAll(".session, .period, .day, .subjects th, .subjects td, .facts, .middle")) {
+    let size = parseFloat(getComputedStyle(item).fontSize) * 0.75;
+    while (size > SMALLEST && (item.scrollHeight > item.clientHeight + 1 || item.scrollWidth > item.clientWidth + 1))
+      item.style.fontSize = `${size -= 0.5}pt`;
+  }
+}
+
+function show() {
+  const all = itemsOf(list);
+  at = Math.min(Math.max(at, 0), Math.max(all.length - 1, 0));
+  for (const button of place("types").children) button.setAttribute("aria-pressed", button.dataset.list === list);
+  let index = 0;
+  place("choices").replaceChildren(...data.lists[list].map(({ name, items }) => {
+    const buttons = items.map(item => {
+      const mine = index++;
+      const button = element("button", "button", item.name);
+      if (name && list === "groups") button.setAttribute("aria-label", `${name} ${item.name}`);
+      button.setAttribute("aria-pressed", mine === at);
+      button.onclick = () => choose(list, mine);
+      return button;
+    });
+    return box(`choice ${list}`, ...(name ? [element("h2", "", name)] : []), ...buttons);
+  }));
+  place("choices").querySelector("[aria-pressed=true]")?.scrollIntoView({ block: "nearest" });
+  place("before").disabled = at === 0;
+  place("after").disabled = at >= all.length - 1;
+  place("print").hidden = list === "rooms"; // only to look at
+  place("print").disabled = !all.length;
+  place("paper").replaceChildren();
+  if (!all.length) return;
+  const sheet = draw(all[at].sheet);
+  place("paper").append(sheet);
+  fit(sheet);
+  // The name of the file when he saves it as PDF.
+  document.title = `التوقيت الأسبوعي ${all[at].sheet.title ?? all[at].name}`;
+}
+
+function choose(name, index) {
+  [list, at] = [name, index];
+  history.replaceState(null, "", `#${list}-${at}`);
+  // The button that he pressed is drawn again: the focus must not be lost.
+  const inList = place("choices").contains(document.activeElement);
+  show();
+  if (inList) place("choices").querySelector("[aria-pressed=true]")?.focus();
+}
+
+for (const button of place("types").children) button.onclick = () => choose(button.dataset.list, 0);
+place("before").onclick = () => choose(list, at - 1);
+place("after").onclick = () => choose(list, at + 1);
+place("print").onclick = () => print();
+
+load("sheets").then(answer => {
+  data = answer;
+  const { problem, made } = data;
+  place("problem").hidden = !problem;
+  if (problem) place("problem").append(problem + " ", element("b", "", "افتح الصفحة"));
+  place("side").classList.toggle("nothing", !made);
+  if (!made) return;
+  const [name, index] = location.hash.slice(1).split("-");
+  if (name in data.lists) [list, at] = [name, Number(index) || 0];
+  show();
+});

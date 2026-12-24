@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>عرض وطباعة</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="sheets.css">
+</head>
+<body class="sheets">
+<nav id="side">
+<div class="top">
+<h1>عرض وطباعة</h1>
+<a class="button" href="/">الصفحة الرئيسية</a>
+</div>
+<div class="types" id="types">
+<button class="button" data-list="groups">الأفواج</button>
+<button class="button" data-list="teachers">الأساتذة</button>
+<button class="button" data-list="rooms">الحجرات</button>
+</div>
+<div class="choices" id="choices"></div>
+<div class="steps-side">
+<button class="button" id="before">السابق</button>
+<button class="button" id="after">التالي</button>
+</div>
+<button class="button main" id="print">طباعة</button>
+</nav>
+<main>
+<a class="problem" id="problem" href="generate.html" hidden></a>
+<div id="paper"></div>
+</main>
+<script src="app.js"></script>
+<script src="sheets.js"></script>
+</body>
+</html>
