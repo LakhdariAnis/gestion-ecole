@@ -6,7 +6,7 @@ import sqlite3
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-VERSION = 1
+VERSION = 2
 
 
 def path():
@@ -24,6 +24,8 @@ def connect():
         db.execute("PRAGMA foreign_keys = ON")
         if _version(db) == 0:
             _create(db)
+        if _version(db) == 1:
+            _upgrade(db)
         if _version(db) != VERSION:
             raise RuntimeError(f"{file}: schema version {_version(db)}, this program knows {VERSION}")
         db.autocommit = sqlite3.LEGACY_TRANSACTION_CONTROL
@@ -45,6 +47,15 @@ def _create(db):
             for row in rows:
                 _insert(db, table, row)
         db.execute(f"PRAGMA user_version = {VERSION}")
+    db.execute("COMMIT")
+
+
+def _upgrade(db):
+    """From version 1 to 2."""
+    db.execute("BEGIN IMMEDIATE")
+    if _version(db) == 1:
+        db.execute("ALTER TABLE lines ADD COLUMN morning INTEGER NOT NULL DEFAULT 0 CHECK (morning IN (0, 1))")
+        db.execute("PRAGMA user_version = 2")
     db.execute("COMMIT")
 
 
