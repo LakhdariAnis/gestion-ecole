@@ -1,0 +1,9 @@
+[project]
+name = "ecole"
+version = "0.1.0"
+description = "Timetables for one primary school"
+requires-python = "==3.13.*"
+dependencies = [
+    "openpyxl",
+    "ortools==9.15.6755",
+]
