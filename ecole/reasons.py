@@ -1,0 +1,293 @@
+"""Says in Arabic why no timetable is possible, and what to change. Run: uv run python -m ecole.reasons
+
+find() does the quick checks, before the solver starts. When the solver itself finds nothing, it looks for the
+reason (why() in ecole/solve.py) and takes the sentence from here: all of them are in SENTENCES.
+The web server uses this too, so nothing heavy is imported here.
+"""
+import itertools
+import math
+import sys
+from collections import Counter, defaultdict
+from contextlib import closing
+from typing import NamedTuple
+
+from ecole import api, db
+
+
+class Reason(NamedTuple):
+    level: str  # 'stop' or 'warning'
+    sentence: str
+    page: str  # that fixes it: teachers, groups, links, hours, times, rules, generate or timetable
+
+
+# key: (level, page, sentence)
+SENTENCES = {
+    # Quick checks
+    "nothing": ("stop", "groups", "لا يوجد أي فوج يحتاج إلى توقيت. الحل: أضف الأفواج."),
+    "teacher": ("stop", "links", "{n} بدون «{kind}»: {groups}. الحل: اختر أستاذا لكل فوج، أو أضف أستاذا."),
+    "room": ("stop", "links", "{n} بدون حجرة: {groups}. الحل: اختر حجرة لكل فوج، أو أضف حجرات."),
+    "shift": ("stop", "times", "{level}: لا توجد أوقات دراسة في {shift}. الحل: اكتب أوقاته، أو غيّر دوام الأفواج: {groups}."),
+    "hours": ("stop", "hours", "{level}: الحصص {hours}، لكن وقت {shift} {time}. "
+                               "الحل: صحّح عدد الحصص أو مدتها، أو صحّح الأوقات."),
+    "times": ("stop", "times", "{level}: الحصص {hours}، لكن وقت {shift} {time}. الحل: صحّح أوقات هذا الدوام."),
+    "same_room": ("stop", "links", "{room}: فيها {a} و{b} معا يوم {day} من {start} إلى {end}. "
+                                   "الحل: غيّر حجرة أحد الفوجين أو دوامه."),
+    "same_room_often": ("stop", "links", "{room}: فيها {a} و{b} معا يوم {day} من {start} إلى {end}، وفي أوقات أخرى. "
+                                         "الحل: غيّر حجرة أحد الفوجين أو دوامه."),
+    "too_much": ("stop", "links", "{teacher}: الحصص {hours}{shifts}، لكن أوقات هذه الأفواج لا تسمح بأكثر من {time}. "
+                                  "الحل: أعط بعض الأفواج لأستاذ آخر، أو أضف أستاذا."),
+    "too_much_free_day": ("stop", "links", "{teacher}: الحصص {hours}{shifts}، لكن أوقات هذه الأفواج لا تسمح بأكثر من "
+                                           "{time} مع يوم راحة. الحل: أعط بعض الأفواج لأستاذ آخر، أو أضف أستاذا."),
+    "many_sessions": ("stop", "hours", "{level}، {subject}: {n} في الأسبوع، لكن {shift} فيه {days}، "
+                                       "وفي اليوم {most} على الأكثر. الحل: أنقص عدد الحصص، أو ارفع العدد المسموح في اليوم."),
+    "two_subjects": ("stop", "rules", "{level}: {a} و{b} ليستا في نفس اليوم، فيلزم {needed}، لكن {shift} فيه {days}. "
+                                      "الحل: أنقص عدد الحصص، أو اجعل القاعدة «مفضلة»."),
+    "long": ("stop", "hours", "{level}، {subject}: مدة الحصة {minutes}، لكن أطول وقت بدون استراحة في {shift} {time}. "
+                              "الحل: أنقص مدة الحصة، أو غيّر الأوقات."),
+    "uneven": ("warning", "links", "«{kind}»: الساعات مختلفة كثيرا. {a}: {most}، {b}: {least}. "
+                                   "يمكنك إعطاء بعض الأفواج لأستاذ آخر."),
+    # The solver proved that nothing fits, and found something with this one rule relaxed
+    "relax_locked": ("stop", "timetable", "لا يوجد حل مع الحصص المثبتة. الحل: ألغ تثبيت بعض الحصص."),
+    "relax_chosen_day": ("stop", "teachers", "لا يوجد حل مع يوم الراحة المختار: {teacher}، يوم {day}. "
+                                             "الحل: اختر يوما آخر، أو اجعله «تلقائي»."),
+    "relax_free_day": ("stop", "rules", "لا يوجد حل مع يوم راحة لكل «{kind}». "
+                                        "الحل: أضف أستاذا، أو اجعل القاعدة «مفضلة»."),
+    "relax_teacher": ("stop", "links", "لا يوجد حل مع كل أفواج {teacher} ({n}). "
+                                       "الحل: أعط بعض الأفواج لأستاذ آخر، أو أضف أستاذا."),
+    "relax_edge": ("stop", "rules", "لا يوجد حل مع القاعدة: {subject} في أول الفترة أو آخرها. "
+                                    "الحل: اجعل القاعدة «مفضلة»."),
+    "relax_same_day": ("stop", "rules", "لا يوجد حل مع القاعدة: {a} و{b} ليستا في نفس اليوم. "
+                                        "الحل: اجعل القاعدة «مفضلة»."),
+    "relax_alternate": ("stop", "rules", "لا يوجد حل مع القاعدة: التناوب بين {a} و{b}. الحل: اجعل القاعدة «مفضلة»."),
+    "relax_max_per_day": ("stop", "hours", "لا يوجد حل مع العدد المسموح لحصص كل مادة في اليوم. "
+                                           "الحل: ارفع هذا العدد لبعض المواد."),
+    # The solver stopped for another reason
+    "impossible": ("stop", "rules", "لا يوجد حل مع كل القواعد الحالية، ولم نجد قاعدة واحدة يكفي تغييرها. "
+                                    "الحل: أضف أساتذة، أو اجعل أكثر من قاعدة «مفضلة»."),
+    "impossible_group": ("stop", "hours", "{group}: لا يوجد حل لهذا الفوج، حتى بدون الأفواج الأخرى. "
+                                          "الحل: راجع عدد حصصه ومدتها وأوقاته."),
+    "locked": ("stop", "timetable", "{group}: الحصة المثبتة يوم {day} على {start} لا يمكن أن تبقى في مكانها. "
+                                    "الحل: ألغ تثبيتها."),
+    "time": ("stop", "generate", "انتهى الوقت ({seconds}) ولم نجد توقيتا كاملا. هذا لا يعني أن الحل غير موجود. "
+                                 "الحل: حاول من جديد لمدة أطول ({longer})."),
+    "changed": ("stop", "generate", "تغيرت معلومات المدرسة أثناء العمل، ولم يتغير التوقيت القديم. "
+                                    "الحل: أنشئ التوقيت من جديد."),
+}
+AND_OTHERS = "{names}، وغيرها"
+IN_SHIFTS = " مع أفواج ({shifts})"
+SHOWN = 4  # names in one sentence
+
+
+def reason(key, **words):
+    level, page, sentence = SENTENCES[key]
+    return Reason(level, sentence.format(**words), page)
+
+
+def hours(minutes):
+    """As on the sheets: 22 سا و30 د."""
+    whole, rest = divmod(minutes, 60)
+    return " و".join([f"{whole} سا"] * (whole > 0 or not rest) + [f"{rest} د"] * (rest > 0))
+
+
+def clock(minutes):
+    return f"{minutes // 60}:{minutes % 60:02}"
+
+
+def _names(names):
+    names = list(names)
+    shown = "، ".join(names[:SHOWN])
+    return AND_OTHERS.format(names=shown) if len(names) > SHOWN else shown
+
+
+def find(con):
+    """What is wrong with the school, as a list of Reason: first all that stops the solver, then the warnings."""
+    def rows(sql):
+        return [dict(row) for row in con.execute(sql)]
+
+    def by_id(table):
+        return {row["id"]: row for row in rows(f"SELECT * FROM {table} ORDER BY id")}
+
+    levels, shifts, subjects, kinds = map(by_id, ("levels", "shifts", "subjects", "kinds"))
+    days = {d["id"]: d["name"] for d in rows("SELECT * FROM days WHERE active ORDER BY pos, id")}
+    links = {(k["group_id"], k["kind_id"]): k["teacher_id"] for k in rows("SELECT * FROM links")}
+    groups = rows("""SELECT g.*, l.name || ' ' || g.name AS title, l.has_timetable FROM groups g
+                     JOIN levels l ON l.id = g.level_id ORDER BY l.pos, g.id""")
+    lines, blocks = defaultdict(list), defaultdict(list)
+    for n in rows("SELECT * FROM lines ORDER BY id"):
+        lines[n["level_id"]].append(n)
+    for b in rows("SELECT * FROM blocks ORDER BY start"):
+        if b["day_id"] in days:
+            blocks[b["level_id"], b["shift_id"]].append(b)
+    timed = [g for g in groups if g["has_timetable"]]
+
+    found = [] if timed else [reason("nothing")]
+    found += _missing(groups, timed, levels, shifts, subjects, kinds, links, lines, blocks)
+    found += _hours(timed, levels, shifts, lines, blocks)
+    found += _rooms(groups, by_id("rooms"), days, blocks)
+    found += _sessions(timed, levels, shifts, subjects, rows("SELECT * FROM pairs ORDER BY id"), lines, blocks)
+    found += _teachers(timed, by_id("teachers"), shifts, subjects, kinds, links, lines, blocks)
+    return sorted(found, key=lambda r: r.level != "stop")
+
+
+def _missing(groups, timed, levels, shifts, subjects, kinds, links, lines, blocks):
+    for k, kind in kinds.items():
+        without = [g["title"] for g in timed if (g["id"], k) not in links
+                   and any(subjects[n["subject_id"]]["kind_id"] == k for n in lines[g["level_id"]])]
+        if without:
+            yield reason("teacher", n=api.counted(len(without), "groups"), kind=kind["name"], groups=_names(without))
+    without = [g["title"] for g in groups if g["room_id"] is None]
+    if without:
+        yield reason("room", n=api.counted(len(without), "groups"), groups=_names(without))
+    without = defaultdict(list)
+    for g in groups:
+        if not blocks[g["level_id"], g["shift_id"]]:
+            without[g["level_id"], g["shift_id"]].append(g["title"])
+    for (level, shift), titles in without.items():
+        yield reason("shift", level=levels[level]["name"], shift=shifts[shift]["name"], groups=_names(titles))
+
+
+def _used(timed, blocks):
+    """The shifts that the groups of each level have: {level: [shift]}. Without the shifts that have no times."""
+    used = defaultdict(list)
+    for level, shift in dict.fromkeys((g["level_id"], g["shift_id"]) for g in timed):
+        if blocks[level, shift]:
+            used[level].append(shift)
+    return used
+
+
+def _hours(timed, levels, shifts, lines, blocks):
+    for level, used in _used(timed, blocks).items():
+        wanted = sum(n["minutes"] * n["count"] for n in lines[level])
+        time = {shift: sum(b["end"] - b["start"] for b in blocks[level, shift]) for shift in used}
+        # If the hours fit one shift, the times of the other are wrong.
+        key = "times" if wanted in time.values() else "hours"
+        for shift in used:
+            if time[shift] != wanted:
+                yield reason(key, level=levels[level]["name"], hours=hours(wanted),
+                             shift=shifts[shift]["name"], time=hours(time[shift]))
+
+
+def _rooms(groups, rooms, days, blocks):
+    inside = defaultdict(list)
+    for g in groups:
+        inside[g["room_id"]].append(g)
+    order = list(days)
+    for room, row in rooms.items():
+        for a, b in itertools.combinations(inside[room], 2):
+            both = sorted((order.index(x["day_id"]), max(x["start"], y["start"]), min(x["end"], y["end"]))
+                          for x in blocks[a["level_id"], a["shift_id"]] for y in blocks[b["level_id"], b["shift_id"]]
+                          if x["day_id"] == y["day_id"] and x["start"] < y["end"] and y["start"] < x["end"])
+            if both:
+                day, start, end = both[0]
+                yield reason("same_room_often" if len(both) > 1 else "same_room", room=row["name"], a=a["title"],
+                             b=b["title"], day=days[order[day]], start=clock(start), end=clock(end))
+
+
+def _sessions(timed, levels, shifts, subjects, pairs, lines, blocks):
+    for level, used in _used(timed, blocks).items():
+        count = Counter()
+        for n in lines[level]:
+            count[n["subject_id"]] += n["count"]
+        needed = {s: math.ceil(n / subjects[s]["max_per_day"]) for s, n in count.items()}  # days
+        # Only the shift that fits worst: what is enough for it is enough for the others.
+        days = {shift: len({b["day_id"] for b in blocks[level, shift]}) for shift in used}
+        shift = min(used, key=days.get)
+        names, days = {"level": levels[level]["name"], "shift": shifts[shift]["name"]}, days[shift]
+        for s in count:
+            if needed[s] > days:
+                yield reason("many_sessions", **names, subject=subjects[s]["name"], n=api.counted(count[s], "sessions"),
+                             days=api.counted(days, "days"), most=api.counted(subjects[s]["max_per_day"], "sessions"))
+        for p in pairs:
+            a, b = p["subject_a"], p["subject_b"]
+            if p["same_day"] == "strict" and count[a] and count[b] and needed[a] + needed[b] > days:
+                yield reason("two_subjects", **names, a=subjects[a]["name"], b=subjects[b]["name"],
+                             needed=api.counted(needed[a] + needed[b], "days"), days=api.counted(days, "days"))
+        longest = {shift: max(b["end"] - b["start"] for b in blocks[level, shift]) for shift in used}
+        shift = min(used, key=longest.get)
+        for s, minutes in dict.fromkeys((n["subject_id"], n["minutes"]) for n in lines[level]):
+            if minutes > longest[shift]:
+                yield reason("long", level=names["level"], shift=shifts[shift]["name"], subject=subjects[s]["name"],
+                             minutes=hours(minutes), time=hours(longest[shift]))
+
+
+def _teachers(timed, teachers, shifts, subjects, kinds, links, lines, blocks):
+    step = math.gcd(*(t for some in blocks.values() for b in some for t in (b["start"], b["end"])),
+                    *(n["minutes"] for some in lines.values() for n in some)) or 1
+    study_days = {b["day_id"] for g in timed for b in blocks[g["level_id"], g["shift_id"]]}
+    work = {t: [g for g in timed if links.get((g["id"], row["kind_id"])) == t] for t, row in teachers.items()}
+    weekly = {}  # (level, kind) -> minutes of one group
+    for g in timed:
+        for k in kinds:
+            weekly[g["level_id"], k] = sum(n["minutes"] * n["count"] for n in lines[g["level_id"]]
+                                           if subjects[n["subject_id"]]["kind_id"] == k)
+    minutes = {t: sum(weekly[g["level_id"], row["kind_id"]] for g in work[t]) for t, row in teachers.items()}
+
+    for t, row in teachers.items():
+        if len(work[t]) < 2:  # a group that does not fit alone is not the fault of the teacher
+            continue
+        free, wanted = kinds[row["kind_id"]]["free_day"] == "strict", row["free_day_id"]
+        free = free and (wanted is None or wanted in study_days)
+        wants, possible = Counter(), defaultdict(set)  # of one group: minutes, and (day, start, end) of its sessions
+        for level, shift in {(g["level_id"], g["shift_id"]) for g in work[t]}:
+            for n in lines[level]:
+                subject = subjects[n["subject_id"]]
+                places = _places(blocks[level, shift], n["minutes"], subject["edge"] == "strict", step)
+                if subject["kind_id"] == row["kind_id"] and places:
+                    wants[level, shift] += n["minutes"] * n["count"]
+                    possible[level, shift] |= places
+        # All groups together may fit while those of one or two shifts do not: they want the same times.
+        mine = [s for s in shifts if any(shift == s for _, shift in wants)]
+        for only in (c for n in range(len(mine), 0, -1) for c in itertools.combinations(mine, n)):
+            some = [(g["level_id"], g["shift_id"]) for g in work[t] if g["shift_id"] in only]
+            places = set().union(*(possible[key] for key in some))
+            most = {day: _most([(start, end) for d, start, end in places if d == day]) for day in study_days}
+            time = sum(most.values()) - (0 if not free else min(most.values()) if wanted is None else most[wanted])
+            total = sum(wants[key] for key in some)
+            if total > time and len(some) > 1:
+                yield reason("too_much_free_day" if free else "too_much", teacher=row["name"], hours=hours(total),
+                             time=hours(time), shifts="" if len(only) == len(mine) else IN_SHIFTS.format(
+                                 shifts="، ".join(shifts[s]["name"] for s in only)))
+                break
+
+    for k, kind in kinds.items():
+        staff = [t for t, row in teachers.items() if row["kind_id"] == k]
+        if kind["homeroom"] or not staff:  # with one group each, hours only depend on the level
+            continue
+        a, b = max(staff, key=minutes.get), min(staff, key=minutes.get)
+        # shortcut: "very different" is 1.5 times as much, and more than one group; a setting if he wants another limit
+        if minutes[a] > 1.5 * minutes[b] and minutes[a] - minutes[b] > max(weekly[g["level_id"], k] for g in work[a]):
+            yield reason("uneven", kind=kind["name"], a=teachers[a]["name"], most=hours(minutes[a]),
+                         b=teachers[b]["name"], least=hours(minutes[b]))
+
+
+def _places(blocks, minutes, edge, step):
+    """Where one session can be: {(day, start, end)}."""
+    first, last = {}, {}
+    for b in blocks:
+        period = b["day_id"], b["period"]
+        first[period] = min(b["start"], first.get(period, b["start"]))
+        last[period] = max(b["end"], last.get(period, b["end"]))
+    return {(b["day_id"], start, start + minutes) for b in blocks
+            for start in range(b["start"], b["end"] - minutes + 1, step)
+            if not edge or start == first[b["day_id"], b["period"]] or start + minutes == last[b["day_id"], b["period"]]}
+
+
+def _most(places):
+    """The most minutes of sessions (start, end) that one teacher can give, one after the other."""
+    best = {0: 0}  # end -> minutes
+    for start, end in sorted(places, key=lambda p: p[1]):
+        best[end] = max(max(best.values()), max(n for t, n in best.items() if t <= start) + end - start)
+    return max(best.values())
+
+
+def main():
+    sys.stdout.reconfigure(encoding="utf-8")
+    with closing(db.connect()) as con:
+        found = find(con)
+    for r in found:
+        print(f"{r.level} | {r.page} | {r.sentence}")
+    return any(r.level == "stop" for r in found)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
