@@ -12,7 +12,7 @@ from contextlib import closing
 
 from ecole import api, db
 
-NOT_ENOUGH = "الحجرات لا تكفي: ينقص {n}. "
+NOT_ENOUGH = "الحجرات لا تكفي، العدد الناقص: {n}. "
 CHANGE = "غيّر {changes}."
 CHANGE_ONE = "{n} من {old} إلى {new}"
 ADD_ROOMS = "أضف حجرات."
@@ -208,15 +208,16 @@ def _changes(groups, times, week_of, different, clash, fixed, total, count, unti
 def _message(missing, exact, groups, changes, shifts):
     if not exact:
         return NO_TIME
+    few = NOT_ENOUGH.format(n=api.counted(missing, "rooms"))
     if not changes:
-        return NOT_ENOUGH.format(n=missing) + (ADD_OR_FREE if any(map(_fixed, groups)) else ADD_ROOMS)
+        return few + (ADD_OR_FREE if any(map(_fixed, groups)) else ADD_ROOMS)
     old = {g["id"]: shifts[g["shift_id"]] for g in groups}
     names = Counter()
     for c in changes:
         pair = old[c["group_id"]], shifts[c["shift_id"]]
         short = tuple(name.split(":")[0].strip() for name in pair)  # what several shifts have in common
         names[pair if short[0] == short[1] else short] += 1
-    return NOT_ENOUGH.format(n=missing) + CHANGE.format(changes="، و".join(
+    return few + CHANGE.format(changes="، و".join(
         CHANGE_ONE.format(n=api.counted(n, "groups", True), old=a, new=b) for (a, b), n in names.items()))
 
 

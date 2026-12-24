@@ -96,6 +96,7 @@ button, input, select { font: inherit; color: inherit; }
   background: #1c6b3a;
 }
 .message:empty { display: none; }
+.message:not(.problem) { pointer-events: none; } /* what is under it can be pressed */
 .message.problem { background: var(--danger); cursor: pointer; }
 .closed { position: sticky; top: 0; z-index: 1; margin-bottom: 16px; background: var(--danger); font-weight: 600; }
 

@@ -104,7 +104,7 @@ class Missing(Assign):
         self.change("DELETE FROM rooms WHERE id = 16")
         rooms = self.assign()["rooms"]
         self.assertEqual((rooms["missing"], rooms["exact"], len(rooms["changes"])), (1, True, 2))
-        self.assertEqual(rooms["message"], "الحجرات لا تكفي: ينقص 1. غيّر فوجين من الدوام الواحد إلى الدوامين.")
+        self.assertEqual(rooms["message"], "الحجرات لا تكفي، العدد الناقص: حجرة واحدة. غيّر فوجين من الدوام الواحد إلى الدوامين.")
         self.assertEqual(list(self.rooms.values()).count(None), 1)  # all others have their room
         self.right_rooms()
         self.try_changes()
@@ -112,20 +112,20 @@ class Missing(Assign):
     def test_14_rooms(self):
         self.change("DELETE FROM rooms WHERE id > 14")
         self.assertEqual(self.assign()["rooms"]["message"],
-                         "الحجرات لا تكفي: ينقص 2. غيّر 4 أفواج من الدوام الواحد إلى الدوامين.")
+                         "الحجرات لا تكفي، العدد الناقص: حجرتان. غيّر 4 أفواج من الدوام الواحد إلى الدوامين.")
         self.try_changes()
 
     def test_change_between_the_two_shifts(self):
         self.change("UPDATE groups SET shift_id = 2")  # nobody in the second one
         self.assertEqual(self.assign()["rooms"]["message"],
-                         "الحجرات لا تكفي: ينقص 8. غيّر 8 أفواج من الدوامين: الفوج الأول إلى الدوامين: الفوج الثاني.")
+                         "الحجرات لا تكفي، العدد الناقص: 8 حجرات. غيّر 8 أفواج من الدوامين: الفوج الأول إلى الدوامين: الفوج الثاني.")
         self.try_changes()
 
     def test_no_shift_helps(self):
         self.change("DELETE FROM rooms WHERE id > 5")
         rooms = self.assign()["rooms"]
         self.assertEqual((rooms["missing"], rooms["changes"]), (11, None))
-        self.assertEqual(rooms["message"], "الحجرات لا تكفي: ينقص 11. أضف حجرات.")
+        self.assertEqual(rooms["message"], "الحجرات لا تكفي، العدد الناقص: 11 حجرة. أضف حجرات.")
 
     def test_time_is_up(self):
         self.change("DELETE FROM rooms WHERE id = 16")

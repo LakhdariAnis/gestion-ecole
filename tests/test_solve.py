@@ -1,8 +1,6 @@
 import json
-import re
 import subprocess
 import sys
-import time
 from collections import Counter
 from unittest import mock
 

@@ -54,7 +54,7 @@ class Quick(Tiny):
         self.change("UPDATE blocks SET end = 1000 WHERE start = 910 AND day_id = 3 AND level_id = 1")
         found = reason("times", level="Red", hours="10 سا", shift="Late", time="9 سا و50 د")
         self.finds(found)
-        self.assertIn("Red: الحصص 10 سا، لكن وقت Late 9 سا و50 د.", found.sentence)
+        self.assertIn("Red: مجموع الحصص 10 سا، لكن وقت Late 9 سا و50 د.", found.sentence)
 
     def test_two_groups_in_one_room(self):
         self.change("UPDATE groups SET room_id = 1 WHERE id = 3")
@@ -234,7 +234,7 @@ class Seed(Case):
         with self.db:
             self.db.execute("DELETE FROM blocks WHERE level_id = 4 AND shift_id = 1 AND day_id = 5 AND period = 2")
         [found] = reasons.find(self.db)
-        self.assertTrue(found.sentence.startswith("السنة الرابعة: الحصص 22 سا و30 د، لكن وقت الدوام الواحد 21 سا."))
+        self.assertTrue(found.sentence.startswith("السنة الرابعة: مجموع الحصص 22 سا و30 د، لكن وقت الدوام الواحد 21 سا."))
         self.assertEqual((found.level, found.page), ("stop", "times"))
 
     def test_one_sport_teacher_for_all(self):

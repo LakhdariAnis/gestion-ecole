@@ -175,7 +175,7 @@ function show() {
   place("paper").append(sheet);
   fit(sheet);
   // The name of the file when he saves it as PDF.
-  document.title = `التوقيت الأسبوعي ${all[at].sheet.title ?? all[at].name}`;
+  document.title = `التوقيت الأسبوعي ${list === "groups" ? all[at].sheet.title : `- ${all[at].name}`}`;
 }
 
 function choose(name, index) {

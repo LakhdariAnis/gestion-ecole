@@ -29,16 +29,16 @@ SENTENCES = {
     "teacher": ("stop", "links", "{n} بدون «{kind}»: {groups}. الحل: اختر أستاذا لكل فوج، أو أضف أستاذا."),
     "room": ("stop", "links", "{n} بدون حجرة: {groups}. الحل: اختر حجرة لكل فوج، أو أضف حجرات."),
     "shift": ("stop", "times", "{level}: لا توجد أوقات دراسة في {shift}. الحل: اكتب أوقاته، أو غيّر دوام الأفواج: {groups}."),
-    "hours": ("stop", "hours", "{level}: الحصص {hours}، لكن وقت {shift} {time}. "
+    "hours": ("stop", "hours", "{level}: مجموع الحصص {hours}، لكن وقت {shift} {time}. "
                                "الحل: صحّح عدد الحصص أو مدتها، أو صحّح الأوقات."),
-    "times": ("stop", "times", "{level}: الحصص {hours}، لكن وقت {shift} {time}. الحل: صحّح أوقات هذا الدوام."),
+    "times": ("stop", "times", "{level}: مجموع الحصص {hours}، لكن وقت {shift} {time}. الحل: صحّح أوقات هذا الدوام."),
     "same_room": ("stop", "links", "{room}: فيها {a} و{b} معا يوم {day} من {start} إلى {end}. "
                                    "الحل: غيّر حجرة أحد الفوجين أو دوامه."),
     "same_room_often": ("stop", "links", "{room}: فيها {a} و{b} معا يوم {day} من {start} إلى {end}، وفي أوقات أخرى. "
                                          "الحل: غيّر حجرة أحد الفوجين أو دوامه."),
-    "too_much": ("stop", "links", "{teacher}: الحصص {hours}{shifts}، لكن أوقات هذه الأفواج لا تسمح بأكثر من {time}. "
+    "too_much": ("stop", "links", "{teacher}: مجموع الحصص {hours}{shifts}، لكن أوقات هذه الأفواج لا تسمح بأكثر من {time}. "
                                   "الحل: أعط بعض الأفواج لأستاذ آخر، أو أضف أستاذا."),
-    "too_much_free_day": ("stop", "links", "{teacher}: الحصص {hours}{shifts}، لكن أوقات هذه الأفواج لا تسمح بأكثر من "
+    "too_much_free_day": ("stop", "links", "{teacher}: مجموع الحصص {hours}{shifts}، لكن أوقات هذه الأفواج لا تسمح بأكثر من "
                                            "{time} مع يوم راحة. الحل: أعط بعض الأفواج لأستاذ آخر، أو أضف أستاذا."),
     "many_sessions": ("stop", "hours", "{level}، {subject}: {n} في الأسبوع، لكن {shift} فيه {days}، "
                                        "وفي اليوم {most} على الأكثر. الحل: أنقص عدد الحصص، أو ارفع العدد المسموح في اليوم."),

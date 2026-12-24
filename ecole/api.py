@@ -4,6 +4,7 @@ import sqlite3
 from contextlib import closing
 
 from ecole import db
+from ecole.check import check
 
 # The tables a page may read and change. The timetable is not here: it changes only under the rules of the solver.
 TABLES = ("school", "days", "kinds", "subjects", "pairs", "levels", "lines", "shifts", "blocks", "rooms",
@@ -16,7 +17,7 @@ STALE = "أحد اختياراتك لم يعد موجودا. أعد فتح ال�
 
 # Questions before a change that takes something away.
 REMOVE = "حذف {name}؟"
-REMOVE_GROUP = "حذف الفوج {name}؟"
+REMOVE_GROUP = "حذف فوج {name}؟"
 AND_TIMETABLE = " يحذف معه توقيته الأسبوعي."
 CHANGE_KIND = "تغيير نوع {name}؟"
 SAME_NAME = "يوجد أستاذ آخر باسم {name}. هل تريد الاسم نفسه لشخصين؟"
@@ -241,7 +242,9 @@ def _teachers(con):
     for row in rows:
         mine = [link for link in links if link["teacher_id"] == row["id"]]
         row["groups"] = [link["title"] for link in mine]
-        row["hours"] = hours(sum(link["minutes"] for link in mine))
+        minutes = sum(link["minutes"] for link in mine)
+        # A teacher of preschool works, but the program does not know the hours: 0 would be wrong.
+        row["hours"] = hours(minutes) if minutes or not mine else ""
     return {"rows": rows, "kinds": _rows(con, "SELECT * FROM kinds ORDER BY id"),
             "days": _rows(con, """SELECT id, name FROM days
                                   WHERE active OR id IN (SELECT free_day_id FROM teachers) ORDER BY pos""")}
@@ -310,4 +313,6 @@ def _next(con, one, counts):
         WHERE l.has_timetable AND NOT EXISTS (SELECT 1 FROM sessions WHERE group_id = g.id)""")
     if no_timetable:
         return f"{counted(no_timetable, 'groups')} بدون توقيت. اضغط على «إنشاء التوقيت»."
+    if any(b.mode == "strict" for b in check(con)):
+        return "التوقيت لم يعد يوافق معلومات المدرسة. اضغط على «إنشاء التوقيت»."
     return "التوقيت جاهز. اضغط على «عرض وطباعة»."
