@@ -1,0 +1,449 @@
+"""Makes the timetable of all groups and saves it. Run: uv run python -m ecole.solve
+
+1. The sessions of shared teachers are placed for all groups together. Every group also gets nameless pieces
+   as long as its other sessions, so that each gap can really be filled.
+2. For each group alone, its other sessions go into the gaps. A group that cannot be filled forbids its
+   arrangement, and step 1 runs again.
+One model for everything was tried first and is about 15 times slower (spike/feasibility.py).
+
+Only this process may import ortools: it is big and slow to load.
+"""
+import argparse
+import itertools
+import json
+import math
+import os
+import signal
+import sys
+import time
+from collections import Counter, defaultdict
+from contextlib import closing
+from dataclasses import dataclass
+from typing import NamedTuple
+
+from ortools.sat.python import cp_model
+
+from ecole import db
+
+INPUT = ("days", "kinds", "subjects", "pairs", "levels", "lines", "blocks", "groups", "teachers", "links")
+FOUND = (cp_model.OPTIMAL, cp_model.FEASIBLE)
+
+
+class Stopped(Exception):
+    """No new timetable. The reason is 'nothing', 'links', 'hours', 'locked', 'impossible', 'time' or 'changed'."""
+
+    def __init__(self, reason, message):
+        super().__init__(message)
+        self.reason = reason
+
+
+class Item(NamedTuple):
+    key: object  # id of the line, or ('piece', minutes)
+    subject: dict | None  # None for a piece
+    minutes: int
+    count: int
+
+
+class Block(NamedTuple):
+    day: int
+    period: int
+    start: int
+    end: int
+
+
+@dataclass
+class Group:
+    id: int
+    title: str
+    blocks: list
+    first: list  # items placed in step 1
+    rest: list  # items placed in step 2, all of one teacher
+    rest_teacher: int | None
+    teachers: dict  # subject -> teacher
+    pairs: list
+    locked: list
+
+
+def read(con):
+    data = {table: [dict(row) for row in con.execute(f"SELECT * FROM {table} ORDER BY rowid")] for table in INPUT}
+    data["locked"] = [dict(row) for row in con.execute("SELECT * FROM sessions WHERE locked ORDER BY id")]
+    return data
+
+
+class School:
+    def __init__(self, data):
+        self.kinds = {k["id"]: k for k in data["kinds"]}
+        self.teachers = {t["id"]: t for t in data["teachers"]}
+        self.subjects = {s["id"]: s for s in data["subjects"]}
+        self.days = [d["id"] for d in sorted(data["days"], key=lambda d: (d["pos"], d["id"])) if d["active"]]
+        levels = {v["id"]: v for v in data["levels"]}
+        links = {(k["group_id"], k["kind_id"]): k["teacher_id"] for k in data["links"]}
+        lines = {n["id"]: n for n in data["lines"]}
+        self.lines = lines
+        self.groups, missing = [], defaultdict(list)
+        for g in data["groups"]:
+            level = levels[g["level_id"]]
+            title = f"{level['name']} {g['name']}"
+            locked = [s for s in data["locked"] if s["group_id"] == g["id"]]
+            for s in locked:
+                line = lines[s["line_id"]]
+                if not level["has_timetable"] or line["level_id"] != level["id"] or line["minutes"] != s["minutes"]:
+                    raise Stopped("locked", f"{title}: a locked session is not in the hours of the level any more")
+            if not level["has_timetable"]:
+                continue
+            mine = [n for n in lines.values() if n["level_id"] == level["id"]]
+            has = {n["subject_id"] for n in mine}
+            kinds = {self.subjects[s]["kind_id"] for s in has}
+            for k in sorted(kinds):
+                if (g["id"], k) not in links:
+                    missing[self.kinds[k]["name"]].append(title)
+            pairs = [p for p in data["pairs"] if {p["subject_a"], p["subject_b"]} <= has
+                     and (p["same_day"], p["alternate"]) != ("off", "off")]
+            # Subjects with a rule are placed in step 1 whoever teaches them: step 2 only fills gaps.
+            home = min((k for k in kinds if self.kinds[k]["homeroom"]), default=None)
+            ruled = {s for p in pairs for s in (p["subject_a"], p["subject_b"])}
+            items = [Item(n["id"], self.subjects[n["subject_id"]], n["minutes"], n["count"]) for n in mine]
+            first = [i for i in items if i.subject["kind_id"] != home or i.subject["edge"] != "off"
+                     or i.subject["id"] in ruled]
+            self.groups.append(Group(
+                g["id"], title,
+                [Block(b["day_id"], b["period"], b["start"], b["end"]) for b in data["blocks"]
+                 if (b["level_id"], b["shift_id"]) == (g["level_id"], g["shift_id"]) and b["day_id"] in self.days],
+                first, [i for i in items if i not in first], links.get((g["id"], home)),
+                {s: links.get((g["id"], self.subjects[s]["kind_id"])) for s in has}, pairs, locked))
+        if missing:
+            raise Stopped("links", "Groups without a teacher. " + ". ".join(
+                f"{kind}: {', '.join(titles)}" for kind, titles in missing.items()))
+        if not self.groups:
+            raise Stopped("nothing", "No group needs a timetable")
+        for g in self.groups:  # proving this by search takes minutes
+            hours, times = sum(i.minutes * i.count for i in g.first + g.rest), sum(b.end - b.start for b in g.blocks)
+            if hours != times:
+                raise Stopped("hours", f"{g.title}: {hours} minutes of sessions, but {times} minutes of study time")
+        self.step = math.gcd(*(t for g in self.groups for b in g.blocks for t in (b.start, b.end)),
+                             *(i.minutes for g in self.groups for i in g.first + g.rest),
+                             *(s["start"] for g in self.groups for s in g.locked))
+        self.study_days = [d for d in self.days if any(b.day == d for g in self.groups for b in g.blocks)]
+
+
+def place(m, blocks, items, step):
+    """Fill the blocks with the items: no empty time, right counts, not too many of a subject on a day.
+
+    Returns {(key, day, start): variable}."""
+    x, of_item, cover, by_day = {}, defaultdict(list), defaultdict(list), defaultdict(list)
+    firsts, lasts = edges(blocks)
+    lengths = {i.minutes for i in items}
+    for b in blocks:
+        # Only times that sessions side by side can reach from both ends of the block.
+        after, before = {b.start}, {b.end}
+        for t in range(b.start, b.end, step):
+            if t in after:
+                after |= {t + n for n in lengths}
+        for t in range(b.end, b.start, -step):
+            if t in before:
+                before |= {t - n for n in lengths}
+        for item in items:
+            for start in range(b.start, b.end - item.minutes + 1, step):
+                end = start + item.minutes
+                if start not in after or end not in before:
+                    continue
+                if item.subject and item.subject["edge"] == "strict" and not (
+                        (b.day, start) in firsts or (b.day, end) in lasts):
+                    continue
+                v = x[item.key, b.day, start] = m.new_bool_var("")
+                of_item[item.key].append(v)
+                if item.subject:
+                    by_day[item.subject["id"], item.subject["max_per_day"], b.day].append(v)
+                for t in range(start, end, step):
+                    cover[b.day, t].append(v)
+    for item in items:
+        m.add(cp_model.LinearExpr.sum(of_item[item.key]) == item.count)
+    for (_, most, _), some in by_day.items():
+        if len(some) > most:
+            m.add(sum(some) <= most)
+    for b in blocks:
+        for t in range(b.start, b.end, step):
+            m.add_exactly_one(cover[b.day, t])
+    return x
+
+
+def edges(blocks):
+    """The (day, start) and the (day, end) of every period."""
+    periods = defaultdict(list)
+    for b in blocks:
+        periods[b.day, b.period].append(b)
+    return ({(day, min(b.start for b in some)) for (day, _), some in periods.items()},
+            {(day, max(b.end for b in some)) for (day, _), some in periods.items()})
+
+
+def keep(m, group, x, key_of):
+    """Locked sessions stay where they are."""
+    for (key, day, start), n in Counter((key_of(s), s["day_id"], s["start"]) for s in group.locked).items():
+        if (key, day, start) not in x or n > 1:
+            raise Stopped("locked", f"{group.title}: a locked session at {start // 60}:{start % 60:02} "
+                                    "is outside the study times, breaks a rule or leaves a hole")
+        m.add(x[key, day, start] == 1)
+
+
+class Shared:
+    """Step 1: one model for the sessions of shared teachers, for all groups."""
+
+    def __init__(self, school):
+        self.m = m = cp_model.CpModel()
+        self.cost = []  # one variable for each preferred rule that is not kept
+        self.x = {}  # group -> its variables, without the pieces
+        busy, works = defaultdict(list), defaultdict(list)
+        groups_of = defaultdict(set)
+        for g in school.groups:
+            pieces = Counter()
+            for i in g.rest:
+                pieces[i.minutes] += i.count
+            items = g.first + [Item(("piece", minutes), None, minutes, n) for minutes, n in pieces.items()]
+            x = place(m, g.blocks, items, school.step)
+            in_first = {i.key: i for i in g.first}
+            keep(m, g, x, lambda s: s["line_id"] if s["line_id"] in in_first else ("piece", s["minutes"]))
+            self.x[g.id] = {at: v for at, v in x.items() if at[0] in in_first}
+
+            firsts, lasts = edges(g.blocks)
+            on = defaultdict(list)
+            for (key, day, start), v in x.items():
+                item = in_first.get(key)
+                teacher = g.teachers[item.subject["id"]] if item else g.rest_teacher
+                minutes = item.minutes if item else key[1]
+                groups_of[teacher].add(g.id)
+                works[teacher, day].append(v)
+                for t in range(start, start + minutes, school.step):
+                    busy[teacher, day, t].append(v)
+                if item:
+                    on[item.subject["id"], day].append(v)
+                    if item.subject["edge"] == "preferred" and not (
+                            (day, start) in firsts or (day, start + minutes) in lasts):
+                        self.cost.append(v)
+            self._pairs(school, g, on)
+        for (teacher, _, _), some in busy.items():
+            if len(groups_of[teacher]) > 1:
+                m.add_at_most_one(some)
+        for teacher in groups_of:
+            self._free_day(school, school.teachers[teacher], works)
+
+    def _pairs(self, school, group, on):
+        m, seen = self.m, {}
+
+        def present(subject, day):
+            if (subject, day) not in seen:
+                some = on[subject, day]
+                if school.subjects[subject]["max_per_day"] == 1:
+                    seen[subject, day] = sum(some)
+                else:
+                    seen[subject, day] = m.new_bool_var("")
+                    for v in some:
+                        m.add_implication(v, seen[subject, day])
+            return seen[subject, day]
+
+        def not_both(mode, a, b):
+            if mode == "strict":
+                m.add(cp_model.LinearExpr.sum([a, b]) <= 1)
+            elif mode == "preferred":
+                broken = m.new_bool_var("")
+                m.add(broken >= a + b - 1)
+                self.cost.append(broken)
+
+        days = [d for d in school.days if any(b.day == d for b in group.blocks)]
+        alternate = {}
+        for p in group.pairs:
+            for day in days:
+                not_both(p["same_day"], present(p["subject_a"], day), present(p["subject_b"], day))
+            for subject in (p["subject_a"], p["subject_b"]):
+                if p["alternate"] != "off" and alternate.get(subject) != "strict":
+                    alternate[subject] = p["alternate"]
+        for subject, mode in alternate.items():
+            for day, following in itertools.pairwise(days):
+                not_both(mode, present(subject, day), present(subject, following))
+
+    def _free_day(self, school, teacher, works):
+        mode, wanted = school.kinds[teacher["kind_id"]]["free_day"], teacher["free_day_id"]
+        if mode == "off" or wanted is not None and wanted not in school.study_days:
+            return
+        m, choice = self.m, []
+        for day in [wanted] if wanted is not None else school.study_days:
+            off = m.new_bool_var("")
+            choice.append(off)
+            for v in works[teacher["id"], day]:
+                m.add_implication(off, ~v)
+        if mode == "preferred":
+            none = m.new_bool_var("")
+            choice.append(none)
+            self.cost.append(none)
+        m.add_bool_or(choice)
+
+
+class Filler:
+    """Step 2: the other sessions of one group, in the gaps that step 1 left."""
+
+    def __init__(self, school, group, placed):
+        self.m = m = cp_model.CpModel()
+        minutes = {i.key: i.minutes for i in group.first}
+        gaps = []
+        for b in group.blocks:
+            at = b.start
+            for start, end in sorted((start, start + minutes[key]) for key, day, start in placed
+                                     if day == b.day and b.start <= start < b.end):
+                gaps.append(b._replace(start=at, end=start))
+                at = end
+            gaps.append(b._replace(start=at))
+        gaps = [b for b in gaps if b.start < b.end]
+        self.x = place(m, gaps, group.rest, school.step)
+        in_rest = {i.key for i in group.rest}
+        keep(m, Group(**{**vars(group), "locked": [s for s in group.locked if s["line_id"] in in_rest]}),
+             self.x, lambda s: s["line_id"])
+
+        # Small wishes: hard sessions in the first period of the day, and no name twice on a day.
+        period = {(b.day, t): b.period for b in gaps for t in range(b.start, b.end, school.step)}
+        first = {}
+        for b in group.blocks:
+            first[b.day] = min(b.period, first.get(b.day, b.period))
+        cost, same = [], defaultdict(list)
+        for (key, day, start), v in self.x.items():
+            line = school.lines[key]
+            if line["morning"] and period[day, start] != first[day]:
+                cost.append(v)
+            if school.subjects[line["subject_id"]]["max_per_day"] > 1:
+                same[line["subject_id"], line["label"], day].append(v)
+        for some in same.values():
+            if len(some) > 1:
+                again = m.new_int_var(0, len(some), "")
+                m.add(again >= sum(some) - 1)
+                cost.append(again)
+        m.minimize(cp_model.LinearExpr.sum(cost))
+
+
+class Run:
+    def __init__(self, data, seconds=60, threads=1, seed=1, report=lambda phase, best: None):
+        self.end = time.monotonic() + seconds
+        self.school = School(data)
+        self.threads, self.seed, self.report = threads, seed, report
+        self.possible = set()  # groups that have a timetable when they are alone
+
+    def left(self):
+        return self.end - time.monotonic()
+
+    def solver(self, m, seconds):
+        if seconds <= 0:
+            return None, cp_model.UNKNOWN
+        s = cp_model.CpSolver()
+        s.parameters.num_workers = self.threads
+        s.parameters.random_seed = self.seed
+        s.parameters.max_time_in_seconds = seconds
+        s.parameters.catch_sigint_signal = False  # else Ctrl+C only ends one search, and the run goes on to save
+        status = s.solve(m)
+        if status == cp_model.MODEL_INVALID:
+            raise RuntimeError(m.validate())
+        return s, status
+
+    def timetable(self):
+        """Return (sessions, number of preferred rules not kept). A session is (group, line, day, start, minutes)."""
+        self.report("shared", None)
+        shared, best, cost = Shared(self.school), None, None
+        # First any full timetable, soon. Then better ones, as long as there is time to fill the groups again.
+        filling = 0
+        while True:
+            s, status = self.solver(shared.m, self.left() - 2 * filling)
+            if status not in FOUND:
+                break
+            self.report("groups", cost)
+            began = time.monotonic()
+            sessions = self._fill(shared, s)
+            if sessions:
+                filling = time.monotonic() - began
+                best, cost = sessions, sum(s.value(v) for v in shared.cost)
+                self.report("better", cost)
+                if cost == 0 or shared.m.has_objective() and status == cp_model.OPTIMAL:
+                    break
+                shared.m.add(sum(shared.cost) < cost)
+                shared.m.minimize(sum(shared.cost))
+            if self.left() <= 2 * filling:
+                break
+        if best:
+            return best, cost
+        if status == cp_model.INFEASIBLE:
+            raise Stopped("impossible", "No timetable keeps all strict rules")
+        raise Stopped("time", "Time is up before a full timetable was found")
+
+    def _fill(self, shared, solver):
+        """The sessions of all groups, or None: then step 1 may not use these arrangements again."""
+        sessions, full = [], True
+        for g in self.school.groups:
+            x = shared.x[g.id]
+            placed = [at for at, v in x.items() if solver.value(v)]
+            filler = Filler(self.school, g, placed)
+            s, status = self.solver(filler.m, min(3, self.left()))
+            if status == cp_model.UNKNOWN:  # forget the small wishes
+                filler.m.clear_objective()
+                s, status = self.solver(filler.m, self.left())
+            if status == cp_model.UNKNOWN:
+                return None
+            if status == cp_model.INFEASIBLE:
+                self._alone(g)
+                shared.m.add_bool_or([~x[at] for at in placed])
+                full = False
+            elif full:
+                sessions += [(g.id, key, day, start, self.school.lines[key]["minutes"])
+                             for key, day, start in placed + [at for at, v in filler.x.items() if s.value(v)]]
+        return sessions if full else None
+
+    def _alone(self, group):
+        """Stop when the group has no timetable even without the other groups: more rounds would not help."""
+        if group.id in self.possible:
+            return
+        m = cp_model.CpModel()
+        keep(m, group, place(m, group.blocks, group.first + group.rest, self.school.step), lambda s: s["line_id"])
+        if self.solver(m, self.left())[1] == cp_model.INFEASIBLE:
+            raise Stopped("impossible", f"{group.title}: no timetable, even without the other groups")
+        self.possible.add(group.id)
+
+
+def save(con, data, sessions):
+    """Replace all sessions that are not locked, or change nothing."""
+    with con:
+        con.execute("BEGIN IMMEDIATE")
+        if read(con) != data:
+            raise Stopped("changed", "The school was changed while the timetable was made")
+        con.execute("DELETE FROM sessions WHERE NOT locked")
+        locked = {(s["group_id"], s["line_id"], s["day_id"], s["start"], s["minutes"]) for s in data["locked"]}
+        con.executemany("INSERT INTO sessions (group_id, line_id, day_id, start, minutes) VALUES (?, ?, ?, ?, ?)",
+                        [s for s in sessions if s not in locked])
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="python -m ecole.solve", description="Make the timetable of all groups.")
+    parser.add_argument("--threads", type=int, default=max(1, min(4, (os.process_cpu_count() or 1) - 1)))
+    parser.add_argument("--seconds", type=float, default=60)
+    parser.add_argument("--seed", type=int, default=1)
+    args = parser.parse_args()
+    if args.threads < 1 or not args.seconds > 0:
+        parser.error("--threads and --seconds must be more than 0")
+    sys.stdout.reconfigure(encoding="utf-8")
+    signal.signal(signal.SIGINT, signal.SIG_DFL)  # Ctrl+C ends the program at once, also inside a search
+    began = time.monotonic()
+
+    def report(phase, best, **more):
+        line = {"phase": phase, "best": best, "seconds": round(time.monotonic() - began, 1), **more}
+        print(json.dumps(line, ensure_ascii=False), flush=True)
+
+    with closing(db.connect()) as con:
+        try:
+            with con:
+                con.execute("BEGIN")
+                data = read(con)
+            run = Run(data, args.seconds, args.threads, args.seed, report)
+            sessions, best = run.timetable()
+            report("save", best)
+            save(con, data, sessions)
+        except Stopped as stopped:
+            report("stopped", None, reason=stopped.reason, message=str(stopped))
+            return 1
+        report("done", best, groups=len(run.school.groups))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,4 +1,4 @@
--- Schema version 1. Times are minutes from midnight. A mode is 'strict', 'preferred' or 'off'.
+-- Schema version 2. Times are minutes from midnight. A mode is 'strict', 'preferred' or 'off'.
 -- A foreign key without ON DELETE refuses to delete a row that is in use.
 
 CREATE TABLE school (
@@ -53,13 +53,15 @@ CREATE TABLE levels (
 ) STRICT;
 
 -- The weekly sessions of a level. An empty label means: show the name of the subject.
+-- morning: a hard session, rather in the first period of the day. A wish, never a rule.
 CREATE TABLE lines (
     id INTEGER PRIMARY KEY,
     level_id INTEGER NOT NULL REFERENCES levels (id) ON DELETE CASCADE,
     subject_id INTEGER NOT NULL REFERENCES subjects (id),
     label TEXT NOT NULL DEFAULT '',
     minutes INTEGER NOT NULL CHECK (minutes > 0),
-    count INTEGER NOT NULL CHECK (count > 0)
+    count INTEGER NOT NULL CHECK (count > 0),
+    morning INTEGER NOT NULL DEFAULT 0 CHECK (morning IN (0, 1))
 ) STRICT;
 
 CREATE TABLE shifts (
