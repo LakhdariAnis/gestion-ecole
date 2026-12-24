@@ -1,0 +1,691 @@
+// Try the pages in a real browser without a window, as the director would, on a slow PC. It fails when something is wrong.
+//   PLAYWRIGHT=<folder of playwright> node tools/try_pages.mjs [year] [day] [bad] [long] [closed] [disk] [power]
+// year: the way of a new school year. day: a teacher leaves. bad: a school that cannot work, two clicks.
+// long: very long names. closed: the program is closed while a page is open. disk: the disk is full. power: the power goes while a timetable is made.
+// CHROMIUM=<program>: another browser than the one of playwright.
+// GUIDE=<folder>: the pictures of guide.html, made in the way "year".
+// SHOTS=<folder>: pictures, a video of the year, and the school as it was at the end. Every way starts from an empty folder; the real data is never touched.
+// Linux only: it holds the program to a sixth of 4 processors with systemd, and the solver to 2 threads with taskset.
+import { execFileSync, spawn } from "node:child_process";
+import { closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, writeSync } from "node:fs";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT ?? "playwright");
+const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
+const PYTHON = join(ROOT, ".venv/bin/python");
+const SHOTS = process.env.SHOTS;
+const GUIDE = process.env.GUIDE;
+const SLOWER = 6;
+
+let failed = 0;
+const python = (code, ...args) => execFileSync(PYTHON, ["-c", code, ...args], { cwd: ROOT, encoding: "utf8" });
+
+// The program, from an empty folder.
+class Program {
+  constructor(name) {
+    this.name = name;
+    this.data = mkdtempSync(join(tmpdir(), "ecole-try-"));
+    this.memory = { program: 0, solver: 0 };
+  }
+
+  async start() {
+    const command = ["taskset", "-c", "0-2", PYTHON, "-m", "ecole"];
+    // A small disk of its own, that only this program sees: see fill().
+    if (this.disk) command.unshift("unshare", "-rm", "sh", "-c", `mount -t tmpfs -o size=${this.disk} disk '${this.data}' && exec "$@"`, "sh");
+    this.process = spawn("systemd-run", ["--user", "--scope", "--quiet", "-p", "CPUQuota=67%", ...command], { cwd: ROOT, env: { ...process.env, ECOLE_DATA: this.data, BROWSER: "echo %s" },
+      stdio: ["ignore", "pipe", "pipe"] });
+    this.process.stderr.on("data", text => { this.errors = (this.errors ?? "") + text; });
+    this.url = await new Promise((resolve, reject) => {
+      this.process.stdout.on("data", text => { if (String(text).includes("http")) resolve(String(text).trim()); });
+      this.process.once("exit", code => reject(new Error(`the program ended: ${code} ${this.errors}`)));
+    });
+    this.watch = setInterval(() => this.look(), 300);
+  }
+
+  children() {
+    try {
+      return readFileSync(`/proc/${this.process.pid}/task/${this.process.pid}/children`, "utf8").split(" ").filter(Boolean);
+    } catch { return []; }
+  }
+
+  // The most memory that the program and its solver ever had, in MB.
+  look() {
+    const most = pid => {
+      try { return Math.round(readFileSync(`/proc/${pid}/status`, "utf8").match(/VmHWM:\s+(\d+)/)[1] / 1024); } catch { return 0; }
+    };
+    const isSolver = pid => { try { return readFileSync(`/proc/${pid}/cmdline`, "utf8").includes("ecole.solve"); } catch { return false; } };
+    this.memory.program = Math.max(this.memory.program, most(this.process.pid));
+    for (const pid of this.children()) if (isSolver(pid)) this.memory.solver = Math.max(this.memory.solver, most(pid));
+  }
+
+  async kill(signal = "SIGKILL") {
+    clearInterval(this.watch);
+    if (this.process.exitCode !== null || this.process.signalCode) return;
+    const ended = new Promise(resolve => this.process.once("exit", resolve));
+    this.process.kill(signal);
+    await ended;
+  }
+
+  // Until not one byte more goes on the small disk. Gives back a function that makes room again.
+  fill() {
+    const file = join(`/proc/${this.process.pid}/root`, this.data, "fill");
+    const other = openSync(file, "w");
+    try { for (;;) writeSync(other, Buffer.alloc(512)); } catch { closeSync(other); }
+    return () => rmSync(file);
+  }
+
+  // Every row that the question gives, straight from the file.
+  sql(question) {
+    return JSON.parse(python("import json,sqlite3,sys; c=sqlite3.connect(f'file:{sys.argv[1]}?mode=ro',uri=True);"
+      + "print(json.dumps(c.execute(sys.argv[2]).fetchall()))", join(this.data, "ecole.db"), question));
+  }
+
+  // What the checker says, only the strict rules.
+  wrong() {
+    return JSON.parse(execFileSync(PYTHON, ["-c", "import json; from ecole import db, check;"
+      + "print(json.dumps([str(b) for b in check.check(db.connect()) if b.mode == 'strict']))"],
+      { cwd: ROOT, env: { ...process.env, ECOLE_DATA: this.data }, encoding: "utf8" }));
+  }
+}
+
+const TIMETABLE = "SELECT group_id, line_id, day_id, start, locked FROM sessions ORDER BY 1, 3, 4";
+
+// Everything that a way needs: the page, and the words for what the director does.
+async function open(program, { video = false } = {}) {
+  const dir = SHOTS && join(SHOTS, program.name);
+  if (dir) mkdirSync(dir, { recursive: true });
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM });
+  const context = await browser.newContext({ viewport: { width: 1366, height: 768 }, locale: "ar",
+    deviceScaleFactor: GUIDE ? 2 : 1,
+    ...(video && dir && { recordVideo: { dir, size: { width: 1366, height: 768 } } }) });
+  if (video && !GUIDE) await context.addInitScript(drawMouse);
+  const page = await context.newPage();
+  page.setDefaultTimeout(15000);
+  const slow = await context.newCDPSession(page);
+  await slow.send("Emulation.setCPUThrottlingRate", { rate: SLOWER });
+  const began = Date.now();
+  const log = (...words) => console.log(`${program.name} ${((Date.now() - began) / 1000).toFixed(1).padStart(6)}s`, ...words);
+  const check = (what, isRight, more = "") => {
+    if (!isRight) failed++;
+    log(isRight ? "ok  " : "WRONG", what, more);
+  };
+  let shots = 0;
+  const t = {
+    program, browser, context, page, log, check, isClosed: false,
+    pause: ms => video ? page.waitForTimeout(ms) : null,
+    async shot(label) { if (dir) await page.screenshot({ path: join(dir, `${String(++shots).padStart(2, "0")}-${label}.png`) }); },
+    // A part of the page for the guide: from the top right corner of the first element, as wide and high as is given.
+    async picture(name, from, width, height) {
+      if (!GUIDE) return;
+      await page.waitForFunction(() => !document.querySelector(".message").textContent);
+      const box = await page.locator(from).first().boundingBox();
+      const wide = Math.min(width, box.x + box.width);
+      await page.screenshot({ path: join(GUIDE, `guide-${name}.png`),
+        clip: { x: box.x + box.width - wide, y: box.y, width: wide, height: Math.min(height, 768 - box.y) } });
+    },
+    said: text => page.locator(".message", { hasText: text }).waitFor(),
+    async yes() {
+      const dialog = page.locator("dialog").last();
+      await dialog.waitFor();
+      log("     asked:", await dialog.locator("p").first().textContent());
+      await t.shot("asked");
+      await t.pause(900);
+      await dialog.locator(".buttons button").first().click();
+    },
+    // A link, until the next page is complete. Long: nothing of the page may be outside of the window.
+    async go(text) {
+      const from = page.url(), start = Date.now();
+      await page.locator("a", { hasText: text }).first().click();
+      await page.waitForURL(url => url.href !== from);
+      await page.waitForLoadState("networkidle");
+      log(`     ${text}: open in ${Date.now() - start - 500} ms`); // networkidle waits 0.5 s
+      await t.fits(text);
+    },
+    async fits(name) {
+      const found = await page.evaluate(() => {
+        const root = document.documentElement;
+        return [root.scrollWidth - innerWidth, root.scrollHeight - innerHeight];
+      });
+      if (found.some(more => more > 1)) check(`${name} fits in the window`, false, found.join(" x "));
+    },
+    async home() {
+      await t.go("الصفحة الرئيسية");
+      const next = await page.locator("#next").textContent();
+      log("     next:", next);
+      return next;
+    },
+    messages: async () => (await page.locator("#messages li").allTextContents()).map(text => text.trim()),
+    shift: async (group, shift) => {
+      await page.locator("#groups tr").filter({ has: page.locator("th", { hasText: group }) }).locator("select").first().selectOption({ label: shift });
+      await t.said("تم الحفظ");
+      await page.waitForTimeout(150);
+    },
+    async propose() {
+      const start = Date.now();
+      await page.locator("#propose").click();
+      await page.waitForFunction(() => document.querySelector("dialog") || document.querySelector(".message.problem")?.textContent);
+      log(`     proposal in ${Date.now() - start} ms`);
+      if (await page.locator("dialog").count()) {
+        await t.yes();
+        await t.said("تم الحفظ");
+      } else log("     said:", await page.locator(".message").textContent());
+      await page.waitForTimeout(400);
+    },
+    // Press the button and wait for the end. The time until a first full timetable, and until the end.
+    async make() {
+      const start = Date.now();
+      await page.locator("#start").click();
+      if (await page.locator("dialog").waitFor({ timeout: 2000 }).then(() => true, () => false)) await t.yes();
+      await page.locator("#running").waitFor();
+      await t.shot("running");
+      await page.waitForFunction(() => !document.querySelector("#enough").hidden || !document.querySelector("#ready").hidden,
+        null, { timeout: 90000 });
+      const first = Date.now() - start;
+      await page.locator("#ready").waitFor({ timeout: 90000 });
+      const made = await page.locator("#made").isVisible();
+      log(`     first full timetable ${(first / 1000).toFixed(1)} s, end ${((Date.now() - start) / 1000).toFixed(1)} s`);
+      await t.shot(made ? "made" : "not-made");
+      for (const text of await t.messages()) log("     -", text);
+      return made;
+    },
+  };
+  page.on("pageerror", error => check("no mistake in a page", false, error.message));
+  page.on("console", message => {
+    if (message.type() === "error" && !/status of (4\d\d|507)|ERR_/.test(message.text())) check("no error", false, message.text());
+  });
+  page.on("response", answer => { if (answer.status() >= 500 && !t.isBreaking) check("no error of the server", false, answer.url()); });
+  await page.goto(program.url, { waitUntil: "networkidle" });
+  return t;
+}
+
+// Only for the video: where the mouse is.
+function drawMouse() {
+  addEventListener("DOMContentLoaded", () => {
+    const dot = document.createElement("div");
+    dot.style.cssText = "position:fixed;z-index:99999;width:26px;height:26px;margin:-13px;border-radius:50%;"
+      + "background:#e0800088;border:2px solid #a33;pointer-events:none;left:-50px";
+    document.documentElement.append(dot);
+    addEventListener("mousemove", event => {
+      const top = [...document.querySelectorAll("dialog[open]")].at(-1) ?? document.documentElement;
+      if (dot.parentNode !== top) top.append(dot);
+      dot.style.left = event.clientX + "px";
+      dot.style.top = event.clientY + "px";
+    }, true);
+  });
+}
+
+// A list as a school writes it: a title above, the names in two columns, the types in other words, one name twice.
+function excel(folder) {
+  const file = join(folder, "teachers.xlsx");
+  python(`
+import sys
+from openpyxl import Workbook
+last = "بن سالم,حداد,قاسمي,زروقي,بوعلام,مرابط,شريف,لعمري,بوزيد,سعيدي,دحمان,عمراني,رحماني,بلعيد,منصوري,خليفي".split(",")
+first = "أمينة,سمير,نادية,كريم,ليلى,يوسف,سعاد,رشيد,هدى,مراد,فاطمة,جمال,زينب,نبيل,سميرة,طارق".split(",")
+kinds = ["لغة عربية"] * 24 + ["رياضة"] * 2 + ["فرنسية"] * 3 + ["انجليزية"] * 2
+sheet = (book := Workbook()).active
+sheet.append(["قائمة أساتذة المدرسة"]); sheet.append([])
+sheet.append(["الرقم", "اللقب", "الاسم", "المادة"])
+rows = [[i + 1, last[i % 16], first[(i * 5 + i // 16) % 16], kind] for i, kind in enumerate(kinds)]
+for row in rows + [rows[3]]: sheet.append(row)
+book.save(sys.argv[1])`, file);
+  return file;
+}
+
+const NAMES = "[data-session]";
+
+async function import_(t) {
+  const { page, program } = t;
+  await t.go("الأساتذة");
+  await t.go("استيراد من Excel");
+  await page.locator("#file").setInputFiles(excel(program.data));
+  await page.locator("#preview").waitFor();
+  t.log("     ", await page.locator("#count").textContent(), "unknown:", await page.locator("#unknown").isVisible());
+  await t.pause(1500);
+  await t.shot("preview");
+  await t.picture("excel", "#preview .scroll", 900, 330);
+  await t.fits("preview");
+  await page.locator("#save").click();
+  await page.locator("#done").waitFor();
+  t.log("     ", await page.locator("#result").textContent());
+  await t.go("عرض الأساتذة");
+  await t.shot("teachers");
+  t.check("31 teachers, no invented name left", program.sql("SELECT count(*), sum(name LIKE '%(%') FROM teachers").join() === "31,0");
+}
+
+const WAYS = {
+  async year(program) {
+    const t = await open(program, { video: true }), { page } = t;
+    await t.shot("home");
+    await t.pause(1200);
+    await import_(t);
+    await t.home();
+
+    await t.go("توزيع الأساتذة والحجرات");
+    await t.shot("links");
+    await t.shift("السنة الثانية أ", "الدوام الواحد");
+    await t.shift("السنة الرابعة أ", "الدوامين: الفوج الأول");
+    await t.propose();
+    // One room is missing now. The advice stays on the page while he follows it.
+    const advice = async () => (await t.messages()).find(text => text.includes("مثلا")) ?? "";
+    t.log("     -", await advice());
+    await t.shot("advice");
+    await t.pause(1500);
+    const [, group, shift] = (await advice()).match(/مثلا: (.+) إلى «(.+)»/) ?? [];
+    await t.shift(group, shift);
+    t.check("the advice stays after the change", (await advice()).includes(group));
+    await t.propose();
+    t.check("then every group has a room", (await t.messages()).join().includes("لا توجد مشكلة"), await advice());
+    await t.shot("links-after");
+    await t.picture("links", ".links header", 800, 340);
+    await t.home();
+
+    await t.go("الإعدادات");
+    await t.go("المستويات والحجم الساعي");
+    await page.locator("#levels button", { hasText: "السنة الثانية" }).click();
+    const line = name => page.locator("#lines tbody tr:not([hidden])").filter({ has: page.locator("td:first-child", { hasText: name }) }).first();
+    const count = async (name, n) => {
+      await line(name).locator("input.number").nth(1).fill(String(n));
+      await page.keyboard.press("Tab");
+      await t.said("تم الحفظ");
+      await page.waitForTimeout(300);
+    };
+    await count("الرياضيات", 4);
+    await t.shot("hours-too-many");
+    t.check("the page says that the hours are too many", await page.locator("#totals .stop").count() > 0, (await page.locator("#totals").innerText()).replace(/\s+/g, " "));
+    await count("اللغة العربية", 3);
+    await t.shot("hours");
+    t.check("then the hours fit again", !await page.locator("#totals .stop").count(), (await page.locator("#totals").innerText()).replace(/\s+/g, " "));
+    await t.pause(900);
+    await t.go("الإعدادات");
+
+    await t.go("الأوقات");
+    await page.locator("#levels button", { hasText: "السنة الخامسة" }).click();
+    await page.locator("#shifts button", { hasText: "الدوام الواحد" }).click();
+    const times = page.locator("#days tr").last().locator("td").nth(2).locator("select");
+    await times.nth(0).focus();
+    await times.nth(0).selectOption({ label: "12:30" });
+    await t.said("تم الحفظ");
+    await page.waitForTimeout(400);
+    await t.shot("thursday-too-long");
+    t.check("the page says that Thursday is too long", await page.locator("#totals .stop").count() > 0);
+    await times.nth(1).focus();
+    await times.nth(1).selectOption({ label: "14:00" });
+    await page.waitForFunction(() => !document.querySelector("#totals .stop"));
+    await t.shot("thursday");
+    await t.pause(900);
+    await t.go("الإعدادات");
+    await t.home();
+
+    await t.go("إنشاء التوقيت");
+    for (const text of await t.messages()) t.log("     -", text);
+    t.check("a timetable is made", await t.make());
+    t.check("the checker finds nothing", !program.wrong().length, program.wrong()[0]);
+    await t.picture("made", "main", 900, 340);
+    await t.pause(900);
+
+    await t.go("عرض وطباعة");
+    await t.shot("sheet");
+    await t.picture("sheet", "#paper .sheet", 1100, 740);
+    await t.pause(1200);
+    await page.locator("#edit").click();
+    const before = JSON.stringify(program.sql(TIMETABLE));
+    let moved = 0;
+    for (let at = 0; moved < 3 && at < 12; at++) {
+      await page.locator(`${NAMES} .pick`).nth(at * 2).click();
+      await page.waitForFunction(() => !document.querySelector("#line").textContent.startsWith("انتظر"));
+      const good = page.locator(`${NAMES}[data-grade=good] .pick`);
+      if (!moved) await t.shot("places");
+      if (!moved && await good.count()) await t.picture("move", "#paper .week", 800, 300);
+      if (!await good.count()) { await page.keyboard.press("Escape"); continue; }
+      await t.pause(700);
+      await good.first().click();
+      await page.locator("#line", { hasText: "تم نقل" }).waitFor();
+      if (!moved) t.log("     ", await page.locator("#line").textContent());
+      moved++;
+      await t.pause(500);
+    }
+    await t.shot("moved");
+    t.check("3 sessions moved", moved === 3 && JSON.stringify(program.sql(TIMETABLE)) !== before && !program.wrong().length);
+    await page.locator(".day .lock").first().click();
+    await page.locator("#line", { hasText: "تم التثبيت" }).waitFor();
+    await t.shot("locked");
+    await t.pause(900);
+    const LOCKED = "SELECT group_id, line_id, day_id, start FROM sessions WHERE locked ORDER BY 1, 3, 4";
+    const locked = program.sql(LOCKED);
+    await t.go("أعد إنشاء الباقي");
+    t.check("the rest is made again", await t.make());
+    t.check(`the ${locked.length} locked sessions stay`, locked.length > 0 && JSON.stringify(program.sql(LOCKED)) === JSON.stringify(locked) && !program.wrong().length);
+    await t.pause(700);
+    await t.go("عرض وطباعة");
+
+    for (const [list, sheets] of [["groups", 20], ["teachers", 27]]) {
+      await page.locator(`[data-list=${list}]`).click();
+      await page.locator("#range").selectOption("all");
+      if (list === "groups") await t.pause(700);
+      const start = Date.now(), download = page.waitForEvent("download");
+      await page.locator("#pdf").click();
+      const file = join(program.data, `${list}.pdf`), found = await download;
+      await found.saveAs(file);
+      const pages = Number(execFileSync("pdfinfo", [file], { encoding: "utf8" }).match(/Pages:\s+(\d+)/)[1]);
+      t.check(`${found.suggestedFilename()}: ${sheets} pages`, pages === sheets, `${pages} pages, ${Date.now() - start} ms`);
+    }
+    await t.shot("pdf");
+    await t.pause(1200);
+    t.check("ready", (await t.home()).startsWith("التوقيت جاهز"));
+    await t.shot("home-end");
+    await t.picture("home", ".home main", 1240, 366);
+    await t.pause(1200);
+    return t;
+  },
+
+  // A teacher of French leaves in the middle of the year, then the teacher of a group.
+  async day(program) {
+    const t = await open(program), { page } = t;
+    await import_(t);
+    await t.home();
+    await t.go("توزيع الأساتذة والحجرات");
+    await t.propose();
+    await t.home();
+    await t.go("إنشاء التوقيت");
+    await t.make();
+    const before = JSON.stringify(program.sql(TIMETABLE)), links = "SELECT group_id, kind_id, teacher_id FROM links ORDER BY 1, 2";
+    for (const kind of ["أستاذ اللغة الفرنسية", "أستاذ اللغة العربية"]) {
+      const old = program.sql(links);
+      if (!await page.locator("#next").count()) await t.home();
+      await t.go("الأساتذة");
+      await page.locator(".types button", { hasText: kind }).click();
+      await page.locator("tbody tr:not([hidden]) .remove").first().click();
+      await t.yes();
+      await t.said("تم الحذف");
+      await page.locator(".tools .main").click();
+      await page.keyboard.type(`${kind === "أستاذ اللغة الفرنسية" ? "وردة" : "سليم"} الجديد`);
+      await page.locator("tr.new .main").click();
+      await t.said("تم الحفظ");
+      await t.shot("new-teacher");
+      await t.home();
+      await t.go("توزيع الأساتذة والحجرات");
+      for (const text of await t.messages()) t.log("     -", text);
+      await t.shot("without");
+      await t.propose();
+      for (const text of await t.messages()) t.log("     -", text);
+      const now = program.sql(links), id = program.sql("SELECT max(id) FROM teachers")[0][0];
+      t.check(`${kind}: the new one has the groups of the old one, nothing else changed`,
+        now.length === old.length && now.every(([g, k, teacher], i) => old[i][0] === g && old[i][1] === k && (teacher === old[i][2] || teacher === id)));
+      t.check("ready at once", (await t.home()).startsWith("التوقيت جاهز"));
+      await t.shot("home");
+      t.check("the timetable is as before", JSON.stringify(program.sql(TIMETABLE)) === before && !program.wrong().length);
+    }
+    return t;
+  },
+};
+
+// Long, but as a person could write it.
+const LONG = "عبد الرحمن بن عبد الله بن محمد الأمين المدعو سي الطاهر بن الحاج أحمد زروقي الهاشمي القسنطيني";
+
+Object.assign(WAYS, {
+  async bad(program) {
+    const t = await open(program), { page } = t;
+    const drop = async (list, name) => {
+      await t.go(list);
+      const names = await page.locator("tbody tr input").evaluateAll(all => all.map(box => box.value));
+      await page.locator("tbody tr").nth(names.indexOf(name)).locator(".remove").click();
+      await t.yes();
+      await t.said("تم الحذف");
+      await t.home();
+    };
+    const windows = () => page.locator("dialog").count();
+    const isStopped = async what => {
+      if (!await page.locator("#next").count()) await t.home();
+      await t.go("إنشاء التوقيت");
+      const said = await t.messages();
+      for (const text of said) t.log("     -", text);
+      t.check(`${what}: it says why and what to do, the button is off`,
+        await page.locator("#start").isDisabled() && said.length > 0 && said.every(text => text.includes("الحل") || !text.includes("بدون")));
+      await t.shot("stopped");
+      await t.home();
+      await t.go("عرض وطباعة");
+      t.check("no timetable: the page leads to the right one", await page.locator("#problem").isVisible());
+      await t.home();
+    };
+
+    // two starts
+    const again = new Promise(resolve => {
+      const second = spawn(PYTHON, ["-m", "ecole"], { cwd: ROOT, env: { ...process.env, ECOLE_DATA: program.data, BROWSER: "echo %s" } });
+      let said = "";
+      second.stdout.on("data", text => { said += text; });
+      second.on("exit", code => resolve([code, said.trim()]));
+    });
+    t.check("a second start opens the page of the first", JSON.stringify(await again) === JSON.stringify([0, program.url]));
+
+    // one sport teacher, 14 rooms, a group without a teacher
+    await t.go("توزيع الأساتذة والحجرات");
+    await t.propose();
+    await t.home();
+    await drop("الأساتذة", "أستاذ(ة) العربية 9");
+    await isStopped("a group without a teacher");
+    await drop("الأساتذة", "أستاذ(ة) التربية البدنية 2");
+    await t.go("توزيع الأساتذة والحجرات");
+    await t.propose();
+    await isStopped("one sport teacher");
+    await drop("الحجرات", "الحجرة 16");
+    await drop("الحجرات", "الحجرة 15");
+    await t.go("توزيع الأساتذة والحجرات");
+    await t.propose();
+    await t.shot("14-rooms");
+    await isStopped("14 rooms");
+
+    // everything twice
+    await page.locator("a.card").first().dblclick();
+    await page.waitForURL("**/teachers.html");
+    await page.waitForLoadState("networkidle");
+    t.check("a card twice opens one page", await page.title() === "الأساتذة");
+    const rows = () => page.locator("tbody tr").count();
+    let n = await rows();
+    await page.locator(".tools .main").dblclick();
+    await page.keyboard.type("نادية قاسمي");
+    await page.locator("tr.new .main").dblclick();
+    await page.waitForTimeout(700);
+    t.check("one teacher added", await rows() === n + 1);
+    await page.locator("tbody tr:not([hidden]) .remove").last().dblclick();
+    await page.locator("dialog").waitFor();
+    t.check("one question", await windows() === 1);
+    await page.locator("dialog .buttons button").first().dblclick();
+    await page.waitForTimeout(700);
+    t.check("one teacher removed", await rows() === n && await windows() === 0);
+    await t.home();
+    await t.go("الحجرات");
+    n = await rows();
+    await page.locator(".tools .main").dblclick();
+    await page.waitForTimeout(700);
+    t.check("one room added", await rows() === n + 1);
+    await t.home();
+    return t;
+  },
+
+  // Very long names, everywhere, on the pages and on paper.
+  async long(program) {
+    const t = await open(program), { page } = t;
+    const write = async (name, extra = "") => {
+      const box = page.locator("tbody tr:not([hidden]) input:not(.number):not(.color):not(.check)").first();
+      await box.fill(name + extra);
+      await box.press("Enter");
+      await page.waitForFunction(() => document.querySelector(".message").textContent);
+      t.log("     said:", await page.locator(".message").textContent(), "| saved:", (await box.inputValue()).length);
+      await page.waitForTimeout(500);
+    };
+    await t.go("الأساتذة");
+    await write(LONG);
+    await t.shot("teachers");
+    await page.locator(".types button", { hasText: "أستاذ اللغة العربية" }).click();
+    await write(LONG, " 2");
+    await page.locator(".types button").first().click();
+    await t.fits("teachers");
+    await t.home();
+    await t.go("الأفواج");
+    await page.locator(".types button", { hasText: "السنة الأولى" }).click();
+    await write("فوج الأستاذ عبد الحميد بن باديس");
+    await t.shot("groups");
+    await t.fits("groups");
+    await t.home();
+    await t.go("الحجرات");
+    await write("القاعة الكبرى المتعددة النشاطات في الطابق الثاني");
+    await t.home();
+    await t.go("توزيع الأساتذة والحجرات");
+    await t.propose();
+    await t.shot("links");
+    await t.fits("links");
+    await t.home();
+    await t.go("الإعدادات");
+    await t.go("معلومات المؤسسة");
+    const school = page.locator("[data-key=name]");
+    await school.fill(`مدرسة ${LONG}`);
+    await school.press("Tab");
+    await t.said("تم الحفظ");
+    await t.fits("school");
+    await t.go("الإعدادات");
+    await t.home();
+    await t.shot("home");
+    await t.go("إنشاء التوقيت");
+    t.check("a timetable is made", await t.make());
+    await t.go("عرض وطباعة");
+    const cut = () => page.evaluate(() => [...document.querySelectorAll("#paper :is(.session, .day, .facts, .middle, .period, th, td)")]
+      .filter(item => item.scrollHeight > item.clientHeight + 2 || item.scrollWidth > item.clientWidth + 2).map(item => item.textContent.slice(0, 60)));
+    for (const [list, at] of [["groups", 0], ["groups", 1], ["teachers", 0], ["teachers", 7], ["rooms", 0], ["office", 0], ["office", 1]]) {
+      await page.locator(`[data-list=${list}]`).click();
+      await page.locator("#choices button").nth(at).click();
+      await page.waitForTimeout(300);
+      await t.shot(`sheet-${list}-${at}`);
+      const found = await cut();
+      t.check(`${list} ${at}: nothing cut`, !found.length, found.join(" | "));
+      await t.fits(`${list} ${at}`);
+    }
+    return t;
+  },
+
+  // The program ends while a page is open.
+  async closed(program) {
+    const t = await open(program), { page } = t;
+    const hasBar = async what => {
+      await page.locator(".closed").waitFor();
+      t.check(`${what}: the red bar`, (await page.locator(".closed").textContent()).includes("البرنامج مغلق"));
+      await t.shot("closed");
+    };
+    await t.go("الأساتذة");
+    const box = page.locator("tbody tr").nth(3).locator("input");
+    await program.kill("SIGTERM");
+    await box.fill("اسم جديد");
+    await box.press("Tab");
+    await hasBar("a name");
+    await program.start();
+    await page.waitForFunction(() => !document.querySelector(".closed"), null, { timeout: 20000 });
+    await box.press("Enter");
+    await t.said("تم الحفظ");
+    t.check("then the name is saved", program.sql("SELECT count(*) FROM teachers WHERE name = 'اسم جديد'")[0][0] === 1);
+    for (const name of ["links", "generate", "copies", "rules", "hours", "times"]) {
+      await page.goto(`${program.url}${name}.html`, { waitUntil: "networkidle" });
+      await program.kill("SIGTERM");
+      const from = page.url();
+      await page.locator("header a.button, .top a").last().click();
+      await hasBar(name);
+      t.check("the page stays", page.url() === from);
+      await program.start();
+    }
+    return t;
+  },
+
+  // The disk is full: nothing is lost, he reads why, and it goes on when there is room.
+  async disk(program) {
+    const t = await open(program), { page } = t;
+    t.isBreaking = true;
+    await t.go("توزيع الأساتذة والحجرات");
+    await t.propose();
+    await t.home();
+    await t.go("الأساتذة");
+    const box = page.locator("tbody tr").first().locator("input");
+    let makeRoom = program.fill();
+    await box.fill("كريم الجديد");
+    await box.press("Enter");
+    await t.said("القرص ممتلئ");
+    t.check("a name: he reads that the disk is full", true);
+    await t.shot("full");
+    await t.home();
+    await t.go("إنشاء التوقيت");
+    t.check("a timetable is not saved, he reads why", !await t.make() && (await t.messages()).some(text => text.includes("القرص ممتلئ")));
+    await t.shot("full-timetable");
+    makeRoom();
+    t.check("with room again it is made", await t.make());
+    makeRoom = program.fill();
+    await t.go("عرض وطباعة");
+    t.check("with a full disk the sheets can be read", await page.locator("#paper .session").count() > 20);
+    makeRoom();
+    return t;
+  },
+
+  // The power goes: the program is killed with its solver, at different moments. The timetable of before is never lost.
+  async power(program) {
+    const t = await open(program), { page } = t;
+    await t.go("توزيع الأساتذة والحجرات");
+    await t.propose();
+    await t.home();
+    await t.go("إنشاء التوقيت");
+    await page.locator("#start").click();
+    await page.locator("#enough").click({ timeout: 60000 });
+    await page.locator("#made").waitFor();
+    let before = JSON.stringify(program.sql(TIMETABLE));
+    for (const [what, wait] of [["at the start", 300], ["with a full timetable", null], ["just before the save", 0],
+      ["in the save", 30], ["after the save", 200]]) {
+      await page.locator("#start").click();
+      await page.locator("dialog .buttons button").first().click();
+      if (what === "at the start") await page.waitForTimeout(wait);
+      else await page.locator("#enough").waitFor({ timeout: 60000 });
+      if (typeof wait === "number" && what !== "at the start") {
+        page.locator("#enough").click().catch(() => {});
+        await page.waitForTimeout(wait);
+      }
+      const children = program.children();
+      await program.kill();
+      // It sees the end of the program only when ortools is loaded: seconds, when the PC is busy.
+      const isAlive = () => children.some(pid => existsSync(`/proc/${pid}`));
+      for (let i = 0; i < 50 && isAlive(); i++) await page.waitForTimeout(200);
+      t.check(`${what}: the solver ends too`, !isAlive());
+      await program.start();
+      const now = JSON.stringify(program.sql(TIMETABLE));
+      t.check(`${what}: a whole timetable, ${now === before ? "the old one" : "the new one"}`,
+        !program.wrong().length && program.sql("SELECT count(*) FROM sessions")[0][0] === 600
+        && program.sql("PRAGMA integrity_check")[0][0] === "ok");
+      before = now;
+      await page.goto(`${program.url}generate.html`, { waitUntil: "networkidle" });
+      t.check("the program opens as usual", await page.locator("#made").isVisible());
+    }
+    t.log("     copies:", readdirSync(join(program.data, "copies")).length);
+    return t;
+  },
+});
+
+for (const name of process.argv.slice(2).length ? process.argv.slice(2) : Object.keys(WAYS)) {
+  const program = new Program(name);
+  let t;
+  if (name === "disk") program.disk = "3m";
+  try {
+    await program.start();
+    t = await WAYS[name](program);
+  } catch (error) {
+    failed++;
+    console.log(name, "FAILED", error.stack);
+  } finally {
+    program.look();
+    if (SHOTS && existsSync(join(program.data, "ecole.db"))) copyFileSync(join(program.data, "ecole.db"), join(SHOTS, `${name}.db`));
+    console.log(name, "most memory in MB:", JSON.stringify(program.memory));
+    if (program.errors) console.log(name, "log:", program.errors.slice(-3000));
+    await t?.context.close();
+    await t?.browser.close();
+    await program.kill();
+    rmSync(program.data, { recursive: true });
+  }
+}
+console.log(failed ? `${failed} WRONG` : "all right");
+process.exit(failed ? 1 : 0);

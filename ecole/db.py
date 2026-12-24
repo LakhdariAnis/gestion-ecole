@@ -1,5 +1,6 @@
 """The database of the school: one SQLite file, made and filled the first time it is opened."""
 import itertools
+import errno
 import json
 import os
 import re
@@ -25,6 +26,18 @@ class Broken(RuntimeError):
 
 class Empty(Broken):
     """Nothing was ever saved in the file."""
+
+
+def not_written(error):
+    """Why the disk took nothing: 'full', 'read_only', or None when it is something else."""
+    if isinstance(error, sqlite3.Error):
+        code = (getattr(error, "sqlite_errorcode", None) or 0) & 0xFF
+        return {sqlite3.SQLITE_FULL: "full", sqlite3.SQLITE_READONLY: "read_only",
+                sqlite3.SQLITE_CANTOPEN: "read_only"}.get(code)
+    if isinstance(error, OSError):
+        return {errno.ENOSPC: "full", errno.EACCES: "read_only", errno.EPERM: "read_only",
+                errno.EROFS: "read_only"}.get(error.errno)
+    return None
 
 
 def path():

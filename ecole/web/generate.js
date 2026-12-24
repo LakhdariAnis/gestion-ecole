@@ -32,13 +32,12 @@ function showRunning({ phase, full, seconds, limit }) {
   });
 }
 
-function line({ level, sentence, page, soon }) {
+function line({ level, sentence, page }) {
   const item = element(page ? "a" : "p", level, sentence + " ");
   if (page) {
     item.href = page;
     item.append(element("b", "", "افتح الصفحة"));
   }
-  if (soon) item.append(element("i", "", "(هذه الصفحة قريبا)"));
   return item;
 }
 

@@ -59,9 +59,9 @@ SENTENCES = {
     "homeroom_twice": ("warning", "links", "{teacher}: عنده {n}: {groups}. عادة لكل «{kind}» فوج واحد. "
                                            "الحل: اختر أستاذا آخر لأحد الأفواج."),
     # The solver proved that nothing fits, and found something with this one rule relaxed
-    "relax_locked": ("stop", "timetable", "لا يوجد حل مع الحصص المثبتة. الحل: ألغ تثبيت بعض الحصص."),
-    "locked_one": ("stop", "timetable", "لا يوجد حل مع هذه الحصة المثبتة: {sessions}. الحل: ألغ تثبيتها."),
-    "locked_together": ("stop", "timetable", "لا يوجد حل إذا بقيت هذه الحصص المثبتة معا: {sessions}. "
+    "relax_locked": ("stop", "sheets", "لا يوجد حل مع الحصص المثبتة. الحل: ألغ تثبيت بعض الحصص."),
+    "locked_one": ("stop", "sheets", "لا يوجد حل مع هذه الحصة المثبتة: {sessions}. الحل: ألغ تثبيتها."),
+    "locked_together": ("stop", "sheets", "لا يوجد حل إذا بقيت هذه الحصص المثبتة معا: {sessions}. "
                                              "الحل: ألغ تثبيت واحدة منها."),
     "relax_chosen_day": ("stop", "teachers", "لا يوجد حل مع يوم الراحة المختار: {teacher}، يوم {day}. "
                                              "الحل: اختر يوما آخر، أو اجعله «تلقائي»."),
@@ -81,7 +81,7 @@ SENTENCES = {
                                     "الحل: أضف أساتذة، أو اجعل أكثر من قاعدة «مفضلة»."),
     "impossible_group": ("stop", "hours", "{group}: لا يوجد حل لهذا الفوج، حتى بدون الأفواج الأخرى. "
                                           "الحل: راجع عدد حصصه ومدتها وأوقاته."),
-    "locked": ("stop", "timetable", "{group}: الحصة المثبتة يوم {day} على {start} لا يمكن أن تبقى في مكانها. "
+    "locked": ("stop", "sheets", "{group}: الحصة المثبتة يوم {day} على {start} لا يمكن أن تبقى في مكانها. "
                                     "الحل: ألغ تثبيتها."),
     "time": ("stop", "generate", "انتهى الوقت ({seconds}) ولم نجد توقيتا كاملا. هذا لا يعني أن الحل غير موجود. "
                                  "الحل: حاول من جديد لمدة أطول ({longer})."),
@@ -91,6 +91,8 @@ SENTENCES = {
                                   "الحل: أنشئ التوقيت من جديد."),
     "crashed": ("stop", "generate", "توقف العمل قبل النهاية، ولم يتغير التوقيت القديم. "
                                     "الحل: أغلق البرامج الأخرى ثم أنشئ التوقيت من جديد."),
+    "full": ("stop", "generate", api.DISK_FULL),
+    "read_only": ("stop", "generate", api.READ_ONLY),
 }
 AND_OTHERS = "{names}، وغيرها"
 IN_SHIFTS = " مع أفواج ({shifts})"

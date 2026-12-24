@@ -47,7 +47,7 @@ class Links(Web):
         page = self.accept()
         self.assertEqual(page["messages"], [])
         self.assertEqual({t["hours"] for t in page["teachers"] if t["kind_id"] == 2}, {"17 سا"})
-        self.assertEqual(self.propose(), {"changes": [], "messages": []})
+        self.assertEqual(self.propose(), {"changes": [], "messages": [], "advice": None})
         by_assign = assign.assign(self.db)
         self.assertEqual({r["id"]: r["room_id"] for r in page["rows"]}, {g["id"]: g["room_id"] for g in by_assign["groups"]})
 
@@ -106,7 +106,9 @@ class Links(Web):
     def test_rooms_missing(self):
         with self.db:
             self.db.execute("DELETE FROM rooms WHERE id = 16")
-        messages = self.propose()["messages"]
+        found = self.propose()
+        messages = found["messages"]
+        self.assertEqual(found["advice"], messages[0])
         self.assertTrue(messages[0].startswith(
             "الحجرات لا تكفي، العدد الناقص: حجرة واحدة. غيّر فوجين من الدوام الواحد إلى الدوامين. مثلا: "))
         for name in ("الدوامين: الفوج الأول", "الدوامين: الفوج الثاني"):  # one of each, or they cannot share a room

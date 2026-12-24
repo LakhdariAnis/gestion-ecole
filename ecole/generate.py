@@ -159,9 +159,9 @@ class Generator:
                     self.data = read(con)
             except Stopped as stopped:
                 self._failed(stopped.reason)
-            except Exception:
+            except Exception as error:
                 traceback.print_exc()
-                self._failed("crashed")
+                self._failed(db.not_written(error) or "crashed")
 
     def _failed(self, reason):
         self.found = [reasons.reason(reason)]
@@ -209,8 +209,6 @@ def sentence(broken):
 
 
 def _shown(reason):
-    """page: where he solves it, or None. soon: that page does not exist yet."""
-    other = reason.page != "generate"
-    exists = (db.HERE / "web" / f"{reason.page}.html").is_file()
+    """page: where he solves it, or None."""
     return {"level": reason.level, "sentence": reason.sentence,
-            "page": f"{reason.page}.html" if other and exists else None, "soon": other and not exists}
+            "page": f"{reason.page}.html" if reason.page != "generate" else None}

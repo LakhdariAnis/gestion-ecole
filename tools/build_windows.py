@@ -1,21 +1,25 @@
 """Make dist/gestion-ecole-<version>.zip, which runs on Windows without installing anything:
 uv run python tools/build_windows.py
 
-Needs the internet, and the command cabextract (for the DLL of Microsoft).
+Needs the internet, the command cabextract (for the DLL of Microsoft) and Chromium (for the guide).
 """
 import hashlib
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
+import threading
 import tomllib
 import urllib.request
 import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
 FOLDER = "gestion-ecole"  # always the same name, so that a new version goes over the old one
 START = "افتح البرنامج.bat"
+GUIDE = "دليل الاستعمال.pdf"
 
 # The checksum is the one that python.org gives for this file.
 PYTHON = ("https://www.python.org/ftp/python/3.13.16/python-3.13.16-embed-amd64.zip",
@@ -42,8 +46,9 @@ start "" "%TEMP%\gestion-ecole.html"
 README = """التوقيت الأسبوعي - النسخة {version}
 1. اسحب المجلد gestion-ecole من الملف المضغوط إلى سطح المكتب.
 2. افتح المجلد، ثم انقر مرتين على: افتح البرنامج.
-3. معلومات المدرسة محفوظة في المجلد data داخل هذا المجلد. لا تحذفه.
-4. عند وصول نسخة جديدة: أغلق البرنامج وانتظر 5 دقائق، ثم اسحب المجلد الجديد إلى نفس المكان ووافق على استبدال الملفات.
+3. لمعرفة كيف تستعمله، افتح: دليل الاستعمال.
+4. معلومات المدرسة محفوظة في المجلد data داخل هذا المجلد. لا تحذفه.
+5. عند وصول نسخة جديدة: أغلق البرنامج وانتظر 5 دقائق، ثم اسحب المجلد الجديد إلى نفس المكان ووافق على استبدال الملفات.
 """
 
 
@@ -86,6 +91,20 @@ def add_runtime(temp, python):
     shutil.copyfile(parts / "msvcp140.dll_amd64", python / "msvcp140.dll")
 
 
+def add_guide(temp, file):
+    """The page guide.html of the program, as one sheet to print."""
+    from ecole import pdf
+    from ecole.server import HOST, Server
+    os.environ["ECOLE_DATA"] = str(temp / "data")
+    server = Server(0)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    made = pdf._make(f"http://{HOST}:{server.server_port}/guide.html")
+    server.shutdown()
+    if not made:
+        raise SystemExit("no PDF of the guide: is Chromium installed?")
+    file.write_bytes(made)
+
+
 def pack(folder, file):
     file.parent.mkdir(exist_ok=True)
     with zipfile.ZipFile(file, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as out:
@@ -106,6 +125,7 @@ def main():
         add_packages(temp, python)
         add_runtime(temp, python)
         shutil.copytree(ROOT / "ecole", folder / "ecole", ignore=NOT_NEEDED)
+        add_guide(temp, folder / GUIDE)
         missing = "".join(f"^&#{ord(letter)};" for letter in MISSING)
         (folder / START).write_text(BAT.replace("MISSING", missing), encoding="ascii", newline="\r\n")
         (folder / "اقرأني.txt").write_text(README.format(version=version), encoding="utf-8-sig", newline="\r\n")

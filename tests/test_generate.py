@@ -1,3 +1,4 @@
+import errno
 import os
 import signal
 import subprocess
@@ -6,9 +7,9 @@ import time
 import unittest
 from unittest import mock
 
-from ecole import assign, generate
+from ecole import assign, db, generate
 from ecole.check import check
-from ecole.reasons import reason
+from ecole.reasons import SENTENCES, reason
 from tests.test_check import CALC, GREEK, Tiny
 from tests.test_db import Case
 from tests.test_server import Web
@@ -118,9 +119,7 @@ class Generate(Tiny, Web):
                     "UPDATE lines SET count = 5 WHERE id = 12", "UPDATE lines SET count = 4 WHERE id = 21",
                     "UPDATE lines SET count = 6 WHERE id = 22")
         checks = self.call("GET", "generate")[1]["checks"]
-        self.assertEqual({(r["level"], r["page"], r["soon"]) for r in checks}, {("stop", "hours.html", False)})
-        soon = generate._shown(reason("relax_locked"))  # its page does not exist yet
-        self.assertEqual((soon["page"], soon["soon"]), (None, True))
+        self.assertEqual({(r["level"], r["page"]) for r in checks}, {("stop", "hours.html")})
         self.change("UPDATE lines SET count = 3 WHERE id = 21", "UPDATE lines SET count = 7 WHERE id = 22",
                     "UPDATE subjects SET max_per_day = 3 WHERE id = 2", "UPDATE teachers SET free_day_id = 1 WHERE kind_id > 1")
         self.assertEqual(self.call("GET", "generate")[1]["checks"], [])
@@ -172,6 +171,20 @@ class Generate(Tiny, Web):
                 self.post("?sure=1")
                 self.assertEqual([r["sentence"] for r in self.ended()["found"]], [reason(key).sentence])
                 self.assertEqual(self.rows(), before)
+
+    def test_disk_that_takes_nothing(self):
+        self.by_hand()
+        before = self.rows()
+        self.fake("say('better', sessions=solve.Run(data).timetable()[0])")
+        for error, key in ((OSError(errno.ENOSPC, ""), "full"), (PermissionError(errno.EACCES, ""), "read_only")):
+            with self.subTest(key), mock.patch("traceback.print_exc"), mock.patch.object(db, "copy", side_effect=error):
+                self.post("?sure=1")
+                self.assertEqual([r["sentence"] for r in self.ended()["found"]], [reason(key).sentence])
+                self.assertEqual(self.rows(), before)
+
+    def test_every_reason_leads_to_a_page(self):
+        for key, (_, page, _) in SENTENCES.items():
+            self.assertTrue((db.HERE / "web" / f"{page}.html").is_file(), key)
 
     def test_school_changed_during_the_run(self):
         self.fake("sessions = solve.Run(data).timetable()[0]\nsys.stdout.flush()\ntime.sleep(1)\nsay('better', sessions=sessions)")

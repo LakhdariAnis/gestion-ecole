@@ -75,7 +75,7 @@ def propose(con):
     """What the proposal changes, found on a copy of the database, so nothing is saved.
 
     changes: group_id, kind_id (None: the room), old and new (ids, None: empty)
-    messages: what will still not fit"""
+    messages: what will still not fit. advice: the first of them, when rooms are missing, else None"""
     with closing(sqlite3.connect(":memory:")) as copy:
         con.backup(copy)
         copy.row_factory = sqlite3.Row
@@ -87,15 +87,16 @@ def propose(con):
         # A type that the group does not need any more is only in the old row.
         cells += [(k, cell["id"], new["teachers"].get(k, {"id": None})["id"]) for k, cell in old["teachers"].items()]
         changes += [{"group_id": old["id"], "kind_id": k, "old": a, "new": b} for k, a, b in cells if a != b]
-    messages = [m["sentence"] for m in after["messages"]]
+    messages, advice = [m["sentence"] for m in after["messages"]], None
     if rooms["message"]:
         # The message can leave out which half of a double shift, but with the wrong half the rooms are still missing.
         titles = {}
         for c in rooms["changes"] or ():
             titles.setdefault(c["shift_id"], []).append(c["title"])
         names = "، و".join(f"{'، '.join(titles[s['id']])} إلى «{s['name']}»" for s in before["shifts"] if s["id"] in titles)
-        messages.insert(0, rooms["message"] + f" مثلا: {names}." * bool(names))
-    return {"changes": changes, "messages": messages}
+        advice = rooms["message"] + f" مثلا: {names}." * bool(names)
+        messages.insert(0, advice)
+    return {"changes": changes, "messages": messages, "advice": advice}
 
 
 def save(con, changes):

@@ -1,8 +1,9 @@
+import errno
 import sys
 from unittest import mock
 
 from ecole import __main__ as program
-from ecole import db
+from ecole import api, db
 from tests.test_db import Case
 
 
@@ -29,6 +30,16 @@ class Start(Case):
         self.db.execute(f"PRAGMA user_version = {db.VERSION + 1}")
         self.assertEqual(self.run_main(), program.NEWER)
         self.assertIn("schema version", self.log())
+
+    def test_disk_that_takes_nothing(self):
+        for error, sentence in ((OSError(errno.ENOSPC, ""), api.DISK_FULL), (PermissionError(errno.EACCES, ""), api.READ_ONLY)):
+            with mock.patch.object(program.copies, "start", side_effect=error):
+                self.assertEqual(self.run_main(), sentence)
+
+    def test_log_on_a_full_disk_is_lost_and_nothing_else(self):
+        file = mock.Mock(**{"write.side_effect": OSError(errno.ENOSPC, ""), "flush.side_effect": OSError(errno.ENOSPC, "")})
+        print("text", file=program.Log(file), flush=True)
+        file.write.assert_called()
 
     def test_no_free_port(self):
         with mock.patch.object(program, "start", side_effect=OSError("no free port")):

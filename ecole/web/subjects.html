@@ -22,10 +22,9 @@ load("list/subjects").then(({ rows, kinds }) => showList({
   table: "subjects",
   rows,
   addText: "إضافة مادة",
-  start: () => ({ color: "#ffffff", max_per_day: 1 }),
+  start: () => ({ short: "", color: "#ffffff", max_per_day: 1 }),
   columns: [
     { title: "المادة", field: "name" },
-    { title: "الاسم المختصر", field: "short" },
     { title: "اللون", field: "color", type: "color" },
     { title: "يدرّسها", field: "kind_id", options: kinds },
     { title: "أكثر عدد من الحصص في اليوم", field: "max_per_day", type: "number" },

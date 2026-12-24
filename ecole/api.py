@@ -13,6 +13,10 @@ TABLES = ("school", "days", "kinds", "subjects", "pairs", "levels", "lines", "sh
 UNKNOWN = "هذا الطلب غير معروف. ارجع إلى الصفحة الرئيسية ثم حاول من جديد."
 INCOMPLETE = "بعض المعلومات ناقصة أو غير صحيحة. راجعها ثم احفظ من جديد."
 GONE = "هذا العنصر لم يعد موجودا. أعد فتح الصفحة لترى القائمة الحالية."
+DISK_FULL = "القرص ممتلئ، فلم يحفظ شيء. الحل: احذف من الحاسوب ملفات لا تحتاجها، ثم حاول من جديد."
+READ_ONLY = ("لا يمكن الحفظ في مجلد البرنامج. الحل: أغلق البرنامج، وانقل المجلد gestion-ecole كاملا إلى سطح المكتب، "
+             "ثم افتحه من هناك.")
+NOT_WRITTEN = {"full": DISK_FULL, "read_only": READ_ONLY}  # see db.not_written()
 STALE = "أحد اختياراتك لم يعد موجودا. أعد فتح الصفحة ثم اختر من جديد."
 
 # Questions before a change that takes something away.

@@ -15,7 +15,7 @@ HOST = "127.0.0.1"
 WEB = Path(__file__).resolve().parent / "web"
 # Not from mimetypes: on Windows it reads the registry, where .js is often wrong.
 TYPES = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
-         ".js": "text/javascript; charset=utf-8"}
+         ".js": "text/javascript; charset=utf-8", ".webp": "image/webp"}
 MAX_BODY = 1_000_000
 EXCEL = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 BROKEN = "حدث خلل غير متوقع. أغلق البرنامج وافتحه من جديد."
@@ -118,9 +118,10 @@ class Handler(BaseHTTPRequestHandler):
         except db.Broken:
             traceback.print_exc()
             return 503, {"broken": True, "error": BROKEN}  # app.js goes to the page of the copies
-        except Exception:
+        except Exception as error:
             traceback.print_exc()
-            return 500, {"error": BROKEN}
+            why = db.not_written(error)
+            return (507, {"error": api.NOT_WRITTEN[why]}) if why else (500, {"error": BROKEN})
 
     def body(self):
         try:

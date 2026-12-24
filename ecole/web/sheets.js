@@ -225,7 +225,7 @@ function show() {
   place("paper").append(sheet);
   arm();
   fit(sheet);
-  showRanges();
+  if (!place("out").hidden) showRanges();
 }
 
 // What طباعة and حفظ PDF take: {range: [text, sheets, name of the file]}.

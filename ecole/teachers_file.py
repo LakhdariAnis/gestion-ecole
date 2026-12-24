@@ -1,6 +1,7 @@
 """The teachers of an Excel file: find their names and types, and save them, all or none."""
 import json
 import re
+import sys
 import unicodedata
 from contextlib import closing
 from io import BytesIO
@@ -71,15 +72,28 @@ def _text(value):
     return " ".join("".join(c for c in text if unicodedata.category(c) != "Cf").split())
 
 
+def _openpyxl():
+    """Loaded only when it is needed, and without numpy: that makes it 3 times slower and larger, for nothing here."""
+    is_free = "numpy" not in sys.modules
+    if is_free:
+        sys.modules["numpy"] = None
+    try:
+        import openpyxl
+        return openpyxl
+    finally:
+        if is_free:
+            del sys.modules["numpy"]
+
+
 def sheets(raw):
     """[(name, rows of texts)] of the sheets that can be seen."""
     if raw.startswith(bytes.fromhex("D0CF11E0")):
         raise api.Refused(409, LOCKED if "EncryptedPackage".encode("utf-16-le") in raw else OLD_EXCEL)
     if raw.lstrip(b"\xef\xbb\xbf \r\n\t").startswith(b"<"):  # a web page that is called .xls
         raise api.Refused(409, OLD_EXCEL)
-    from openpyxl import load_workbook  # here, because it is slow to load and rarely needed
+    openpyxl = _openpyxl()
     try:
-        with closing(load_workbook(BytesIO(raw), read_only=True, data_only=True)) as book:
+        with closing(openpyxl.load_workbook(BytesIO(raw), read_only=True, data_only=True)) as book:
             found = []
             for sheet in book.worksheets:
                 if sheet.sheet_state == "visible":
@@ -234,9 +248,8 @@ def _save(con, body, sure):
 
 def model():
     """An empty file to fill: the two columns, and one example per type, which people() leaves out."""
-    from openpyxl import Workbook
-    from openpyxl.styles import Font
-    book = Workbook()
+    openpyxl = _openpyxl()
+    book = openpyxl.Workbook()
     sheet = book.active
     sheet.title = "الأساتذة"
     sheet.sheet_view.rightToLeft = True
@@ -245,7 +258,7 @@ def model():
         for i, kind in enumerate(con.execute("SELECT name FROM kinds ORDER BY id"), 1):
             sheet.append((f"{EXAMPLE}الاسم واللقب {i}", kind["name"]))
     for cell in sheet[1]:
-        cell.font = Font(bold=True)
+        cell.font = openpyxl.styles.Font(bold=True)
         sheet.column_dimensions[cell.column_letter].width = 36
     file = BytesIO()
     book.save(file)

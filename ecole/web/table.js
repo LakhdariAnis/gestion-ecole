@@ -184,6 +184,7 @@ function showList({ table, rows, addText, columns, filter, hasSearch, propose, n
     box.onchange = () => isNew ? changeDraft(line, column, box) : change(line, column, box);
     if (!options && type !== "check") {
       box.autocomplete = "off";
+      box.maxLength = 80; // as on معلومات المؤسسة
       box.onkeydown = event => {
         if (event.key === "Enter") {
           event.preventDefault();

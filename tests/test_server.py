@@ -1,5 +1,7 @@
+import errno
 import http.client
 import json
+import sqlite3
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from unittest import mock
@@ -56,6 +58,18 @@ class Data(Web):
         levels = self.call("GET", "levels")[1]
         self.assertEqual([row["pos"] for row in levels], sorted(row["pos"] for row in levels))
         self.assertEqual(levels[0], {"id": 6, "name": "التحضيري", "pos": 1, "has_timetable": 0})
+
+    def test_disk_that_takes_nothing(self):
+        full = sqlite3.OperationalError("database or disk is full")
+        full.sqlite_errorcode = sqlite3.SQLITE_FULL
+        locked = sqlite3.OperationalError("readonly")
+        locked.sqlite_errorcode = sqlite3.SQLITE_READONLY_DIRECTORY
+        for error, sentence in ((full, api.DISK_FULL), (locked, api.READ_ONLY),
+                                (OSError(errno.ENOSPC, ""), api.DISK_FULL), (OSError(errno.EROFS, ""), api.READ_ONLY)):
+            with mock.patch("traceback.print_exc"), mock.patch.object(api, "answer", side_effect=error):
+                self.refuses(507, sentence, "POST", "rooms", {"name": "المكتبة"})
+        with mock.patch("traceback.print_exc"), mock.patch.object(api, "answer", side_effect=OSError(errno.EIO, "")):
+            self.assertEqual(self.call("GET", "rooms")[0], 500)
 
     def test_add_change_delete(self):
         status, room = self.call("POST", "rooms", {"name": "  المكتبة "})

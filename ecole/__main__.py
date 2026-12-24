@@ -10,7 +10,7 @@ import webbrowser
 from datetime import datetime
 from pathlib import Path
 
-from ecole import copies, db
+from ecole import api, copies, db
 from ecole.pdf import find_edge
 from ecole.server import HOST, Server, identity
 
@@ -44,13 +44,36 @@ def start(ports=PORTS):
     raise OSError(f"no free port in {ports}")
 
 
+class Log:
+    """A file that may fail: a full disk must not stop the program because of what it writes about itself."""
+
+    def __init__(self, file):
+        self.file = file
+
+    def __getattr__(self, name):
+        return getattr(self.file, name)
+
+    def write(self, text):
+        try:
+            self.file.write(text)
+        except OSError:
+            pass
+        return len(text)
+
+    def flush(self):
+        try:
+            self.file.flush()
+        except OSError:
+            pass
+
+
 def open_log():
     """pythonw.exe has no window: what the program would print there goes to data/log.txt."""
     if sys.stderr is None:
         file = db.path().with_name("log.txt")
         file.parent.mkdir(parents=True, exist_ok=True)
         full = file.exists() and file.stat().st_size > MAX_LOG
-        sys.stdout = sys.stderr = open(file, "w" if full else "a", encoding="utf-8", buffering=1)
+        sys.stdout = sys.stderr = Log(open(file, "w" if full else "a", encoding="utf-8", buffering=1))
         print(f"--- {datetime.now():%Y-%m-%d %H:%M:%S} start")
 
 
@@ -91,7 +114,7 @@ def main():
         show(f"http://{HOST}:{port}/")
     except Exception as error:
         traceback.print_exc()
-        tell(NEWER if isinstance(error, db.Newer) else FAILED)
+        tell(NEWER if isinstance(error, db.Newer) else api.NOT_WRITTEN.get(db.not_written(error), FAILED))
         return 1
     if server:
         server.wait_until_unused()

@@ -124,6 +124,7 @@ place("add").onclick = async () => {
   problem.setAttribute("role", "alert");
   const name = document.createElement("input");
   name.autocomplete = "off";
+  name.maxLength = 80;
   name.autofocus = true;
   name.onkeydown = event => {
     if (event.key !== "Enter") return;

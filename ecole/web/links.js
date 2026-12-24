@@ -7,6 +7,7 @@ const proposeButton = place("propose");
 
 let page; // what GET distribution gave: see page() in ecole/links.py
 const lines = new Map(); // id of a group -> its line in the table
+let advice = null; // which groups get another shift when rooms are missing: it stays while he changes them
 let marked = []; // the groups of the message that he clicked
 
 const nameOf = (list, id) => list.find(item => item.id === id)?.name ?? "";
@@ -155,9 +156,10 @@ function showMessages() {
   if (!items.length) {
     const empty = page.rows.flatMap(row => [row.room_id, ...Object.values(row.teachers).map(cell => cell.id)])
       .filter(id => id === null).length;
-    items.push(empty ? element("p", "warning", `خانات فارغة: ${empty}.`)
+    items.push(empty ? element("p", "warning", `خانات فارغة: ${empty}. اضغط على «اقتراح توزيع تلقائي» لملئها.`)
       : element("p", "fine", "لا توجد مشكلة في هذا التوزيع."));
   }
+  if (advice && page.rows.some(row => row.room_id === null)) items.unshift(element("p", "warning", advice));
   place("messages").replaceChildren(...items.map(item => {
     const line = document.createElement("li");
     line.append(item);
@@ -210,6 +212,7 @@ proposeButton.onclick = async () => {
       page = await load("distribution"); // the names of the changes come from here
       const found = await load("distribution/proposal");
       say("");
+      advice = found.advice;
       if (!found.changes.length)
         return say(["لا يوجد ما يغيّره الاقتراح.", ...found.messages].join(" "), found.messages.length > 0);
       if (!await showChanges(found)) return;
