@@ -6,7 +6,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from unittest import mock
 
-from ecole import api
+from ecole import api, assign
 from ecole.__main__ import start
 from ecole.server import HOST, Server
 from tests.test_db import Case
@@ -39,6 +39,15 @@ class Web(Case):
     def refuses(self, status, sentence, method, path, body=None):
         self.assertEqual(self.call(method, path, body), (status, {"error": sentence}))
 
+    def asks(self, question, method, path, body=None):
+        """The call is not done before the director says yes."""
+        before = list(self.db.iterdump())
+        self.assertEqual(self.call(method, path, body), (409, {"question": question}))
+        self.assertEqual(list(self.db.iterdump()), before)
+        status, data = self.call(method, path + "?sure=1", body)
+        self.assertEqual(status, 200, data)
+        return data
+
 
 class Data(Web):
     def test_read(self):
@@ -56,7 +65,7 @@ class Data(Web):
         path = f"rooms/{room['id']}"
         self.assertEqual(self.call("PUT", path, {**room, "name": "المخبر"}), (200, {**room, "name": "المخبر"}))
         self.assertEqual(self.one("SELECT name FROM rooms WHERE id = ?", room["id"]), "المخبر")
-        self.assertEqual(self.call("DELETE", path), (200, {}))
+        self.asks("حذف المخبر؟", "DELETE", path)
         self.assertEqual(self.one("SELECT count(*) FROM rooms WHERE id = ?", room["id"]), 0)
         self.refuses(404, api.GONE, "DELETE", path)
         self.refuses(404, api.GONE, "PUT", path, {"name": "المخبر"})
@@ -74,8 +83,6 @@ class Data(Web):
 
     def test_refused_delete(self):
         self.refuses(409, "لا يمكن حذف هذا المستوى لأن فيه 4 أفواج. احذف الأفواج أولا.", "DELETE", "levels/1")
-        self.refuses(409, "لا يمكن حذف هذا الأستاذ لأن له فوجا واحدا. اختر أستاذا آخر مكانه أولا.", "DELETE", "teachers/1")
-        self.db.execute("UPDATE groups SET room_id = 1 WHERE id = 5")
         self.db.execute("INSERT INTO sessions (group_id, line_id, day_id, start, minutes) VALUES (5, 1, 1, 480, 60)")
         self.db.commit()
         for table in api.IN_USE:
@@ -90,6 +97,8 @@ class Data(Web):
                 for key in self.db.execute(f"PRAGMA foreign_key_list({table})") if key["on_delete"] != "CASCADE"}
         # A link needs a teacher of its type, so the sentence about the teachers comes first.
         uses -= {("kinds", "links", "kind_id"), ("teachers", "links", "kind_id")}
+        # These are not refused: the page asks, and the groups are freed.
+        uses -= {("teachers", "links", "teacher_id"), ("rooms", "groups", "room_id")}
         self.assertEqual(uses, {(table, user, column) for table, rows in api.IN_USE.items() for user, column, _ in rows})
 
     def test_refused_save(self):
@@ -111,7 +120,6 @@ class Data(Web):
                 status, data = self.call("POST", table, row)
                 self.assertEqual(status, 409)
                 self.assertIn(part, data["error"])
-        self.refuses(409, api.TEACHER_KIND.format(n="فوجا واحدا"), "PUT", "teachers/1", {"kind_id": 2})
         self.refuses(409, api.STALE, "PUT", "teachers/1", {"free_day_id": 99})
 
     def test_unknown_table(self):
@@ -141,6 +149,81 @@ class Data(Web):
         self.assertIn("حدث خلل", data["error"])
 
 
+class People(Web):
+    """The pages teachers, groups and rooms."""
+
+    def setUp(self):
+        super().setUp()
+        with self.db:
+            assign.assign(self.db, save=True)
+            self.db.execute("""INSERT INTO sessions (group_id, line_id, day_id, start, minutes)
+                               SELECT g.id, n.id, 1, 480, n.minutes FROM groups g JOIN lines n USING (level_id)""")
+
+    def rows(self, table):
+        return {row["id"]: row for row in self.call("GET", f"list/{table}")[1]["rows"]}
+
+    def test_lists(self):
+        teachers, groups, rooms = map(self.rows, ("teachers", "groups", "rooms"))
+        self.assertEqual((len(teachers), len(groups), len(rooms)), (31, 24, 16))
+        self.assertEqual((teachers[5]["groups"], teachers[5]["hours"]), (["السنة الأولى أ"], "19 سا"))
+        self.assertEqual((teachers[1]["groups"], teachers[1]["hours"]), (["التحضيري أ"], "0 سا"))
+        self.assertEqual([teachers[i]["hours"] for i in (25, 26)], ["17 سا", "17 سا"])
+        self.assertEqual(groups[5]["teacher"], teachers[5]["name"])
+        self.assertIn("السنة الأولى أ", next(r for r in rooms.values() if r["name"] == groups[5]["room"])["groups"])
+        self.refuses(404, api.UNKNOWN, "GET", "list/sessions")
+
+    def test_remove_a_teacher_with_groups(self):
+        sessions = self.one("SELECT count(*) FROM sessions")
+        name = self.rows("teachers")[5]["name"]
+        self.asks(f"حذف {name}؟ يبقى بدون هذا الأستاذ: السنة الأولى أ.", "DELETE", "teachers/5")
+        self.assertIsNone(self.rows("groups")[5]["teacher"])
+        self.assertEqual(self.one("SELECT count(*) FROM sessions"), sessions)
+        self.assertEqual(self.call("GET", "home")[1]["next"],
+                         "فوج واحد ينقصه أستاذ (السنة الأولى أ). اضغط على «توزيع الأساتذة والحجرات».")
+
+    def test_remove_a_room_that_is_used(self):
+        self.db.execute("UPDATE groups SET room_fixed = 1 WHERE id = 1")
+        self.db.commit()
+        room = self.one("SELECT room_id FROM groups WHERE id = 1")
+        name = self.rows("rooms")[room]["name"]
+        self.asks(f"حذف {name}؟ يبقى بدون حجرة: التحضيري أ.", "DELETE", f"rooms/{room}")
+        self.assertEqual(self.one("SELECT count(*) FROM groups WHERE room_id IS NULL AND NOT room_fixed"), 1)
+
+    def test_remove_a_group_keeps_the_timetable_of_the_others(self):
+        others = self.one("SELECT count(*) FROM sessions WHERE group_id <> 5")
+        self.asks("حذف الفوج السنة الأولى أ؟ يحذف معه توقيته الأسبوعي.", "DELETE", "groups/5")
+        self.assertEqual(self.one("SELECT count(*) FROM sessions"), others)
+        self.asks("حذف الفوج التحضيري أ؟", "DELETE", "groups/1")
+        self.assertEqual(self.one("SELECT count(*) FROM teachers"), 31)
+
+    def test_change_the_type_of_a_teacher(self):
+        self.call("PUT", "teachers/25", {"free_day_id": 2})
+        teacher = self.rows("teachers")[25]
+        groups = "، ".join(teacher["groups"])
+        saved = self.asks(f"تغيير نوع {teacher['name']}؟ يبقى بدون هذا الأستاذ: {groups}.",
+                          "PUT", "teachers/25", {"kind_id": 1})
+        self.assertEqual((saved["kind_id"], saved["free_day_id"]), (1, None))  # this type has no free day
+        self.assertEqual(self.rows("teachers")[25]["groups"], [])
+        self.assertEqual(self.call("PUT", "teachers/25", {"kind_id": 3})[0], 200)  # no groups, no question
+        name = {"name": "أستاذ جديد", "kind_id": 1, "free_day_id": 2}
+        self.assertIsNone(self.call("POST", "teachers", name)[1]["free_day_id"])
+        # A type that does not exist: nothing is freed.
+        self.refuses(409, api.STALE, "PUT", "teachers/26?sure=1", {"kind_id": 99})
+        self.assertTrue(self.rows("teachers")[26]["groups"])
+
+    def test_names(self):
+        name = self.rows("teachers")[1]["name"]
+        question = api.SAME_NAME.format(name=name)
+        self.asks(question, "POST", "teachers", {"name": f" {name.replace(' ', '  ')} ", "kind_id": 2})
+        self.asks(question, "PUT", "teachers/2", {"name": name})
+        self.assertEqual(self.call("PUT", "teachers/2", {"name": name, "kind_id": 1})[0], 200)  # its own name
+        for table, row in (("teachers", {"kind_id": 1}), ("groups", {"level_id": 1, "shift_id": 1}), ("rooms", {})):
+            status, data = self.call("POST", table, {**row, "name": "  "})
+            self.assertEqual((status, data), (409, {"error": "الاسم فارغ. اكتب الاسم ثم احفظ من جديد."}))
+        for table, row in (("groups", {"level_id": 1, "shift_id": 1, "name": "أ"}), ("rooms", {"name": "الحجرة  1"})):
+            self.refuses(409, "هذا الاسم موجود من قبل. اكتب اسما آخر.", "POST", table, row)
+
+
 class Home(Web):
     def next(self):
         return self.call("GET", "home")[1]["next"]
@@ -152,9 +235,9 @@ class Home(Web):
     def test_counts_and_next_step(self):
         self.assertEqual(self.call("GET", "home")[1]["counts"],
                          {"teachers": "31 أستاذا", "groups": "24 فوجا", "rooms": "16 حجرة"})
-        self.assertIn("24 فوجا بدون حجرة", self.next())
+        self.assertIn("24 فوجا بدون حجرة، و20 فوجا ينقصها أستاذ. اضغط", self.next())
         self.run_sql("UPDATE groups SET room_id = 1 WHERE id > 3")
-        self.assertIn("3 أفواج بدون حجرة", self.next())
+        self.assertIn("3 أفواج بدون حجرة (التحضيري أ، التحضيري ب، التحضيري ج)، و20 فوجا", self.next())
         self.run_sql("UPDATE groups SET room_id = 1")
         self.assertIn("20 فوجا ينقصها أستاذ", self.next())  # preschool needs no shared teacher
         self.run_sql("""INSERT INTO links (group_id, kind_id, teacher_id)
@@ -176,7 +259,8 @@ class Home(Web):
 
 class Pages(Web):
     def test_files(self):
-        for path, kind in (("/", "text/html"), ("/style.css", "text/css"), ("/app.js", "text/javascript")):
+        for path, kind in (("/", "text/html"), ("/teachers.html", "text/html"), ("/groups.html", "text/html"),
+                           ("/rooms.html", "text/html"), ("/table.js", "text/javascript"), ("/style.css", "text/css"), ("/app.js", "text/javascript")):
             answer, raw = self.raw("GET", path)
             self.assertEqual((answer.status, answer.headers.get_content_type()), (200, kind))
             self.assertTrue(raw)

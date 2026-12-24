@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>الأفواج</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="list">
+<header><h1>الأفواج</h1><a class="button" href="/">الصفحة الرئيسية</a></header>
+<main></main>
+<script src="app.js"></script>
+<script src="table.js"></script>
+<script>
+const LETTERS = "أبجدهوزحطيكلمنسعفصقرشتثخذضظغ";
+
+load("list/groups").then(({ rows, levels, shifts, homeroom }) => showList({
+  table: "groups",
+  rows,
+  addText: "إضافة فوج",
+  filter: { field: "level_id", options: levels },
+  // The first letter that no group of the level has.
+  propose: (row, rows) => {
+    const taken = rows.filter(other => other.level_id === row.level_id).map(other => other.name);
+    return [...LETTERS].find(letter => !taken.includes(letter)) ?? "";
+  },
+  columns: [
+    { title: "المستوى", field: "level_id", options: levels, isFixed: true },
+    { title: "الفوج", field: "name" },
+    { title: "الدوام", field: "shift_id", options: shifts },
+    { title: homeroom, text: row => row.teacher, none: "بدون أستاذ" },
+    { title: "الحجرة", text: row => row.room, none: "بدون حجرة" },
+  ],
+}));
+</script>
+</body>
+</html>

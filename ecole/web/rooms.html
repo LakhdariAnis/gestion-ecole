@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>الحجرات</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="list">
+<header><h1>الحجرات</h1><a class="button" href="/">الصفحة الرئيسية</a></header>
+<main></main>
+<script src="app.js"></script>
+<script src="table.js"></script>
+<script>
+// After the highest number of the list: الحجرة 17.
+function nextNames(rows, count) {
+  const numbered = rows.map(row => row.name.match(/^(.*?)(\d+)$/)).filter(Boolean);
+  const start = numbered.at(-1)?.[1] ?? "الحجرة ";
+  const last = Math.max(0, ...numbered.filter(found => found[1] === start).map(found => Number(found[2])));
+  return Array.from({ length: count }, (_, i) => start + (last + 1 + i));
+}
+
+load("list/rooms").then(({ rows }) => showList({
+  table: "rooms",
+  rows,
+  addText: "إضافة حجرات",
+  nextNames,
+  columns: [
+    { title: "الاسم", field: "name" },
+    { title: "الأفواج", text: row => row.groups?.join("، "), none: "فارغة" },
+  ],
+}));
+</script>
+</body>
+</html>
