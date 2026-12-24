@@ -1,0 +1,227 @@
+import http.client
+import json
+import subprocess
+import sys
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from unittest import mock
+
+from ecole import api
+from ecole.__main__ import start
+from ecole.server import HOST, Server
+from tests.test_db import Case
+
+
+class Web(Case):
+    def setUp(self):
+        super().setUp()
+        self.server = self.serve(Server(0))
+        self.port = self.server.server_port
+
+    def serve(self, server):
+        threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return server
+
+    def raw(self, method, path, body=None, headers=None):
+        con = http.client.HTTPConnection(HOST, self.port, timeout=10)
+        self.addCleanup(con.close)
+        con.request(method, path, body, headers or {})
+        answer = con.getresponse()
+        return answer, answer.read()
+
+    def call(self, method, path, body=None):
+        headers = {"Content-Type": "application/json"} if body is not None else {}
+        answer, raw = self.raw(method, "/api/" + path, json.dumps(body) if body is not None else None, headers)
+        return answer.status, json.loads(raw)
+
+    def refuses(self, status, sentence, method, path, body=None):
+        self.assertEqual(self.call(method, path, body), (status, {"error": sentence}))
+
+
+class Data(Web):
+    def test_read(self):
+        for table in api.TABLES:
+            status, rows = self.call("GET", table)
+            self.assertEqual(status, 200)
+            self.assertEqual(len(rows), self.one(f"SELECT count(*) FROM {table}"), table)
+        levels = self.call("GET", "levels")[1]
+        self.assertEqual([row["pos"] for row in levels], sorted(row["pos"] for row in levels))
+        self.assertEqual(levels[0], {"id": 6, "name": "التحضيري", "pos": 1, "has_timetable": 0})
+
+    def test_add_change_delete(self):
+        status, room = self.call("POST", "rooms", {"name": "  المكتبة "})
+        self.assertEqual((status, room["name"]), (200, "المكتبة"))
+        path = f"rooms/{room['id']}"
+        self.assertEqual(self.call("PUT", path, {**room, "name": "المخبر"}), (200, {**room, "name": "المخبر"}))
+        self.assertEqual(self.one("SELECT name FROM rooms WHERE id = ?", room["id"]), "المخبر")
+        self.assertEqual(self.call("DELETE", path), (200, {}))
+        self.assertEqual(self.one("SELECT count(*) FROM rooms WHERE id = ?", room["id"]), 0)
+        self.refuses(404, api.GONE, "DELETE", path)
+        self.refuses(404, api.GONE, "PUT", path, {"name": "المخبر"})
+
+    def test_rows_with_other_keys(self):
+        self.assertEqual(self.call("PUT", "school/name", {"value": "مدرسة"})[1], {"key": "name", "value": "مدرسة"})
+        teacher = self.one("SELECT min(id) FROM teachers WHERE kind_id = 2")
+        link = {"group_id": 5, "kind_id": 2, "teacher_id": teacher, "fixed": 0}
+        self.assertEqual(self.call("POST", "links", link), (200, link))
+        self.assertEqual(self.call("PUT", "links/5-2", {"fixed": 1}), (200, {**link, "fixed": 1}))
+        self.assertEqual(self.one("SELECT sum(fixed) FROM links"), 1)
+        self.assertEqual(self.call("DELETE", "links/5-2"), (200, {}))
+        self.assertEqual(self.one("SELECT count(*) FROM links"), 24)
+        self.refuses(404, api.GONE, "DELETE", "links/5")
+
+    def test_refused_delete(self):
+        self.refuses(409, "لا يمكن حذف هذا المستوى لأن فيه 4 أفواج. احذف الأفواج أولا.", "DELETE", "levels/1")
+        self.refuses(409, "لا يمكن حذف هذا الأستاذ لأن له فوجا واحدا. اختر أستاذا آخر مكانه أولا.", "DELETE", "teachers/1")
+        self.db.execute("UPDATE groups SET room_id = 1 WHERE id = 5")
+        self.db.execute("INSERT INTO sessions (group_id, line_id, day_id, start, minutes) VALUES (5, 1, 1, 480, 60)")
+        self.db.commit()
+        for table in api.IN_USE:
+            before = self.one(f"SELECT count(*) FROM {table}")
+            status, data = self.call("DELETE", f"{table}/1")
+            self.assertEqual(status, 409, table)
+            self.assertTrue(data["error"].startswith("لا يمكن حذف"), data)
+            self.assertEqual(self.one(f"SELECT count(*) FROM {table}"), before)
+
+    def test_every_use_in_the_schema_has_a_sentence(self):
+        uses = {(key["table"], table, key["from"]) for table in (*api.TABLES, "sessions")
+                for key in self.db.execute(f"PRAGMA foreign_key_list({table})") if key["on_delete"] != "CASCADE"}
+        # A link needs a teacher of its type, so the sentence about the teachers comes first.
+        uses -= {("kinds", "links", "kind_id"), ("teachers", "links", "kind_id")}
+        self.assertEqual(uses, {(table, user, column) for table, rows in api.IN_USE.items() for user, column, _ in rows})
+
+    def test_refused_save(self):
+        block = {"level_id": 1, "shift_id": 1, "day_id": 3, "period": 2}
+        for table, row, part in (
+            ("rooms", {"name": "  "}, "الاسم فارغ"),
+            ("rooms", {"name": None}, "الاسم فارغ"),
+            ("rooms", {"name": "الحجرة 1"}, "موجود من قبل"),
+            ("pairs", {"subject_a": 11, "subject_b": 10}, "توجد قاعدة"),
+            ("pairs", {"subject_a": 1, "subject_b": 1}, "مرتين"),
+            ("blocks", {**block, "start": 500, "end": 700}, "يتداخل"),
+            ("blocks", {**block, "start": 900, "end": 800}, "وقت النهاية"),
+            ("lines", {"level_id": 1, "subject_id": 1, "minutes": 60, "count": 0}, "أكبر من 0"),
+            ("groups", {"level_id": 99, "name": "ه", "shift_id": 1}, "لم يعد موجودا"),
+            ("groups", {"level_id": "x", "name": "ه", "shift_id": 1}, "ناقصة"),
+            ("groups", {"level_id": 1}, "الاسم فارغ"),
+        ):
+            with self.subTest(table=table, row=row):
+                status, data = self.call("POST", table, row)
+                self.assertEqual(status, 409)
+                self.assertIn(part, data["error"])
+        self.refuses(409, api.TEACHER_KIND.format(n="فوجا واحدا"), "PUT", "teachers/1", {"kind_id": 2})
+        self.refuses(409, api.STALE, "PUT", "teachers/1", {"free_day_id": 99})
+
+    def test_unknown_table(self):
+        for method, path in (("GET", "sessions"), ("GET", "sqlite_master"), ("GET", ""), ("GET", "rooms/1"),
+                             ("DELETE", "rooms"), ("DELETE", "sessions/1"), ("DELETE", "home")):
+            self.refuses(404, api.UNKNOWN, method, path)
+        self.refuses(404, api.UNKNOWN, "POST", 'rooms"--', {"name": "س"})
+
+    def test_unknown_column(self):
+        for row in ({"name": "س", "colour": 1}, {'name") --': "س"}, {}):
+            self.refuses(400, api.INCOMPLETE, "POST", "rooms", row)
+            self.refuses(400, api.INCOMPLETE, "PUT", "rooms/1", row)
+
+    def test_body_that_is_not_a_json_row(self):
+        for body in (b"name=x", b"", b"\xff", b"[1]", b"null", b'{"name": ["x"]}', b'{"id": 99999999999999999999}',
+                     rb'{"name": "\ud800"}'):
+            answer, raw = self.raw("POST", "/api/rooms", body, {"Content-Type": "application/json"})
+            self.assertEqual((answer.status, json.loads(raw)), (400, {"error": api.INCOMPLETE}), body)
+        answer, _ = self.raw("POST", "/api/rooms", b'{"name": "x"}', {"Content-Type": "text/plain"})
+        self.assertEqual(answer.status, 400)
+        self.assertEqual(self.one("SELECT count(*) FROM rooms"), 16)
+
+    def test_unexpected_error_is_a_sentence_too(self):
+        with mock.patch.object(api, "home", side_effect=ZeroDivisionError), mock.patch("traceback.print_exc"):
+            status, data = self.call("GET", "home")
+        self.assertEqual(status, 500)
+        self.assertIn("حدث خلل", data["error"])
+
+
+class Home(Web):
+    def next(self):
+        return self.call("GET", "home")[1]["next"]
+
+    def run_sql(self, sql):
+        with self.db:
+            self.db.execute(sql)
+
+    def test_counts_and_next_step(self):
+        self.assertEqual(self.call("GET", "home")[1]["counts"],
+                         {"teachers": "31 أستاذا", "groups": "24 فوجا", "rooms": "16 حجرة"})
+        self.assertIn("24 فوجا بدون حجرة", self.next())
+        self.run_sql("UPDATE groups SET room_id = 1 WHERE id > 3")
+        self.assertIn("3 أفواج بدون حجرة", self.next())
+        self.run_sql("UPDATE groups SET room_id = 1")
+        self.assertIn("20 فوجا ينقصها أستاذ", self.next())  # preschool needs no shared teacher
+        self.run_sql("""INSERT INTO links (group_id, kind_id, teacher_id)
+                        SELECT DISTINCT g.id, s.kind_id, (SELECT min(id) FROM teachers WHERE kind_id = s.kind_id)
+                        FROM groups g JOIN lines n USING (level_id) JOIN subjects s ON s.id = n.subject_id
+                        JOIN kinds k ON k.id = s.kind_id WHERE NOT k.homeroom""")
+        self.assertIn("20 فوجا بدون توقيت", self.next())
+        self.run_sql("""INSERT INTO sessions (group_id, line_id, day_id, start, minutes)
+                        SELECT g.id, n.id, 1, 480, n.minutes FROM groups g JOIN lines n USING (level_id)""")
+        self.assertIn("التوقيت جاهز", self.next())
+        self.run_sql("DELETE FROM groups")
+        self.assertIn("لا توجد أفواج", self.next())
+
+    def test_arabic_numbers(self):
+        self.assertEqual([api.counted(n, "groups") for n in (0, 1, 2, 3, 10, 11, 99, 100, 103)],
+                         ["0 أفواج", "فوج واحد", "فوجان", "3 أفواج", "10 أفواج", "11 فوجا", "99 فوجا", "100 فوج",
+                          "103 أفواج"])
+
+
+class Pages(Web):
+    def test_files(self):
+        for path, kind in (("/", "text/html"), ("/style.css", "text/css"), ("/app.js", "text/javascript")):
+            answer, raw = self.raw("GET", path)
+            self.assertEqual((answer.status, answer.headers.get_content_type()), (200, kind))
+            self.assertTrue(raw)
+
+    def test_other_addresses_lead_home(self):
+        for path in ("/nothing.html", "/../db.py", "/..%2fdb.py", "/%2e%2e/db.py"):
+            answer, raw = self.raw("GET", path)
+            self.assertEqual((answer.status, answer.headers["Location"], raw), (302, "/", b""))
+
+    def test_another_host_name_is_refused(self):
+        self.assertEqual(self.raw("GET", "/api/teachers", headers={"Host": "evil.example"})[0].status, 403)
+
+
+class Running(Web):
+    def test_second_start_finds_the_first(self):
+        self.assertEqual(start([self.port]), (self.port, None))
+
+    def test_port_of_another_program_is_skipped(self):
+        other = self.serve(HTTPServer((HOST, 0), BaseHTTPRequestHandler))
+        with mock.patch.object(BaseHTTPRequestHandler, "log_message"):
+            port, server = start([other.server_port, 0])
+        self.addCleanup(server.server_close)
+        self.assertEqual(port, 0)
+
+    def test_ends_when_unused(self):
+        naps = []
+
+        def nap(seconds):
+            naps.append(seconds)
+            if len(naps) == 10:
+                self.assertEqual(self.call("GET", "ping")[0], 200)
+
+        with mock.patch("ecole.server.time.sleep", nap):
+            self.server.wait_until_unused()
+        self.assertEqual(sum(naps), 9 * 5 + 5 + 175)  # the call in the 10th nap starts the 3 minutes again
+
+    def test_does_not_end_while_the_solver_runs(self):
+        self.server.solver = subprocess.Popen([sys.executable, "-c", "input()"], stdin=subprocess.PIPE)
+        naps = []
+
+        def nap(seconds):
+            naps.append(seconds)
+            if len(naps) == 100:
+                self.server.solver.communicate(b"\n")
+
+        with mock.patch("ecole.server.time.sleep", nap):
+            self.server.wait_until_unused()
+        self.assertGreater(len(naps), 100)
