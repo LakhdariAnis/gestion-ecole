@@ -8,7 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qsl, quote, unquote, urlsplit
 
-from ecole import api, db, hours, links, moves, pdf, settings, sheets, teachers_file, times
+from ecole import api, copies, db, hours, links, moves, pdf, settings, sheets, teachers_file, times
 from ecole.generate import Generator
 
 HOST = "127.0.0.1"
@@ -76,9 +76,18 @@ class Handler(BaseHTTPRequestHandler):
             if (self.command, parts) == ("POST", ["teachers-file", "read"]):
                 choice = {key: value for key, value in parse_qsl(urlsplit(self.path).query)
                           if key in ("sheet", "names", "kind")}
-                return 200, teachers_file.preview(self.file(), choice)
+                return 200, teachers_file.preview(self.file(teachers_file), choice)
             if (self.command, parts) == ("GET", ["teachers-file", "model"]):
                 return 200, teachers_file.model(), EXCEL, teachers_file.MODEL_NAME
+            sure = urlsplit(self.path).query == "sure=1"
+            if parts[0] == "copies":
+                if self.command == "POST" and self.server.generator.running():
+                    raise api.Refused(409, settings.BUSY)
+                if (self.command, parts) == ("GET", ["copies", "file"]):
+                    return 200, copies.save_elsewhere(), "application/octet-stream", copies.file_name()
+                if (self.command, parts) == ("POST", ["copies", "open"]):
+                    return 200, copies.open_file(self.file(copies), sure)
+                return 200, copies.answer(self.command, parts[1:], self.body() if self.command == "POST" else None, sure)
             body = self.body() if self.command in ("POST", "PUT") else None
             if parts[0] == "distribution":
                 return 200, links.answer(self.command, parts[1:], body)
@@ -89,7 +98,6 @@ class Handler(BaseHTTPRequestHandler):
                 return (200, made, "application/pdf") if isinstance(made, bytes) else (200, made)
             if (self.command, parts) == ("POST", ["teachers-file", "save"]):
                 return 200, teachers_file.save(body)
-            sure = urlsplit(self.path).query == "sure=1"
             if parts[0] == "hours":
                 return 200, hours.answer(self.command, parts[1:], body, sure)
             if parts[0] == "times":
@@ -107,6 +115,9 @@ class Handler(BaseHTTPRequestHandler):
             return 200, api.answer(self.command, parts, body, sure)
         except api.Refused as refused:
             return refused.status, {refused.key: str(refused)}
+        except db.Broken:
+            traceback.print_exc()
+            return 503, {"broken": True, "error": BROKEN}  # app.js goes to the page of the copies
         except Exception:
             traceback.print_exc()
             return 500, {"error": BROKEN}
@@ -124,14 +135,14 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError as error:
             raise api.Refused(400, api.INCOMPLETE) from error
 
-    def file(self):
-        """The bytes of an Excel file."""
+    def file(self, wanted):
+        """The bytes of a file. wanted: the module that reads it, with MAX_FILE, TOO_BIG and WRONG_FILE."""
         length = self.headers.get("Content-Length", "")
         # As in body(): a type that no website can send without the browser asking first.
         if not length.isdecimal() or length == "0" or self.headers.get_content_type() != "application/octet-stream":
-            raise api.Refused(400, teachers_file.NOT_EXCEL)
-        if int(length) > teachers_file.MAX_FILE:
-            raise api.Refused(413, teachers_file.TOO_BIG)
+            raise api.Refused(400, wanted.WRONG_FILE)
+        if int(length) > wanted.MAX_FILE:
+            raise api.Refused(413, wanted.TOO_BIG)
         return self.rfile.read(int(length))
 
     def reply(self, status, content, kind="application/json", download=None):

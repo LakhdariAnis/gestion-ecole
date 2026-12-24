@@ -14,7 +14,7 @@ async function api(method, path, body) {
     answer = await fetch("/api/" + path, {
       method,
       // Also saved when the page is left at the same moment. The browser refuses this for more than 64 KB.
-      keepalive: method !== "GET" && !path.startsWith("teachers-file/") && path !== "pdf",
+      keepalive: method !== "GET" && !isFile && !path.startsWith("teachers-file/") && path !== "pdf",
       headers: body && { "Content-Type": isFile ? "application/octet-stream" : "application/json" },
       body: isFile ? body : body && JSON.stringify(body),
     });
@@ -28,6 +28,10 @@ async function api(method, path, body) {
   // The server asks before a change that takes something away. The answer null means: he said no.
   if (data.question)
     return await ask(data.question, method === "DELETE" ? "حذف" : "نعم") ? api(method, path + "?sure=1", body) : null;
+  if (data.broken && !answer.ok) { // the file of the school is damaged or lost: only this page can help
+    location.href = "copies.html";
+    return new Promise(() => {});
+  }
   if (!answer.ok) throw new Refused(data.error);
   return data;
 }

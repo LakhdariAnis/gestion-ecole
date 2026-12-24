@@ -10,7 +10,7 @@ import webbrowser
 from datetime import datetime
 from pathlib import Path
 
-from ecole import db
+from ecole import copies, db
 from ecole.pdf import find_edge
 from ecole.server import HOST, Server, identity
 
@@ -81,7 +81,10 @@ def tell(message):
 def main():
     try:
         open_log()
-        db.connect().close()  # what is wrong with the file must be said now, not on the first page
+        try:
+            copies.start()  # what is wrong with the file must be said now, not on the first page
+        except db.Broken:
+            traceback.print_exc()  # the first page leads to the copies, see app.js
         port, server = start()
         if server:
             threading.Thread(target=server.serve_forever, daemon=True).start()

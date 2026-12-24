@@ -2,17 +2,29 @@
 import itertools
 import json
 import os
+import re
 import sqlite3
 from contextlib import closing
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 VERSION = 7
+MAIN = {"school", "groups", "lines", "sessions"}  # tables that a file of every version has
+KEPT = 30  # copies, and the newest one of each month
+COPY = re.compile(r"ecole-(\d{4}-\d\d)-\d\d-\d{6}-([a-z0-9-]+)\.db")
 
 
 class Newer(RuntimeError):
     """The file was made by a newer version of the program."""
+
+
+class Broken(RuntimeError):
+    """The file is damaged or lost, or not of this program. Copies may be there: see ecole/copies.py."""
+
+
+class Empty(Broken):
+    """Nothing was ever saved in the file."""
 
 
 def path():
@@ -28,6 +40,9 @@ def connect():
     try:
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA foreign_keys = ON")
+        # Asked again after the look at the folder: another process may have made the file, and its first copy.
+        if _version(db) == 0 and had_school() and _version(db) == 0:
+            raise Broken(f"{file} is lost: there are copies of a school")
         if _version(db) == 0:
             _create(db)
         if _version(db) in range(1, VERSION):
@@ -45,6 +60,30 @@ def _version(db):
     return db.execute("PRAGMA user_version").fetchone()[0]
 
 
+def had_school():
+    """Whether there was a school before in this folder: then a new one must never be made in silence."""
+    return bool(copies()) or any(path().parent.glob("broken-*.db"))
+
+
+def examine(db):
+    """Refuse a file that is damaged, not of this program, or newer than it."""
+    try:
+        damage = db.execute("PRAGMA integrity_check(1)").fetchone()[0]
+        tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    except sqlite3.OperationalError:  # it cannot be read now: that says nothing about the file
+        raise
+    except sqlite3.DatabaseError as error:
+        raise Broken(str(error)) from error
+    if damage != "ok":
+        raise Broken(damage)
+    if not tables and not _version(db):
+        raise Empty("no tables")
+    if not MAIN <= tables or _version(db) < 1:
+        raise Broken("not a database of this program")
+    if _version(db) > VERSION:
+        raise Newer(f"schema version {_version(db)}, this program knows {VERSION}")
+
+
 def start_values():
     """A new school in memory: the values that the program starts with."""
     db = sqlite3.connect(":memory:", autocommit=True)
@@ -53,14 +92,38 @@ def start_values():
     return db
 
 
+def copies():
+    """The files of data/copies/, newest first."""
+    return sorted((f for f in (path().parent / "copies").glob("*.db") if COPY.fullmatch(f.name)), reverse=True)
+
+
 def copy(name):
-    """Copy the file as it is on the disk, without the change that is not finished, to data/copies/."""
-    copies = path().parent / "copies"
-    copies.mkdir(exist_ok=True)
-    file = copies / f"ecole-{datetime.now():%Y-%m-%d-%H%M%S}-{name}.db"
+    """Copy the file as it is on the disk, without the change that is not finished, to data/copies/.
+
+    name: why, see REASONS in ecole/copies.py."""
+    folder = path().parent / "copies"
+    folder.mkdir(exist_ok=True)
+    now = datetime.now()
+    while any(folder.glob(f"ecole-{now:%Y-%m-%d-%H%M%S}-*.db")):  # so that the names are in the order of the copies
+        now += timedelta(seconds=1)
+    file = folder / f"ecole-{now:%Y-%m-%d-%H%M%S}-{name}.db"
+    half = file.with_suffix(".part")  # a copy that was stopped in the middle is never taken for a good one
     # Read by another connection: backup() waits for ever on one that is in the middle of a change.
-    with closing(sqlite3.connect(path())) as before, closing(sqlite3.connect(file)) as made:
+    with closing(sqlite3.connect(path())) as before, closing(sqlite3.connect(half)) as made:
         before.backup(made)
+    half.replace(file)
+    _clean()
+
+
+def _clean():
+    months = set()
+    for i, file in enumerate(copies()):
+        month = COPY.fullmatch(file.name)[1]
+        if i >= KEPT and month in months:
+            file.unlink(missing_ok=True)
+        months.add(month)
+    for half in (path().parent / "copies").glob("*.part*"):
+        half.unlink(missing_ok=True)
 
 
 def _create(db):
@@ -74,11 +137,11 @@ def _create(db):
     db.execute("COMMIT")
 
 
-def _upgrade(db):
+def _upgrade(db, first=copy):
     """To the newest version, after a copy of the file as it was."""
     db.execute("BEGIN IMMEDIATE")
     if _version(db) < VERSION:  # another process may have done it while this one waited
-        copy(f"v{_version(db)}")
+        first(f"v{_version(db)}")
     if _version(db) == 1:
         db.execute("ALTER TABLE lines ADD COLUMN morning INTEGER NOT NULL DEFAULT 0 CHECK (morning IN (0, 1))")
         db.execute("PRAGMA user_version = 2")
