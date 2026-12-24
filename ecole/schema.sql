@@ -1,0 +1,150 @@
+-- Schema version 1. Times are minutes from midnight. A mode is 'strict', 'preferred' or 'off'.
+-- A foreign key without ON DELETE refuses to delete a row that is in use.
+
+CREATE TABLE school (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE days (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE CHECK (trim(name) <> ''),
+    pos INTEGER NOT NULL,
+    active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1))
+) STRICT;
+
+-- Teacher types. homeroom: one group per teacher, who teaches all that has no other type.
+CREATE TABLE kinds (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE CHECK (trim(name) <> ''),
+    homeroom INTEGER NOT NULL DEFAULT 0 CHECK (homeroom IN (0, 1)),
+    free_day TEXT NOT NULL DEFAULT 'off' CHECK (free_day IN ('strict', 'preferred', 'off'))
+) STRICT;
+
+-- edge: only as the first or the last session of a period.
+-- max_per_day: most sessions of the subject on one day of a group, whatever their labels.
+CREATE TABLE subjects (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE CHECK (trim(name) <> ''),
+    short TEXT NOT NULL,
+    color TEXT NOT NULL CHECK (color GLOB '#[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f]'),
+    kind_id INTEGER NOT NULL REFERENCES kinds (id),
+    edge TEXT NOT NULL DEFAULT 'off' CHECK (edge IN ('strict', 'preferred', 'off')),
+    max_per_day INTEGER NOT NULL DEFAULT 1 CHECK (max_per_day > 0)
+) STRICT;
+
+-- same_day: the two subjects are never on the same day.
+-- alternate: neither of them on two study days in a row.
+CREATE TABLE pairs (
+    id INTEGER PRIMARY KEY,
+    subject_a INTEGER NOT NULL REFERENCES subjects (id) ON DELETE CASCADE,
+    subject_b INTEGER NOT NULL REFERENCES subjects (id) ON DELETE CASCADE,
+    same_day TEXT NOT NULL DEFAULT 'off' CHECK (same_day IN ('strict', 'preferred', 'off')),
+    alternate TEXT NOT NULL DEFAULT 'off' CHECK (alternate IN ('strict', 'preferred', 'off')),
+    CHECK (subject_a <> subject_b)
+) STRICT;
+CREATE UNIQUE INDEX pairs_once ON pairs (min(subject_a, subject_b), max(subject_a, subject_b));
+
+CREATE TABLE levels (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE CHECK (trim(name) <> ''),
+    pos INTEGER NOT NULL,
+    has_timetable INTEGER NOT NULL DEFAULT 1 CHECK (has_timetable IN (0, 1))
+) STRICT;
+
+-- The weekly sessions of a level. An empty label means: show the name of the subject.
+CREATE TABLE lines (
+    id INTEGER PRIMARY KEY,
+    level_id INTEGER NOT NULL REFERENCES levels (id) ON DELETE CASCADE,
+    subject_id INTEGER NOT NULL REFERENCES subjects (id),
+    label TEXT NOT NULL DEFAULT '',
+    minutes INTEGER NOT NULL CHECK (minutes > 0),
+    count INTEGER NOT NULL CHECK (count > 0)
+) STRICT;
+
+CREATE TABLE shifts (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE CHECK (trim(name) <> ''),
+    pos INTEGER NOT NULL
+) STRICT;
+
+-- Study time without a break. period numbers the periods of one day from 1;
+-- the gap between two blocks of one period is a break.
+CREATE TABLE blocks (
+    id INTEGER PRIMARY KEY,
+    level_id INTEGER NOT NULL REFERENCES levels (id) ON DELETE CASCADE,
+    shift_id INTEGER NOT NULL REFERENCES shifts (id) ON DELETE CASCADE,
+    day_id INTEGER NOT NULL REFERENCES days (id),
+    period INTEGER NOT NULL CHECK (period > 0),
+    start INTEGER NOT NULL CHECK (start >= 0),
+    end INTEGER NOT NULL CHECK (end <= 1440),
+    CHECK (start < end)
+) STRICT;
+
+CREATE TRIGGER blocks_insert BEFORE INSERT ON blocks
+WHEN EXISTS (
+    SELECT 1 FROM blocks b
+    WHERE b.level_id = NEW.level_id AND b.shift_id = NEW.shift_id AND b.day_id = NEW.day_id
+      AND b.start < NEW.end AND NEW.start < b.end
+)
+BEGIN
+    SELECT RAISE(ABORT, 'blocks overlap');
+END;
+
+CREATE TRIGGER blocks_update BEFORE UPDATE ON blocks
+WHEN EXISTS (
+    SELECT 1 FROM blocks b
+    WHERE b.level_id = NEW.level_id AND b.shift_id = NEW.shift_id AND b.day_id = NEW.day_id
+      AND b.start < NEW.end AND NEW.start < b.end AND b.id <> OLD.id
+)
+BEGIN
+    SELECT RAISE(ABORT, 'blocks overlap');
+END;
+
+CREATE TABLE rooms (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE CHECK (trim(name) <> '')
+) STRICT;
+
+-- room_fixed: the director chose the room, the program does not change it.
+CREATE TABLE groups (
+    id INTEGER PRIMARY KEY,
+    level_id INTEGER NOT NULL REFERENCES levels (id),
+    name TEXT NOT NULL CHECK (trim(name) <> ''),
+    shift_id INTEGER NOT NULL REFERENCES shifts (id),
+    room_id INTEGER REFERENCES rooms (id),
+    room_fixed INTEGER NOT NULL DEFAULT 0 CHECK (room_fixed IN (0, 1)),
+    UNIQUE (level_id, name)
+) STRICT;
+
+-- free_day_id empty: the solver picks the day.
+CREATE TABLE teachers (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL CHECK (trim(name) <> ''),
+    kind_id INTEGER NOT NULL REFERENCES kinds (id),
+    free_day_id INTEGER REFERENCES days (id),
+    UNIQUE (id, kind_id)
+) STRICT;
+
+-- The teacher of a group for one type. No row: nobody yet.
+-- fixed: the director chose the teacher, the program does not change it.
+CREATE TABLE links (
+    group_id INTEGER NOT NULL REFERENCES groups (id) ON DELETE CASCADE,
+    kind_id INTEGER NOT NULL REFERENCES kinds (id),
+    teacher_id INTEGER NOT NULL,
+    fixed INTEGER NOT NULL DEFAULT 0 CHECK (fixed IN (0, 1)),
+    PRIMARY KEY (group_id, kind_id),
+    FOREIGN KEY (teacher_id, kind_id) REFERENCES teachers (id, kind_id)
+) STRICT;
+
+-- The timetable.
+CREATE TABLE sessions (
+    id INTEGER PRIMARY KEY,
+    group_id INTEGER NOT NULL REFERENCES groups (id) ON DELETE CASCADE,
+    line_id INTEGER NOT NULL REFERENCES lines (id),
+    day_id INTEGER NOT NULL REFERENCES days (id),
+    start INTEGER NOT NULL CHECK (start >= 0),
+    minutes INTEGER NOT NULL CHECK (minutes > 0),
+    locked INTEGER NOT NULL DEFAULT 0 CHECK (locked IN (0, 1)),
+    CHECK (start + minutes <= 1440)
+) STRICT;
