@@ -23,18 +23,19 @@ from typing import NamedTuple
 
 from ortools.sat.python import cp_model
 
-from ecole import db
+from ecole import api, db, reasons
 
 INPUT = ("days", "kinds", "subjects", "pairs", "levels", "lines", "blocks", "groups", "teachers", "links")
 FOUND = (cp_model.OPTIMAL, cp_model.FEASIBLE)
 
 
 class Stopped(Exception):
-    """No new timetable. The reason is 'nothing', 'links', 'hours', 'locked', 'impossible', 'time' or 'changed'."""
+    """No new timetable. The reason is 'nothing', 'links', 'hours', 'quick', 'locked', 'impossible', 'time' or 'changed'."""
 
-    def __init__(self, reason, message):
+    def __init__(self, reason, message, group=None, session=None):
         super().__init__(message)
         self.reason = reason
+        self.group, self.session = group, session  # id of the group, (day, start) of the locked session
 
 
 class Item(NamedTuple):
@@ -88,7 +89,8 @@ class School:
             for s in locked:
                 line = lines[s["line_id"]]
                 if not level["has_timetable"] or line["level_id"] != level["id"] or line["minutes"] != s["minutes"]:
-                    raise Stopped("locked", f"{title}: a locked session is not in the hours of the level any more")
+                    raise Stopped("locked", f"{title}: a locked session is not in the hours of the level any more",
+                                  g["id"], (s["day_id"], s["start"]))
             if not level["has_timetable"]:
                 continue
             mine = [n for n in lines.values() if n["level_id"] == level["id"]]
@@ -181,7 +183,7 @@ def keep(m, group, x, key_of):
     for (key, day, start), n in Counter((key_of(s), s["day_id"], s["start"]) for s in group.locked).items():
         if (key, day, start) not in x or n > 1:
             raise Stopped("locked", f"{group.title}: a locked session at {start // 60}:{start % 60:02} "
-                                    "is outside the study times, breaks a rule or leaves a hole")
+                                    "is outside the study times, breaks a rule or leaves a hole", group.id, (day, start))
         m.add(x[key, day, start] == 1)
 
 
@@ -398,8 +400,95 @@ class Run:
         m = cp_model.CpModel()
         keep(m, group, place(m, group.blocks, group.first + group.rest, self.school.step), lambda s: s["line_id"])
         if self.solver(m, self.left())[1] == cp_model.INFEASIBLE:
-            raise Stopped("impossible", f"{group.title}: no timetable, even without the other groups")
+            raise Stopped("impossible", f"{group.title}: no timetable, even without the other groups", group.id)
         self.possible.add(group.id)
+
+
+def why(stopped, data, seconds, threads, seed):
+    """The reasons in Arabic. If nothing fits: each rule that is enough to relax, found by trying one at a time."""
+    title = {g["id"]: next(v["name"] for v in data["levels"] if v["id"] == g["level_id"]) + " " + g["name"]
+             for g in data["groups"]}
+    if stopped.reason == "locked":
+        day, start = stopped.session
+        return [reasons.reason("locked", group=title[stopped.group], start=reasons.clock(start),
+                               day=next(d["name"] for d in data["days"] if d["id"] == day))]
+    if stopped.reason == "time":
+        return [reasons.reason("time", seconds=api.counted(round(seconds), "seconds"),
+                               longer=api.counted(round(2 * seconds), "seconds"))]
+    if stopped.reason != "impossible":
+        return [reasons.reason(stopped.reason)]
+    if stopped.group:  # it has no timetable even alone, so the others do not matter
+        data = data | {"groups": [g for g in data["groups"] if g["id"] == stopped.group]}
+    found, end = [], time.monotonic() + seconds
+    for key, words, relaxed in relaxations(data):
+        left = min(seconds / 6, end - time.monotonic())
+        if len(found) == 2 or left <= 0:
+            break
+        try:
+            Run(relaxed, left, threads, seed).timetable()
+        except Stopped:
+            continue
+        found.append(reasons.reason(key, **words))
+    if found:
+        return found
+    return [reasons.reason("impossible_group", group=title[stopped.group]) if stopped.group
+            else reasons.reason("impossible")]
+
+
+def relaxations(data):
+    """The school with one rule less: (key of the sentence, its words, data). The busiest teachers come first."""
+    # Without the wishes, the first full timetable ends the search.
+    data = data | {"subjects": [s | {"edge": s["edge"].replace("preferred", "off")} for s in data["subjects"]],
+                   "kinds": [k | {"free_day": k["free_day"].replace("preferred", "off")} for k in data["kinds"]],
+                   "pairs": [p | {rule: p[rule].replace("preferred", "off") for rule in ("same_day", "alternate")}
+                             for p in data["pairs"]]}
+
+    def change(table, row, **values):
+        return data | {table: [r | values if r is row else r for r in data[table]]}
+
+    subject = {s["id"]: s for s in data["subjects"]}
+    kinds = {k["id"]: k for k in data["kinds"]}
+    level = {g["id"]: g["level_id"] for g in data["groups"]}
+    weekly = Counter()
+    for n in data["lines"]:
+        weekly[n["level_id"], subject[n["subject_id"]]["kind_id"]] += n["minutes"] * n["count"]
+    of, minutes = defaultdict(list), Counter()
+    for k in data["links"]:
+        if k["group_id"] in level and weekly[level[k["group_id"]], k["kind_id"]]:
+            of[k["teacher_id"]].append(k)
+            minutes[k["teacher_id"]] += weekly[level[k["group_id"]], k["kind_id"]]
+    busiest = sorted((t for t in data["teachers"] if minutes[t["id"]]), key=lambda t: -minutes[t["id"]])
+
+    if any(s["group_id"] in level for s in data["locked"]):
+        yield "relax_locked", {}, data | {"locked": []}
+    strict = {k for k in kinds if kinds[k]["free_day"] == "strict"}
+    for t in busiest:
+        for day in data["days"]:
+            if t["kind_id"] in strict and day["id"] == t["free_day_id"]:
+                yield ("relax_chosen_day", {"teacher": t["name"], "day": day["name"]},
+                       change("teachers", t, free_day_id=None))
+    seen = set()
+    for t in busiest:
+        k = kinds[t["kind_id"]]
+        if k["id"] in strict - seen:
+            seen.add(k["id"])
+            yield "relax_free_day", {"kind": k["name"]}, change("kinds", k, free_day="off")
+        if len(of[t["id"]]) > 1:  # another teacher of the same type for each group
+            new = {id(link): -1 - i for i, link in enumerate(of[t["id"]])}
+            yield ("relax_teacher", {"teacher": t["name"], "n": api.counted(len(new), "groups")},
+                   data | {"teachers": data["teachers"] + [t | {"id": n, "free_day_id": None} for n in new.values()],
+                           "links": [k | {"teacher_id": new.get(id(k), k["teacher_id"])} for k in data["links"]]})
+    for s in data["subjects"]:
+        if s["edge"] == "strict":
+            yield "relax_edge", {"subject": s["name"]}, change("subjects", s, edge="off")
+    for p in data["pairs"]:
+        names = {"a": subject[p["subject_a"]]["name"], "b": subject[p["subject_b"]]["name"]}
+        for rule in ("same_day", "alternate"):
+            if p[rule] == "strict":
+                yield f"relax_{rule}", names, change("pairs", p, **{rule: "off"})
+    if len(data["groups"]) == 1:  # else it would always help: a busy teacher gives the whole week on one day
+        most = sum(n["count"] for n in data["lines"])
+        yield "relax_max_per_day", {}, data | {"subjects": [s | {"max_per_day": most} for s in data["subjects"]]}
 
 
 def save(con, data, sessions):
@@ -435,12 +524,18 @@ def main():
             with con:
                 con.execute("BEGIN")
                 data = read(con)
+                stops = [r for r in reasons.find(con) if r.level == "stop"]
             run = Run(data, args.seconds, args.threads, args.seed, report)
+            if stops:
+                raise Stopped("quick", "The quick checks found what is wrong")
             sessions, best = run.timetable()
             report("save", best)
             save(con, data, sessions)
         except Stopped as stopped:
-            report("stopped", None, reason=stopped.reason, message=str(stopped))
+            if stopped.reason == "impossible":
+                report("why", None)
+            found = stops or why(stopped, data, args.seconds, args.threads, args.seed)
+            report("stopped", None, reason=stopped.reason, message=str(stopped), reasons=[r._asdict() for r in found])
             return 1
         report("done", best, groups=len(run.school.groups))
 
