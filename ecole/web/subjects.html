@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>المواد</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="list">
+<header>
+<h1>المستويات والحجم الساعي</h1>
+<nav class="tabs"><a href="hours.html">المستويات</a><a href="subjects.html" aria-current="page">المواد</a></nav>
+<a class="button" href="settings.html">الإعدادات</a>
+</header>
+<main></main>
+<script src="app.js"></script>
+<script src="table.js"></script>
+<script>
+load("list/subjects").then(({ rows, kinds }) => showList({
+  table: "subjects",
+  rows,
+  addText: "إضافة مادة",
+  start: () => ({ color: "#ffffff", max_per_day: 1 }),
+  columns: [
+    { title: "المادة", field: "name" },
+    { title: "الاسم المختصر", field: "short" },
+    { title: "اللون", field: "color", type: "color" },
+    { title: "يدرّسها", field: "kind_id", options: kinds },
+    { title: "أكثر عدد من الحصص في اليوم", field: "max_per_day", type: "number" },
+  ],
+}));
+</script>
+</body>
+</html>

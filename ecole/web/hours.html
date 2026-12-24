@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>المستويات والحجم الساعي</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="list hours">
+<header>
+<h1>المستويات والحجم الساعي</h1>
+<nav class="tabs"><a href="hours.html" aria-current="page">المستويات</a><a href="subjects.html">المواد</a></nav>
+<a class="button" href="settings.html">الإعدادات</a>
+</header>
+<main>
+<nav class="levels" aria-label="المستويات">
+<ul id="levels"></ul>
+<button class="button" id="add">إضافة مستوى</button>
+</nav>
+<section id="level" hidden>
+<div class="tools">
+<input id="title" aria-label="اسم المستوى" autocomplete="off">
+<label><input type="checkbox" id="timed"> له توقيت أسبوعي</label>
+<span class="order">
+<button class="button" id="up" data-often>▲ تقديم</button>
+<button class="button" id="down" data-often>▼ تأخير</button>
+<button class="button remove" id="remove">حذف المستوى</button>
+</span>
+</div>
+<ul class="totals" id="totals" aria-live="polite"></ul>
+<p class="slow" id="slow"></p>
+<div id="lines"></div>
+<p class="empty" id="untimed">هذا المستوى بدون توقيت أسبوعي: له أفواج وأساتذة وحجرات فقط.</p>
+</section>
+</main>
+<script src="app.js"></script>
+<script src="table.js"></script>
+<script src="hours.js"></script>
+</body>
+</html>

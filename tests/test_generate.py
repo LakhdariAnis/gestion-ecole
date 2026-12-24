@@ -118,7 +118,9 @@ class Generate(Tiny, Web):
                     "UPDATE lines SET count = 5 WHERE id = 12", "UPDATE lines SET count = 4 WHERE id = 21",
                     "UPDATE lines SET count = 6 WHERE id = 22")
         checks = self.call("GET", "generate")[1]["checks"]
-        self.assertEqual({(r["level"], r["page"], r["soon"]) for r in checks}, {("stop", None, True)})
+        self.assertEqual({(r["level"], r["page"], r["soon"]) for r in checks}, {("stop", "hours.html", False)})
+        soon = generate._shown(reason("impossible"))  # its page does not exist yet
+        self.assertEqual((soon["page"], soon["soon"]), (None, True))
         self.change("UPDATE lines SET count = 3 WHERE id = 21", "UPDATE lines SET count = 7 WHERE id = 22",
                     "UPDATE subjects SET max_per_day = 3 WHERE id = 2", "UPDATE teachers SET free_day_id = 1 WHERE kind_id > 1")
         self.assertEqual(self.call("GET", "generate")[1]["checks"], [])

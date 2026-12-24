@@ -8,7 +8,7 @@ from datetime import datetime
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-VERSION = 3
+VERSION = 4
 
 
 class Newer(RuntimeError):
@@ -30,7 +30,7 @@ def connect():
         db.execute("PRAGMA foreign_keys = ON")
         if _version(db) == 0:
             _create(db)
-        if _version(db) in (1, 2):
+        if _version(db) in range(1, VERSION):
             _upgrade(db)
         if _version(db) != VERSION:
             raise Newer(f"{file}: schema version {_version(db)}, this program knows {VERSION}")
@@ -57,7 +57,7 @@ def _create(db):
 
 
 def _upgrade(db):
-    """To version 3, after a copy of the file as it was."""
+    """To the newest version, after a copy of the file as it was."""
     db.execute("BEGIN IMMEDIATE")
     if _version(db) < VERSION:  # another process may have done it while this one waited
         copies = path().parent / "copies"
@@ -72,6 +72,13 @@ def _upgrade(db):
     if _version(db) == 2:
         db.execute("INSERT OR IGNORE INTO school VALUES ('solver_seconds', '60')")
         db.execute("PRAGMA user_version = 3")
+    if _version(db) == 3:
+        # level_id may be empty now. A new column, because SQLite cannot take NOT NULL away from the old one.
+        db.execute("ALTER TABLE lines RENAME COLUMN level_id TO old_level_id")
+        db.execute("ALTER TABLE lines ADD COLUMN level_id INTEGER REFERENCES levels (id) ON DELETE CASCADE")
+        db.execute("UPDATE lines SET level_id = old_level_id")
+        db.execute("ALTER TABLE lines DROP COLUMN old_level_id")
+        db.execute("PRAGMA user_version = 4")
     db.execute("COMMIT")
 
 

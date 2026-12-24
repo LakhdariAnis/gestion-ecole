@@ -58,6 +58,7 @@ def save(con, data, sessions):
         locked = {(s["group_id"], s["line_id"], s["day_id"], s["start"], s["minutes"]) for s in data["locked"]}
         con.executemany("INSERT INTO sessions (group_id, line_id, day_id, start, minutes) VALUES (?, ?, ?, ?, ?)",
                         [s for s in sessions if s not in locked])
+        con.execute("DELETE FROM lines WHERE level_id IS NULL AND id NOT IN (SELECT line_id FROM sessions)")
         wrong = [b for b in check(con) if b.mode == "strict"]
         if wrong:
             raise Stopped("wrong", f"The checker refuses the new timetable: {wrong[0]}")

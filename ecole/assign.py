@@ -229,7 +229,8 @@ def _teachers(con, groups):
     links = {(k["group_id"], k["kind_id"]): k for k in _rows(con, "SELECT * FROM links")}
     hours = {(r["level_id"], r["kind_id"]): r["minutes"] for r in con.execute("""
         SELECT n.level_id, s.kind_id, sum(n.minutes * n.count) AS minutes
-        FROM lines n JOIN subjects s ON s.id = n.subject_id GROUP BY 1, 2""")}
+        FROM lines n JOIN subjects s ON s.id = n.subject_id
+        JOIN levels l ON l.id = n.level_id WHERE l.has_timetable GROUP BY 1, 2""")}
     minutes = {(g["id"], k["id"]): hours.get((g["level_id"], k["id"]), 0) for g in groups for k in kinds}
     homeroom = [k["id"] for k in kinds if k["homeroom"]]
 

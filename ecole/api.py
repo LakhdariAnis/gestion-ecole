@@ -20,6 +20,10 @@ REMOVE = "حذف {name}؟"
 REMOVE_GROUP = "حذف فوج {name}؟"
 AND_TIMETABLE = " يحذف معه توقيته الأسبوعي."
 CHANGE_KIND = "تغيير نوع {name}؟"
+REMOVE_LINE = "حذف حصة «{name}» من {level}؟"
+AND_ITS_LINES = " تحذف معه حصصه وأوقاته."
+AND_ITS_RULES = " تحذف معها قاعدتها مع: {names}."
+STAYS = " التوقيت الحالي يبقى كما هو حتى تنشئ توقيتا جديدا."
 SAME_NAME = "يوجد أستاذ آخر باسم {name}. هل تريد الاسم نفسه لشخصين؟"
 
 # What loses a removed teacher or room: (the groups, how to free them, sentence).
@@ -32,6 +36,12 @@ FREED = {
 
 NAMED = 4  # the home page names the groups up to this many
 
+STEP = 5  # minutes
+NOT_A_STEP = "المدة يجب أن تكون من مضاعفات 5 دقائق، مثل 30 أو 45 أو 60."
+TOO_DARK = "هذا اللون غامق، والكتابة فوقه لا تقرأ جيدا. اختر لونا فاتحا."
+LIGHT = 140  # of 255: the least light of a colour that has text on it
+SUBJECT_IN_TIMETABLE = "لا يمكن حذف هذه المادة لأنها في التوقيت الحالي. أنشئ توقيتا جديدا أولا."
+
 # What the database says when it refuses a value, and what the director reads.
 REFUSED = (
     (r"trim\(name\)|NOT NULL.*\.name$", "الاسم فارغ. اكتب الاسم ثم احفظ من جديد."),
@@ -40,7 +50,8 @@ REFUSED = (
     (r"subject_a <> subject_b", "اخترت المادة نفسها مرتين. اختر مادتين مختلفتين."),
     (r"blocks overlap", "هذا الوقت يتداخل مع وقت آخر في اليوم نفسه. غيّر البداية أو النهاية."),
     (r"start < end", "وقت النهاية قبل وقت البداية. غيّر أحدهما."),
-    (r"(minutes|count|max_per_day) > 0", "العدد يجب أن يكون أكبر من 0. اكتب عددا آخر."),
+    (r"(minutes|count|max_per_day) > 0|(INTEGER column|NOT NULL.*) \w+\.(minutes|count|max_per_day)$",
+     "العدد يجب أن يكون أكبر من 0. اكتب عددا آخر."),
 )
 
 # Who uses a row that cannot be deleted: (table, column, sentence).
@@ -54,7 +65,6 @@ IN_USE = {
     "days": [("blocks", "day_id", "لا يمكن حذف هذا اليوم لأن فيه أوقات دراسة. احذف أوقاته أولا."),
              ("teachers", "free_day_id", "لا يمكن حذف هذا اليوم لأنه يوم راحة لبعض الأساتذة. غيّر يوم راحتهم أولا."),
              ("sessions", "day_id", "لا يمكن حذف هذا اليوم لأن فيه حصصا في التوقيت الحالي. احذف التوقيت أولا.")],
-    "lines": [("sessions", "line_id", "لا يمكن حذف هذه الحصة لأنها في التوقيت الحالي. احذف التوقيت أولا.")],
 }
 
 # One, two, one and two after "لأن فيه", 3 to 10, 11 to 99, round hundreds.
@@ -126,13 +136,16 @@ def answer(method, parts, body=None, sure=False):
         if row_id and len(ids) != len(keys):
             raise Refused(404, GONE)
         if method == "DELETE":
-            if not sure:
-                _ask_delete(con, table, ids)
+            question = None if sure else _question(con, table, ids)
             if table in FREED:
                 con.execute(FREED[table][1], ids)
-            return _delete(con, table, where, ids)
+            done = _delete(con, table, where, ids)
+            if question:  # only now, so that he is not asked about what is then refused; this undoes the change
+                raise Question(question)
+            return done
 
-        values = _values(body, columns)
+        values = cleaned(body, columns)
+        _refuse_values(table, values)
         if table == "teachers":
             if not sure:
                 _ask_same_name(con, ids, values)
@@ -152,7 +165,7 @@ def answer(method, parts, body=None, sure=False):
         try:
             rows = con.execute(sql, [*values.values(), *ids]).fetchall()
         except sqlite3.IntegrityError as error:
-            raise Refused(409, _why(str(error))) from error
+            raise Refused(409, why(str(error))) from error
         except (OverflowError, UnicodeError) as error:
             raise Refused(400, INCOMPLETE) from error
         if not rows:
@@ -160,12 +173,23 @@ def answer(method, parts, body=None, sure=False):
         return dict(rows[0])
 
 
-def _values(body, columns):
+def cleaned(body, columns):
     if not isinstance(body, dict) or not body or not body.keys() <= set(columns):
         raise Refused(400, INCOMPLETE)
     if not all(value is None or isinstance(value, (str, int, float)) for value in body.values()):
         raise Refused(400, INCOMPLETE)
     return {name: " ".join(value.split()) if isinstance(value, str) else value for name, value in body.items()}
+
+
+def _refuse_values(table, values):
+    """What the database would take, but is wrong."""
+    minutes, color = values.get("minutes"), str(values.get("color"))
+    if table == "lines" and isinstance(minutes, int) and minutes % STEP:
+        raise Refused(409, NOT_A_STEP)
+    if table == "subjects" and re.fullmatch("#[0-9A-Fa-f]{6}", color):
+        red, green, blue = bytes.fromhex(color[1:])
+        if 0.299 * red + 0.587 * green + 0.114 * blue < LIGHT:
+            raise Refused(409, TOO_DARK)
 
 
 def _titles(con, rest, ids=()):
@@ -179,14 +203,41 @@ def _lost(con, table, ids):
     return FREED[table][2].format(groups="، ".join(groups)) if groups else ""
 
 
-def _ask_delete(con, table, ids):
+def _question(con, table, ids):
+    """What to ask before the row is deleted, or None."""
     if table == "groups":
         for name in _titles(con, "WHERE g.id = ?", ids):
             timetable = con.execute("SELECT 1 FROM sessions WHERE group_id = ?", ids).fetchone()
-            raise Question(REMOVE_GROUP.format(name=name) + AND_TIMETABLE * bool(timetable))
-    elif table in FREED:
-        for row in con.execute(f'SELECT name FROM "{table}" WHERE id = ?', ids).fetchall():
-            raise Question(REMOVE.format(name=row["name"]) + _lost(con, table, ids))
+            return REMOVE_GROUP.format(name=name) + AND_TIMETABLE * bool(timetable)
+    elif table == "lines":
+        for row in con.execute("""SELECT CASE n.label WHEN '' THEN s.name ELSE n.label END AS name, l.name AS level
+                                  FROM lines n JOIN subjects s ON s.id = n.subject_id JOIN levels l ON l.id = n.level_id
+                                  WHERE n.id = ?""", ids):
+            return REMOVE_LINE.format(**row) + STAYS * in_timetable(con, "id = ?", ids)
+    elif table in (*FREED, "levels", "subjects"):
+        for row in con.execute(f'SELECT name FROM "{table}" WHERE id = ?', ids):
+            lost = _lost(con, table, ids) if table in FREED else AND_ITS_LINES if table == "levels" else _rules(con, ids)
+            return REMOVE.format(name=row["name"]) + lost
+    return None
+
+
+def _rules(con, ids):
+    names = [row[0] for row in con.execute("""SELECT s.name FROM pairs p
+        JOIN subjects s ON s.id IN (p.subject_a, p.subject_b) AND s.id <> ?1
+        WHERE p.subject_a = ?1 OR p.subject_b = ?1 ORDER BY s.id""", ids)]
+    return AND_ITS_RULES.format(names="، ".join(names)) if names else ""
+
+
+def in_timetable(con, where, ids):
+    """Whether the saved timetable has sessions of these lines."""
+    return bool(con.execute(f"SELECT 1 FROM sessions WHERE line_id IN (SELECT id FROM lines WHERE {where})", ids).fetchone())
+
+
+def remove_lines(con, where, ids):
+    """The saved timetable keeps its sessions: their lines only leave the level. Returns how many lines are gone."""
+    kept = con.execute(f"""UPDATE lines SET level_id = NULL
+                           WHERE {where} AND level_id IS NOT NULL AND id IN (SELECT line_id FROM sessions)""", ids)
+    return kept.rowcount + con.execute(f"DELETE FROM lines WHERE {where} AND level_id IS NOT NULL", ids).rowcount
 
 
 def _change_kind(con, ids, values, sure):
@@ -209,8 +260,11 @@ def _ask_same_name(con, ids, values):
 
 def _delete(con, table, where, ids):
     try:
-        found = con.execute(f'DELETE FROM "{table}" WHERE {where}', ids).rowcount
+        found = (remove_lines(con, where, ids) if table == "lines"
+                 else con.execute(f'DELETE FROM "{table}" WHERE {where}', ids).rowcount)
     except sqlite3.IntegrityError as error:
+        if table == "subjects" and not con.execute("SELECT 1 FROM lines WHERE subject_id = ? AND level_id", ids).fetchone():
+            raise Refused(409, SUBJECT_IN_TIMETABLE) from error
         for user, column, sentence in IN_USE.get(table, ()):
             n = con.execute(f'SELECT count(*) FROM "{user}" WHERE "{column}" = ?', ids).fetchone()[0]
             if n:
@@ -222,7 +276,7 @@ def _delete(con, table, where, ids):
     return {}
 
 
-def _why(error):
+def why(error):
     if "FOREIGN KEY" in error:
         return STALE
     return next((sentence for pattern, sentence in REFUSED if re.search(pattern, error)), INCOMPLETE)
@@ -237,7 +291,7 @@ def _teachers(con):
     links = _rows(con, """
         SELECT k.teacher_id, l.name || ' ' || g.name AS title, (
             SELECT coalesce(sum(n.minutes * n.count), 0) FROM lines n JOIN subjects s ON s.id = n.subject_id
-            WHERE n.level_id = g.level_id AND s.kind_id = k.kind_id) AS minutes
+            WHERE n.level_id = g.level_id AND s.kind_id = k.kind_id AND l.has_timetable) AS minutes
         FROM links k JOIN groups g ON g.id = k.group_id JOIN levels l ON l.id = g.level_id ORDER BY l.pos, g.id""")
     for row in rows:
         mine = [link for link in links if link["teacher_id"] == row["id"]]
@@ -269,8 +323,13 @@ def _rooms(con):
     return {"rows": rows}
 
 
+def _subjects(con):
+    return {"rows": _rows(con, "SELECT * FROM subjects ORDER BY id"),
+            "kinds": _rows(con, "SELECT id, name FROM kinds ORDER BY id")}
+
+
 # What the pages of the same name show, in one call.
-LISTS = {"teachers": _teachers, "groups": _groups, "rooms": _rooms}
+LISTS = {"teachers": _teachers, "groups": _groups, "rooms": _rooms, "subjects": _subjects}
 
 
 def home(con):
@@ -297,7 +356,7 @@ def _next(con, one, counts):
         return "لا توجد حجرات. اضغط على «الحجرات» وأضفها."
     # A group needs a teacher, and one for each type of teacher among its subjects.
     no_teacher = _titles(con, """
-        WHERE NOT EXISTS (SELECT 1 FROM links WHERE group_id = g.id) OR EXISTS (
+        WHERE NOT EXISTS (SELECT 1 FROM links WHERE group_id = g.id) OR l.has_timetable AND EXISTS (
             SELECT 1 FROM lines n JOIN subjects s ON s.id = n.subject_id WHERE n.level_id = g.level_id
             AND NOT EXISTS (SELECT 1 FROM links k WHERE k.group_id = g.id AND k.kind_id = s.kind_id))""")
     missing = []
@@ -313,6 +372,19 @@ def _next(con, one, counts):
         WHERE l.has_timetable AND NOT EXISTS (SELECT 1 FROM sessions WHERE group_id = g.id)""")
     if no_timetable:
         return f"{counted(no_timetable, 'groups')} بدون توقيت. اضغط على «إنشاء التوقيت»."
-    if any(b.mode == "strict" for b in check(con)):
-        return "التوقيت لم يعد يوافق معلومات المدرسة. اضغط على «إنشاء التوقيت»."
+    broken = [b.group for b in check(con) if b.mode == "strict"]
+    if broken:
+        return f"{_outdated(con, broken)} لم يعد يوافق معلومات المدرسة. اضغط على «إنشاء التوقيت»."
     return "التوقيت جاهز. اضغط على «عرض وطباعة»."
+
+
+def _outdated(con, broken):
+    """The timetable of which groups. broken: what the checker says: a group, two groups as "a + b", or none."""
+    names = {name for both in broken for name in both.split(" + ")}
+    groups = [row for row in con.execute("""SELECT l.name AS level, l.name || ' ' || g.name AS title FROM groups g
+                                            JOIN levels l ON l.id = g.level_id ORDER BY l.pos, g.id""")
+              if row["title"] in names]
+    if not groups:  # only a teacher
+        return "التوقيت"
+    shown = [g["title"] for g in groups] if len(groups) <= NAMED else dict.fromkeys(g["level"] for g in groups)
+    return f"توقيت {counted(len(groups), 'groups', len(groups) == 2)} ({'، '.join(shown)})"
