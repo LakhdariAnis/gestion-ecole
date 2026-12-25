@@ -210,6 +210,8 @@ class Upgrade(Tiny):
         self.db.commit()
         self.refused("UPDATE lines SET level_id = NULL")
         self.db.rollback()
+        for table in ("saved_sessions", "saved_links", "saved"):  # of version 10
+            self.db.execute(f"DROP TABLE {table}")
         self.db.execute("ALTER TABLE subjects DROP COLUMN edge_rule")
         self.db.execute("ALTER TABLE kinds DROP COLUMN words")
         self.db.execute("ALTER TABLE kinds DROP COLUMN free_afternoon")

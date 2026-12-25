@@ -69,12 +69,12 @@ class Make(Case):
             self.assertIsNone(old.execute("SELECT 1 FROM teachers WHERE name = 'أستاذ جديد'").fetchone())
 
     def test_every_copy_has_a_reason_in_words(self):
-        for name in ("day", "generate", "previous", "import", "season", "reset-hours", "restore", "open", "v3"):
+        for name in ("day", "generate", "previous", "import", "season", "reset-hours", "restore", "open", "saved", "v3"):
             db.copy(name)
         rows = copies.answer("GET", [], None, False)["rows"]
         self.assertEqual([r["reason"] for r in reversed(rows)],
                          [copies.REASONS[n] for n in ("day", "generate", "previous", "import", "season", "reset", "restore",
-                                                      "open", "v")])
+                                                      "open", "saved", "v")])
 
 
 class GoBack(Web):

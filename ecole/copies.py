@@ -26,9 +26,10 @@ REASONS = {
     "reset": "قبل العودة إلى القيم الأصلية",
     "restore": "قبل استرجاع نسخة",
     "open": "قبل فتح نسخة من مكان آخر",
+    "saved": "قبل فتح جدول محفوظ",
     "v": "قبل تحديث البرنامج",
 }
-NEW_TIMETABLE = ("generate", "previous", "restore", "open", "season")  # after these copies the timetable was another one
+NEW_TIMETABLE = ("generate", "previous", "restore", "open", "season", "saved")  # after these copies the timetable was another one
 
 RESTORE = "استرجاع نسخة {when}؟ ترجع كل معلومات المدرسة والتوقيت كما كانت في ذلك الوقت."
 OPEN = "فتح هذه النسخة ({name}، {year})؟ تأخذ مكان كل المعلومات الحالية والتوقيت."

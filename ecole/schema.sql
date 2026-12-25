@@ -1,4 +1,4 @@
--- Schema version 9. Times are minutes from midnight. A mode is 'strict', 'preferred' or 'off'.
+-- Schema version 10. Times are minutes from midnight. A mode is 'strict', 'preferred' or 'off'.
 -- A foreign key without ON DELETE refuses to delete a row that is in use.
 
 -- The texts of the printed sheets, and solver_seconds: the longest time of the solver.
@@ -175,3 +175,34 @@ CREATE TRIGGER sessions_delete AFTER DELETE ON sessions
 BEGIN
     DELETE FROM moves;
 END;
+
+-- The timetables that he saved under a name: the sessions with their locks, and the teacher of each group and type
+-- (teacher empty: nobody). What is deleted from the school later leaves an empty id here, so that a new row with the
+-- same id is never taken for it. The texts say what it was.
+CREATE TABLE saved (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE CHECK (trim(name) <> ''),
+    date TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE saved_sessions (
+    saved_id INTEGER NOT NULL REFERENCES saved (id) ON DELETE CASCADE,
+    group_id INTEGER REFERENCES groups (id) ON DELETE SET NULL,
+    line_id INTEGER REFERENCES lines (id) ON DELETE SET NULL,
+    day_id INTEGER REFERENCES days (id) ON DELETE SET NULL,
+    start INTEGER NOT NULL,
+    minutes INTEGER NOT NULL,
+    locked INTEGER NOT NULL,
+    group_title TEXT NOT NULL,
+    subject TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE saved_links (
+    saved_id INTEGER NOT NULL REFERENCES saved (id) ON DELETE CASCADE,
+    group_id INTEGER REFERENCES groups (id) ON DELETE SET NULL,
+    kind_id INTEGER REFERENCES kinds (id) ON DELETE SET NULL,
+    teacher_id INTEGER REFERENCES teachers (id) ON DELETE SET NULL,
+    fixed INTEGER NOT NULL,
+    group_title TEXT NOT NULL,
+    teacher TEXT NOT NULL
+) STRICT;
