@@ -1,7 +1,8 @@
 // Try the pages in a real browser without a window, as the director would, on a slow PC. It fails when something is wrong.
-//   PLAYWRIGHT=<folder of playwright> node tools/try_pages.mjs [year] [day] [bad] [long] [closed] [disk] [power] [exchange]
+//   PLAYWRIGHT=<folder of playwright> node tools/try_pages.mjs [year] [day] [bad] [long] [closed] [disk] [power] [exchange] [saved]
 // year: the way of a new school year. day: a teacher leaves. bad: a school that cannot work, two clicks.
 // exchange: two teachers change their groups.
+// saved: timetables saved under names, and opened again.
 // long: very long names. closed: the program is closed while a page is open. disk: the disk is full. power: the power goes while a timetable is made.
 // CHROMIUM=<program>: another browser than the one of playwright.
 // GUIDE=<folder>: the pictures of guide.html, made in the way "year".
@@ -810,6 +811,103 @@ Object.assign(WAYS, {
     await page.locator("#undo").click();
     await page.locator("#line", { hasText: "تبديل" }).waitFor();
     t.check("and taken back", all() === same);
+    return t;
+  },
+});
+
+Object.assign(WAYS, {
+  async saved(program) {
+    const t = await open(program, { video: true }), { page } = t;
+    await import_(t);
+    await t.home();
+    await t.go("توزيع الأساتذة والحجرات");
+    await t.propose();
+    await t.home();
+    await t.go("إنشاء التوقيت");
+    t.check("a timetable is made", await t.make());
+    const all = () => JSON.stringify([program.sql(TIMETABLE), program.sql("SELECT group_id, kind_id, teacher_id FROM links ORDER BY 1, 2")]);
+    // Another timetable: one more session is locked.
+    const change = () => python("import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute('UPDATE sessions SET locked = 1 WHERE id = "
+      + "(SELECT id FROM sessions WHERE NOT locked LIMIT 1)'); c.commit()", join(program.data, "ecole.db"));
+    // An invented school for the pictures.
+    python("import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.executemany('UPDATE school SET value = ? WHERE key = ?', "
+      + "[('مدرسة التجربة', 'name'), ('التجربة', 'directorate'), ('1', 'district'), ('', 'director')]); c.commit()",
+      join(program.data, "ecole.db"));
+    await t.home();
+    await t.go("عرض وطباعة");
+    const window_ = page.locator("dialog.saved"), lines = window_.locator(".one"), ask_ = page.locator("dialog.saved-ask");
+    const line = name => lines.filter({ has: page.locator("b", { hasText: new RegExp(`^${name}$`) }) });
+    const save = async name => {
+      await window_.locator(".name input").first().fill(name);
+      await page.keyboard.press("Enter");
+      await line(name).waitFor();
+      await t.pause(900);
+    };
+    const openWindow = async () => {
+      await page.locator("#saved").click();
+      await window_.waitFor();
+    };
+    const opened = async () => {
+      await page.locator(".message", { hasText: "تم فتح" }).waitFor();
+      await page.waitForLoadState("networkidle");
+      await t.pause(900);
+    };
+
+    await openWindow();
+    await save("توقيت أول السنة");
+    const a = all();
+    await window_.locator("button", { hasText: "إغلاق" }).click();
+    change();
+    await openWindow();
+    await save("بعد تغيير الأساتذة");
+    const b = all();
+    change();
+    const c = all();
+
+    // the question before the timetable of now is lost
+    await line("توقيت أول السنة").locator("button", { hasText: "فتح" }).click();
+    await ask_.waitFor();
+    await t.shot("saved-ask");
+    await t.pause(1200);
+    await ask_.locator("button", { hasText: "إلغاء" }).click();
+    t.check("cancel: nothing changes", all() === c);
+    await line("توقيت أول السنة").locator("button", { hasText: "فتح" }).click();
+    await ask_.locator("button", { hasText: "حفظ ثم فتح" }).click();
+    t.check("no name: the question stays", await ask_.count() === 1 && all() === c);
+    await ask_.locator("input").fill("تجربة ثالثة");
+    await ask_.locator("button", { hasText: "حفظ ثم فتح" }).click();
+    await opened();
+    t.check("saved first, then A is open", all() === a);
+    await openWindow();
+    t.check("three tables", await lines.count() === 3);
+    await t.fits("the window of the saved tables");
+    await page.mouse.move(0, 0);
+    await t.shot("saved");
+
+    // saved already: no question
+    await line("تجربة ثالثة").locator("button", { hasText: "فتح" }).click();
+    await opened();
+    t.check("no question for a saved one, C is open", all() === c);
+    change();
+    await openWindow();
+    await line("بعد تغيير الأساتذة").locator("button", { hasText: "فتح" }).click();
+    await ask_.locator("button", { hasText: "فتح بدون حفظ" }).click();
+    await opened();
+    t.check("opened without saving: B", all() === b);
+
+    // rename and delete
+    await openWindow();
+    await line("تجربة ثالثة").locator("button", { hasText: "تغيير الاسم" }).click();
+    await window_.locator(".one input").fill("توقيت أول السنة");
+    await page.keyboard.press("Enter");
+    await window_.locator(".stop", { hasText: "موجود" }).waitFor();
+    await window_.locator(".one input").fill("توقيت الربيع");
+    await page.keyboard.press("Enter");
+    await line("توقيت الربيع").waitFor();
+    await line("توقيت الربيع").locator("button", { hasText: "حذف" }).click();
+    await t.yes();
+    await line("توقيت الربيع").waitFor({ state: "detached" });
+    t.check("renamed and deleted", await lines.count() === 2);
     return t;
   },
 });

@@ -10,7 +10,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-VERSION = 9
+VERSION = 10
 MAIN = {"school", "groups", "lines", "sessions"}  # tables that a file of every version has
 KEPT = 30  # copies, and the newest one of each month
 COPY = re.compile(r"ecole-(\d{4}-\d\d)-\d\d-\d{6}-([a-z0-9-]+)\.db")
@@ -192,6 +192,33 @@ def _upgrade(db, first=copy):
                       CHECK (no_holes IN ('preferred', 'off'))""")
         db.execute("UPDATE kinds SET no_holes = 'preferred' WHERE NOT homeroom")
         db.execute("PRAGMA user_version = 9")
+    if _version(db) == 9:
+        db.execute("""CREATE TABLE saved (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE CHECK (trim(name) <> ''),
+    date TEXT NOT NULL
+) STRICT""")
+        db.execute("""CREATE TABLE saved_sessions (
+    saved_id INTEGER NOT NULL REFERENCES saved (id) ON DELETE CASCADE,
+    group_id INTEGER REFERENCES groups (id) ON DELETE SET NULL,
+    line_id INTEGER REFERENCES lines (id) ON DELETE SET NULL,
+    day_id INTEGER REFERENCES days (id) ON DELETE SET NULL,
+    start INTEGER NOT NULL,
+    minutes INTEGER NOT NULL,
+    locked INTEGER NOT NULL,
+    group_title TEXT NOT NULL,
+    subject TEXT NOT NULL
+) STRICT""")
+        db.execute("""CREATE TABLE saved_links (
+    saved_id INTEGER NOT NULL REFERENCES saved (id) ON DELETE CASCADE,
+    group_id INTEGER REFERENCES groups (id) ON DELETE SET NULL,
+    kind_id INTEGER REFERENCES kinds (id) ON DELETE SET NULL,
+    teacher_id INTEGER REFERENCES teachers (id) ON DELETE SET NULL,
+    fixed INTEGER NOT NULL,
+    group_title TEXT NOT NULL,
+    teacher TEXT NOT NULL
+) STRICT""")
+        db.execute("PRAGMA user_version = 10")
     db.execute("COMMIT")
 
 

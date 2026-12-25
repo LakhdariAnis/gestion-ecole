@@ -103,6 +103,8 @@ class File(Case):
         self.assertRaises(db.Newer, db.connect)
 
     def test_file_of_version_1_opens_and_keeps_its_data(self):
+        for table in ("saved_sessions", "saved_links", "saved"):  # of version 10
+            self.db.execute(f"DROP TABLE {table}")
         self.db.execute("ALTER TABLE lines DROP COLUMN morning")
         self.db.execute("ALTER TABLE subjects DROP COLUMN edge_rule")
         self.db.execute("ALTER TABLE kinds DROP COLUMN words")
@@ -134,6 +136,8 @@ class File(Case):
     def test_file_of_version_8_opens_and_keeps_its_data(self):
         self.db.execute("INSERT INTO kinds (name, homeroom) VALUES ('One group', 1), ('Several groups', 0)")
         new = self.dump()
+        for table in ("saved_sessions", "saved_links", "saved"):  # of version 10
+            self.db.execute(f"DROP TABLE {table}")
         self.db.execute("ALTER TABLE kinds DROP COLUMN no_holes")
         self.db.commit()
         self.db.execute("PRAGMA user_version = 8")
@@ -145,6 +149,25 @@ class File(Case):
         self.assertEqual([row["no_holes"] for row in self.db.execute("SELECT * FROM kinds ORDER BY id")],
                          ["off", "preferred", "preferred", "preferred", "off", "preferred"])
         self.assertEqual([line for line in self.dump() if "kinds" not in line], [line for line in new if "kinds" not in line])
+
+    def test_file_of_version_9_opens_and_keeps_its_data(self):
+        def columns():
+            return sorted(repr(tuple(row)) for pragma in ("table_info", "foreign_key_list") for row in self.db.execute(
+                f"SELECT m.name, p.* FROM sqlite_master m, pragma_{pragma}(m.name) p"))
+
+        new = columns()
+        for table in ("saved_sessions", "saved_links", "saved"):  # of version 10
+            self.db.execute(f"DROP TABLE {table}")
+        self.db.commit()
+        self.db.execute("PRAGMA user_version = 9")
+        old = self.dump()
+        self.db.close()
+        self.db = self.open()
+        self.assertEqual(self.one("PRAGMA user_version"), db.VERSION)
+        self.assertEqual(columns(), new)
+        copy, = (db.path().parent / "copies").iterdir()
+        with closing(sqlite3.connect(copy)) as con:
+            self.assertEqual(list(con.iterdump()), old)
 
     def test_no_upgrade_without_a_copy(self):
         self.db.execute("PRAGMA user_version = 2")
