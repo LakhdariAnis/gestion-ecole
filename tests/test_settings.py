@@ -49,13 +49,21 @@ class Rules(Settings):
             "يوم راحة في الأسبوع لأستاذ التربية البدنية": "strict",
             "يوم راحة في الأسبوع لأستاذ اللغة الفرنسية": "strict",
             "يوم راحة في الأسبوع لأستاذ اللغة الإنجليزية": "strict",
+            "حصص متتابعة بلا وقت فارغ لأستاذ التربية البدنية": "preferred",
+            "حصص متتابعة بلا وقت فارغ لأستاذ اللغة الفرنسية": "preferred",
+            "حصص متتابعة بلا وقت فارغ لأستاذ اللغة الإنجليزية": "preferred",
             "مساء فارغ في الأسبوع لأستاذ اللغة العربية": "preferred"})
 
     def test_change_where_it_says(self):
         for rule in self.ok("GET", "settings/rules")["rules"]:
             self.ok("PUT", f"{rule['table']}/{rule['id']}", {rule["field"]: "off"})
         after = self.rules()
-        self.assertEqual((len(after), set(after.values())), (9, {"off"}))  # a rule that is off can come back
+        self.assertEqual((len(after), set(after.values())), (12, {"off"}))  # a rule that is off can come back
+
+    def test_no_holes_is_never_strict(self):
+        for rule in self.ok("GET", "settings/rules")["rules"]:
+            self.assertEqual("strict" in rule["modes"], rule["field"] != "no_holes")
+        self.assertEqual(self.call("PUT", "kinds/2", {"no_holes": "strict"})[0], 409)
 
     def test_add_and_remove(self):
         sentence = "التربية العلمية والتكنولوجية في أول الفترة أو آخرها"
@@ -68,20 +76,21 @@ class Rules(Settings):
         self.refuses(409, "توجد قاعدة لهاتين المادتين من قبل. غيّر القاعدة الموجودة.",
                      "POST", "pairs", {"subject_a": ENGLISH, "subject_b": FRENCH, "same_day": "strict"})
         self.asks("حذف القاعدتين بين اللغة الفرنسية واللغة الإنجليزية؟", "DELETE", "pairs/1")
-        self.assertEqual(len(self.rules()), 7)
+        self.assertEqual(len(self.rules()), 10)
 
 
 class Kinds(Settings):
     def test_add_and_remove(self):
         kind = self.ok("POST", "kinds", {"name": "أستاذ الموسيقى", "homeroom": 0})
         self.assertEqual(self.rules()["يوم راحة في الأسبوع لأستاذ الموسيقى"], "off")
+        self.assertEqual(self.rules()["حصص متتابعة بلا وقت فارغ لأستاذ الموسيقى"], "preferred")
         self.assertEqual(self.ok("GET", "settings/kinds")["rows"][-1],
                          {"id": kind["id"], "name": "أستاذ الموسيقى", "homeroom": 0, "teachers": "", "subjects": ""})
         self.asks("حذف أستاذ الموسيقى؟", "DELETE", f"kinds/{kind['id']}")
 
     def test_one_group_each_has_no_free_day(self):
         row = self.ok("PUT", "kinds/2", {"homeroom": 1})
-        self.assertEqual((row["homeroom"], row["free_day"]), (1, "off"))
+        self.assertEqual((row["homeroom"], row["free_day"], row["no_holes"]), (1, "off", "off"))
         self.assertNotIn("يوم راحة في الأسبوع لأستاذ التربية البدنية", self.rules())
         self.ok("PUT", "kinds/2", {"free_afternoon": "strict"})
         self.assertEqual(self.ok("PUT", "kinds/2", {"homeroom": 0})["free_afternoon"], "off")  # its rule is not on the page any more
@@ -167,7 +176,7 @@ class Reset(Settings):
                 "INSERT INTO blocks (level_id, shift_id, day_id, period, start, end) SELECT 1, 1, max(id), 1, 0, 60 FROM days",
                 "INSERT INTO shifts (name, pos) VALUES ('new', 0)",
                 # rules
-                "UPDATE kinds SET name = 'k', free_day = 'off' WHERE id = 3",
+                "UPDATE kinds SET name = 'k', free_day = 'off', no_holes = 'off' WHERE id = 3",
                 "INSERT INTO kinds (name) VALUES ('new')",
                 "UPDATE subjects SET edge = 'off', edge_rule = 0 WHERE id = 9",
                 "UPDATE subjects SET edge = 'preferred', edge_rule = 1 WHERE id = 4",

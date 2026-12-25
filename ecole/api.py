@@ -165,9 +165,10 @@ def answer(method, parts, body=None, sure=False):
         values = cleaned(body, columns)
         _refuse_values(table, values, ids)
         if table == "kinds" and values.get("homeroom"):  # its group studies every day
-            values["free_day"] = "off"
+            values["free_day"] = values["no_holes"] = "off"
         elif table == "kinds" and "homeroom" in values:
             values["free_afternoon"] = "off"
+            values.setdefault("no_holes", "preferred")
         if table == "teachers":
             if not sure:
                 _ask_same_name(con, ids, values)

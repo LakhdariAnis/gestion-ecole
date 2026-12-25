@@ -6,7 +6,7 @@ from collections import Counter, defaultdict
 from contextlib import closing
 
 from ecole import api, db
-from ecole.check import check
+from ecole.check import check, empty_minutes
 from ecole.generate import OLD, sentence
 from ecole.reasons import clock
 
@@ -30,6 +30,7 @@ def answer():
         own: only for a teacher: the hours that are not of other teachers
     The sheet of a shared teacher and of a room (see _clock):
         name, kind, hours, axis, days
+        empty: only for a teacher with the rule no_holes: the time between his sessions
     The sheets of the director (office):
         name, days, groups: [{title, days: [[{time, name, teacher, color}]]}], only the sessions of shared teachers
         name, teachers: [{name, kind, groups, hours}]
@@ -60,7 +61,7 @@ def _answer(con):
         if s["day_id"] in active:
             sessions[s["group_id"]].append(s)
     subjects = rows("SELECT id, name, color, kind_id FROM subjects ORDER BY id")
-    teachers = rows("""SELECT t.*, k.name AS kind, k.homeroom, k.free_day, k.free_afternoon FROM teachers t
+    teachers = rows("""SELECT t.*, k.name AS kind, k.homeroom, k.free_day, k.free_afternoon, k.no_holes FROM teachers t
                        JOIN kinds k ON k.id = t.kind_id ORDER BY k.homeroom, k.id, t.id""")
     teacher_of = {(k["group_id"], k["kind_id"]): k["teacher_id"] for k in rows("SELECT * FROM links")}
     with_sheet = [g for g in groups if g["has_timetable"]]
@@ -99,7 +100,9 @@ def _answer(con):
         if teacher["free_day"] != "off":
             # Without a chosen day the solver only leaves one empty: it is seen from the sessions.
             free = ({teacher["free_day_id"]} if teacher["free_day_id"] else active) - busy
+        empty = empty_minutes((s["day_id"], s["start"], s["end"], "") for _, s in mine)
         return {"name": teacher["name"], "kind": teacher["kind"], "hours": _total(s for _, s in mine)["hours"],
+                "empty": api.hours(empty) if teacher["no_holes"] != "off" else None,
                 **_clock(days, axis, cells, free)}
 
     def of_room(room):

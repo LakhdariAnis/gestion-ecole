@@ -42,6 +42,7 @@ a.problem { display: block; margin-bottom: 8px; padding: 8px 16px; border-inline
 .head { display: grid; flex: none; grid-template-columns: 72mm 1fr 72mm; gap: 3mm; }
 .facts, .middle { min-width: 0; overflow-wrap: break-word; }
 .facts p { margin-bottom: 1mm; }
+.on-screen { margin-inline-start: 2mm; padding: 0 1.5mm; border-radius: 1mm; background: #fff6dc; font-size: 10pt; white-space: nowrap; }
 .middle { text-align: center; }
 .under { font-size: 14pt; font-weight: 600; }
 
@@ -177,7 +178,7 @@ a.problem { display: block; margin-bottom: 8px; padding: 8px 16px; border-inline
 @page { size: A4 landscape; margin: 0; }
 @media print {
   .sheets { display: block; height: auto; padding: 0; background: #fff; }
-  #side, .problem, .locked, #state, #tools, #guide, .message, .closed, dialog { display: none !important; }
+  #side, .problem, .locked, .on-screen, #state, #tools, #guide, .message, .closed, dialog { display: none !important; }
   .sheets main { padding: 0; overflow: visible; border-radius: 0; background: none; }
   .sheet { margin: 8mm; break-inside: avoid; }
   .sheet + .sheet { break-before: page; }

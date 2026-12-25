@@ -13,7 +13,7 @@ import traceback
 from contextlib import closing
 
 from ecole import api, copies, db, reasons
-from ecole.check import check
+from ecole.check import check, empty_time
 
 INPUT = ("days", "kinds", "subjects", "pairs", "levels", "lines", "blocks", "groups", "teachers", "links")
 
@@ -21,6 +21,9 @@ COMMAND = ("-m", "ecole.solve")
 REPLACE = "يوجد توقيت من قبل. كل الحصص غير المثبتة ستتغير. هل تريد إنشاء توقيت جديد؟"
 MADE = "تم إنشاء توقيت {groups}"
 OLD = "يوجد توقيت، لكنه لم يعد يوافق معلومات المدرسة. الحل: أنشئ التوقيت من جديد."
+
+EMPTY = "الوقت الفارغ بين الحصص في الأسبوع: {total}. {teachers}."
+NO_EMPTY = "لا يوجد وقت فارغ بين حصص أساتذة عدة أفواج."
 
 LOCKED = "عدد الحصص المثبتة: {n}. تبقى في مكانها."
 
@@ -182,6 +185,7 @@ class Generator:
                 groups = con.execute("""SELECT count(DISTINCT group_id) FROM sessions JOIN groups g ON g.id = group_id
                                         JOIN levels l ON l.id = g.level_id WHERE l.has_timetable""").fetchone()[0]
                 broken = check(con) if groups else []
+                empty = empty_time(con) if groups else []
                 locked = con.execute("SELECT count(*) FROM sessions WHERE locked").fetchone()[0]
                 previous = copies.previous(con) is not None
             is_right = groups > 0 and all(b.mode == "preferred" for b in broken)
@@ -191,6 +195,7 @@ class Generator:
                 "cancelled": self.cancelled,
                 "made": MADE.format(groups=api.counted(groups, "groups", groups == 2)) if is_right else None,
                 "wishes": [sentence(b) for b in broken] if is_right else [],
+                "empty": _empty(empty) if is_right and empty else None,
                 "old": None if is_right or not groups else
                        api.rules_broken(broken) if api.only_school_rules(broken) else OLD,
                 "locked": LOCKED.format(n=locked) if locked else None,
@@ -199,6 +204,12 @@ class Generator:
                 "longer": api.counted(2 * self.seconds, "seconds") if self.longer and same else None,
                 "previous": previous,
             }
+
+
+def _empty(teachers):
+    left = [(name, minutes) for name, minutes in teachers if minutes]
+    return EMPTY.format(total=api.hours(sum(minutes for _, minutes in left)), teachers="، ".join(
+        f"{name} ({api.hours(minutes)})" for name, minutes in left)) if left else NO_EMPTY
 
 
 def sentence(broken):

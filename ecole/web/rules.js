@@ -26,6 +26,7 @@ function line(rule) {
   choices.setAttribute("role", "group");
   choices.setAttribute("aria-label", rule.sentence);
   for (const [mode, name] of MODES) {
+    if (!rule.modes.includes(mode)) continue;
     const button = element("button", "button", name);
     button.setAttribute("aria-pressed", mode === rule.mode);
     button.onclick = async () => {

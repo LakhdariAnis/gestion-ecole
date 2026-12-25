@@ -21,9 +21,9 @@
   ],
   "kinds": [
     {"id": 1, "name": "أستاذ اللغة العربية", "homeroom": 1, "free_day": "off", "free_afternoon": "preferred", "words": "arabe، arabic"},
-    {"id": 2, "name": "أستاذ التربية البدنية", "homeroom": 0, "free_day": "strict", "words": "رياضة، تربية رياضية، sport، eps، éducation physique"},
-    {"id": 3, "name": "أستاذ اللغة الفرنسية", "homeroom": 0, "free_day": "strict", "words": "français، french"},
-    {"id": 4, "name": "أستاذ اللغة الإنجليزية", "homeroom": 0, "free_day": "strict", "words": "anglais، english"}
+    {"id": 2, "name": "أستاذ التربية البدنية", "homeroom": 0, "free_day": "strict", "no_holes": "preferred", "words": "رياضة، تربية رياضية، sport، eps، éducation physique"},
+    {"id": 3, "name": "أستاذ اللغة الفرنسية", "homeroom": 0, "free_day": "strict", "no_holes": "preferred", "words": "français، french"},
+    {"id": 4, "name": "أستاذ اللغة الإنجليزية", "homeroom": 0, "free_day": "strict", "no_holes": "preferred", "words": "anglais، english"}
   ],
   "subjects": [
     {"id": 1, "name": "اللغة العربية", "short": "عربية", "color": "#fffae4", "kind_id": 1, "edge": "off", "max_per_day": 4},
