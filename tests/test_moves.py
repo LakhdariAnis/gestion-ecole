@@ -52,7 +52,7 @@ class Moves(Tiny, Web):
         music = self.id(1, 3, 660)  # Red A until 11:50, Red B from 16:00
         place = self.places(music)[3, 500]
         self.assertEqual((place["grade"], place["force"], place["reasons"]), ("warning", False, [
-            moves.EMPTY.format(teacher="Teacher 30", before="4 سا و10 د", after="6 سا و50 د")]))
+            moves.MORE_EMPTY.format(teacher="Teacher 30", before="4 سا و10 د", after="6 سا و50 د")]))
         self.assertEqual(self.call("POST", "moves", self.body(music, 3, 500))[0], 200)
         self.assertEqual(self.places(music)[3, 660]["grade"], "good")  # back: less
 

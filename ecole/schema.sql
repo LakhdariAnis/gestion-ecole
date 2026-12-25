@@ -162,7 +162,9 @@ CREATE TABLE sessions (
     CHECK (start + minutes <= 1440)
 ) STRICT;
 
--- The last moves by hand, so that he can go back. before: where the sessions were, as JSON: [[session, day, start]].
+-- The last changes by hand, so that he can go back. before is JSON. A move: where the sessions were, [[session, day, start]].
+-- An exchange of teachers: {links: [[group, kind, old teacher, fixed, new teacher]], wrong: what the checker said before,
+-- tables: the rows of lines and sessions, only after a repair}.
 CREATE TABLE moves (
     id INTEGER PRIMARY KEY,
     before TEXT NOT NULL

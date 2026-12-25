@@ -8,17 +8,15 @@ import json
 from collections import Counter, defaultdict
 from contextlib import closing
 
-from ecole import api, db
+from ecole import api, db, exchange
 from ecole.check import School, check_group, check_teacher, empty_minutes, uses_of_teachers
-from ecole.generate import OLD, sentence
+from ecole.generate import KEPT, MORE_EMPTY, OLD, remember, sentence
 from ecole.reasons import clock
 
-KEPT = 20  # moves that he can take back
 # What a move can never do, also when he insists. The other strict rules are rules of the school.
 NEVER = {"teacher_twice", "group_twice", "outside", "empty", "length", "count"}
 
 TWICE = "{teacher} مع {group} في هذا الوقت (يوم {day} على {time})."
-EMPTY = "{teacher}: يزيد الوقت الفارغ بين حصصه في الأسبوع من {before} إلى {after}."
 LOCKED = "هذه الحصة مثبتة في مكانها. الحل: ألغ تثبيتها أولا."
 OTHER_LOCKED = "حصة «{name}» يوم {day} على {time} مثبتة في مكانها. الحل: ألغ تثبيتها أولا."
 SAME = "هنا نفس الحصة، فلا يتغير شيء."
@@ -168,7 +166,7 @@ def _judge(school, group):
         new.sort(key=lambda b: (b.rule not in NEVER, b.mode != "strict"))
         never = any(b.rule in NEVER for b in new)
         strict = any(b.mode == "strict" for b in new)
-        more = [EMPTY.format(teacher=school.teachers[t]["name"], before=api.hours(empty[t]), after=api.hours(minutes))
+        more = [MORE_EMPTY.format(teacher=school.teachers[t]["name"], before=api.hours(empty[t]), after=api.hours(minutes))
                 for t, minutes in sorted(waits.items()) if minutes > empty[t]]
         return {"grade": "no" if strict else "warning" if new or more else "good", "force": strict and not never,
                 "reasons": list(dict.fromkeys(_reason(b, group) for b in new)) + more}
@@ -216,8 +214,7 @@ def move(con, body, sure):
     before = [[row["id"], row["day_id"], row["start"]] for row in con.execute("SELECT * FROM sessions ORDER BY id")
               if row["id"] in place["to"]]
     _put(con, [(id, *at) for id, at in place["to"].items()])
-    con.execute("INSERT INTO moves (before) VALUES (?)", [json.dumps(before)])
-    con.execute("DELETE FROM moves WHERE id NOT IN (SELECT id FROM moves ORDER BY id DESC LIMIT ?)", [KEPT])
+    remember(con, before)
 
 
 def _put(con, rows):
@@ -225,12 +222,15 @@ def _put(con, rows):
 
 
 def undo(con, body, sure):
-    """Take back the last move, and say which sessions went back.
+    """Take back the last move or exchange of teachers, and say which sessions went back.
     The rules of the school do not matter: it was like this before."""
     last = con.execute("SELECT * FROM moves ORDER BY id DESC LIMIT 1").fetchone()
     if not last:
         raise api.Refused(409, NOTHING)
-    rows, school = json.loads(last["before"]), School(con)
+    rows = json.loads(last["before"])
+    if isinstance(rows, dict):
+        return exchange.undo(con, body, sure)
+    school = School(con)
     group, _ = _find(school, rows[0][0])
     judged = _judge(school, group)({id: (day, start) for id, day, start in rows})
     if judged["grade"] == "no" and not judged["force"]:  # locked since, or a teacher has other groups now
