@@ -111,6 +111,9 @@ class School:
         self.step = math.gcd(*(t for g in self.groups for b in g.blocks for t in (b.start, b.end)),
                              *(i.minutes for g in self.groups for i in g.first + g.rest),
                              *(s["start"] for g in self.groups for s in g.locked))
+        # The afternoon begins when most second periods do, the earliest if there are several.
+        seconds = [b["start"] for b in data["blocks"] if b["period"] > 1 and b["day_id"] in self.days]
+        self.afternoon = max(sorted(set(seconds)), key=seconds.count, default=None)
         self.study_days = [d for d in self.days if any(b.day == d for g in self.groups for b in g.blocks)]
 
 
@@ -204,7 +207,7 @@ class Shared:
                 teacher = g.teachers[item.subject["id"]] if item else g.rest_teacher
                 minutes = item.minutes if item else key[1]
                 groups_of[teacher].add(g.id)
-                works[teacher, day].append(v)
+                works[teacher, day].append((start + minutes, v))
                 for t in range(start, start + minutes, school.step):
                     busy[teacher, day, t].append(v)
                 if item:
@@ -218,6 +221,7 @@ class Shared:
                 m.add_at_most_one(some)
         for teacher in groups_of:
             self._free_day(school, school.teachers[teacher], works)
+            self._free_afternoon(school, school.teachers[teacher], works)
 
     def _pairs(self, school, group, on):
         m, seen = self.m, {}
@@ -257,11 +261,24 @@ class Shared:
         mode, wanted = school.kinds[teacher["kind_id"]]["free_day"], teacher["free_day_id"]
         if mode == "off" or wanted is not None and wanted not in school.study_days:
             return
+        self._one_empty(mode, [[v for _, v in works[teacher["id"], day]]
+                               for day in ([wanted] if wanted is not None else school.study_days)])
+
+    def _free_afternoon(self, school, teacher, works):
+        mode = school.kinds[teacher["kind_id"]]["free_afternoon"]
+        if mode != "off" and school.afternoon is not None:
+            self._one_empty(mode, [[v for end, v in works[teacher["id"], day] if end > school.afternoon]
+                                   for day in school.study_days])
+
+    def _one_empty(self, mode, times):
+        """At least one of these times has no session. times: the variables of the sessions in each."""
+        if not all(times):
+            return  # one is always empty
         m, choice = self.m, []
-        for day in [wanted] if wanted is not None else school.study_days:
+        for some in times:
             off = m.new_bool_var("")
             choice.append(off)
-            for v in works[teacher["id"], day]:
+            for v in some:
                 m.add_implication(off, ~v)
         if mode == "preferred":
             none = m.new_bool_var("")
@@ -475,7 +492,8 @@ def relaxations(data):
     """The school with one rule less: (key of the sentence, its words, data). The busiest teachers come first."""
     # Without the wishes, the first full timetable ends the search.
     data = data | {"subjects": [s | {"edge": s["edge"].replace("preferred", "off")} for s in data["subjects"]],
-                   "kinds": [k | {"free_day": k["free_day"].replace("preferred", "off")} for k in data["kinds"]],
+                   "kinds": [k | {rule: k[rule].replace("preferred", "off") for rule in ("free_day", "free_afternoon")}
+                             for k in data["kinds"]],
                    "pairs": [p | {rule: p[rule].replace("preferred", "off") for rule in ("same_day", "alternate")}
                              for p in data["pairs"]]}
 
@@ -509,6 +527,9 @@ def relaxations(data):
         if k["id"] in strict - seen:
             seen.add(k["id"])
             yield "relax_free_day", {"kind": k["name"]}, change("kinds", k, free_day="off")
+        if k["free_afternoon"] == "strict" and k["id"] not in seen:
+            seen.add(k["id"])
+            yield "relax_free_afternoon", {"kind": k["name"]}, change("kinds", k, free_afternoon="off")
         if len(of[t["id"]]) > 1:  # another teacher of the same type for each group
             new = {id(link): -1 - i for i, link in enumerate(of[t["id"]])}
             yield ("relax_teacher", {"teacher": t["name"], "n": api.counted(len(new), "groups")},

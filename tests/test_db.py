@@ -106,6 +106,7 @@ class File(Case):
         self.db.execute("ALTER TABLE lines DROP COLUMN morning")
         self.db.execute("ALTER TABLE subjects DROP COLUMN edge_rule")
         self.db.execute("ALTER TABLE kinds DROP COLUMN words")
+        self.db.execute("ALTER TABLE kinds DROP COLUMN free_afternoon")
         self.db.execute("DROP TRIGGER sessions_delete")
         self.db.execute("DROP TABLE moves")
         self.db.execute("DELETE FROM school WHERE key IN ('solver_seconds', 'director')")
@@ -126,6 +127,7 @@ class File(Case):
         self.assertEqual(self.one("SELECT value FROM school WHERE key = 'director'"), "")
         self.assertEqual(self.one("SELECT group_concat(edge) FROM subjects WHERE edge_rule"), "strict,strict,strict")
         self.assertEqual(self.one("SELECT count(*) FROM kinds WHERE words <> ''"), 4)
+        self.assertEqual(self.one("SELECT group_concat(id) FROM kinds WHERE free_afternoon = 'preferred'"), "1")
 
     def test_no_upgrade_without_a_copy(self):
         self.db.execute("PRAGMA user_version = 2")
@@ -146,7 +148,7 @@ class File(Case):
 
 class Checks(Case):
     def test_modes(self):
-        for table, column in (("kinds", "free_day"), ("subjects", "edge"), ("pairs", "same_day"), ("pairs", "alternate")):
+        for table, column in (("kinds", "free_day"), ("kinds", "free_afternoon"), ("subjects", "edge"), ("pairs", "same_day"), ("pairs", "alternate")):
             for mode in ("strict", "preferred", "off"):
                 self.db.execute(f"UPDATE {table} SET {column} = ?", [mode])
             self.refused(f"UPDATE {table} SET {column} = 'maybe'")

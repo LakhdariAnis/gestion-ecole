@@ -10,33 +10,31 @@
 </head>
 <body class="sheets">
 <nav id="side">
-<div class="top">
+<header>
 <h1>عرض وطباعة</h1>
-<a class="button" href="/">الصفحة الرئيسية</a>
+<div id="out">
+<select id="range" aria-label="ماذا تطبع أو تحفظ؟"></select>
+<button class="button" id="pdf" data-icon="file">حفظ PDF</button>
+<button class="button main" id="print" data-icon="sheets">طباعة</button>
 </div>
+</header>
+<div class="tools">
 <div class="types" id="types">
 <button class="button" data-list="groups">الأفواج</button>
 <button class="button" data-list="teachers">الأساتذة</button>
 <button class="button" data-list="rooms">الحجرات</button>
 <button class="button" data-list="office">للمدير</button>
 </div>
-<div class="choices" id="choices"></div>
-<div class="steps-side">
-<button class="button" id="before" data-often>السابق</button>
-<button class="button" id="after" data-often>التالي</button>
-<button class="button" id="edit">تعديل</button>
-</div>
-<div id="out">
-<select id="range" aria-label="ماذا تطبع أو تحفظ؟"></select>
-<button class="button main" id="print">طباعة</button>
-<button class="button" id="pdf">حفظ PDF</button>
+<button class="button" id="before" data-icon="before" data-often>السابق</button>
+<select id="choices" aria-label="الورقة"></select>
+<button class="button next-one" id="after" data-icon="after" data-often>التالي</button>
+<button class="button" id="edit" data-icon="edit">تعديل</button>
 </div>
 </nav>
 <main>
 <a class="problem" id="problem" href="generate.html" hidden></a>
 <div id="state" hidden></div>
 <div id="tools" hidden>
-<h2 id="whose"></h2>
 <button class="button" id="undo" data-often>تراجع</button>
 <button class="button" id="lock-all"></button>
 <a class="button" href="generate.html">أعد إنشاء الباقي</a>

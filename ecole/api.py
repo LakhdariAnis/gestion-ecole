@@ -1,10 +1,11 @@
 """Reading and saving the data of the pages. Every refusal is a sentence in Arabic for the director."""
 import re
 import sqlite3
+from collections import defaultdict
 from contextlib import closing
 
 from ecole import db
-from ecole.check import SCHOOL_RULES, check
+from ecole.check import SCHOOL_RULES, School, check, free_afternoons, uses_of_teachers
 
 # The tables a page may read and change. The timetable is not here: it changes only under the rules of the solver.
 TABLES = ("school", "days", "kinds", "subjects", "pairs", "levels", "lines", "shifts", "blocks", "rooms",
@@ -165,6 +166,8 @@ def answer(method, parts, body=None, sure=False):
         _refuse_values(table, values, ids)
         if table == "kinds" and values.get("homeroom"):  # its group studies every day
             values["free_day"] = "off"
+        elif table == "kinds" and "homeroom" in values:
+            values["free_afternoon"] = "off"
         if table == "teachers":
             if not sure:
                 _ask_same_name(con, ids, values)
@@ -361,9 +364,37 @@ def _teachers(con):
         minutes = sum(link["minutes"] for link in mine)
         # A teacher of preschool works, but the program does not know the hours: 0 would be wrong.
         row["hours"] = hours(minutes) if minutes or not mine else ""
-    return {"rows": rows, "kinds": _rows(con, "SELECT * FROM kinds ORDER BY id"),
+    _add_afternoons(con, rows)
+    # The sign of a type is that of its first subject: mark, a letter, and color.
+    kinds = _rows(con, """
+        SELECT k.*, coalesce(substr(coalesce(nullif(s.short, ''), s.name), 1, 1), '') AS mark, coalesce(s.color, '#ffffff') AS color
+        FROM kinds k LEFT JOIN subjects s ON s.id = (SELECT min(id) FROM subjects WHERE kind_id = k.id) ORDER BY k.id""")
+    return {"rows": rows, "kinds": kinds,
             "days": _rows(con, """SELECT id, name FROM days
                                   WHERE active OR id IN (SELECT free_day_id FROM teachers) ORDER BY pos""")}
+
+
+def _add_afternoons(con, rows):
+    """afternoon: the days with an empty one, for a type with this rule. None: not known before the timetable is made."""
+    school, work, unknown = School(con), defaultdict(list), set()
+    for id, group in school.groups.items():
+        if school.sessions[id]:
+            uses = uses_of_teachers(school, group, school.sessions[id])
+        else:  # no timetable, or not yet: the teacher is there all the time
+            times = [(day, b["start"], b["end"], "") for day, some in school.blocks[id].items() for b in some]
+            teachers = [t for (g, _), t in school.links.items() if g == id]
+            uses = [(t, time) for t in teachers for time in times]
+            if group["has_timetable"]:
+                unknown.update(teachers)
+        for teacher, use in uses:
+            work[teacher].append(use)
+    for row in rows:
+        id = row["id"]
+        row["afternoon"] = None
+        if work[id] and school.teachers[id]["free_afternoon"] != "off" and school.afternoon is not None:
+            days = free_afternoons(school, work[id])
+            if days or id not in unknown:
+                row["afternoon"] = [school.names[d] for d in days]
 
 
 def _groups(con):
@@ -404,18 +435,30 @@ def home(con):
         "name": school.get("name", ""),
         "year": school.get("year", ""),
         "counts": {table: counted(n, table) for table, n in counts.items()},
-        "next": _next(con, one, counts),
+        **dict(zip(("next", "page"), _next(con, one, counts))),
+        "week": _week(con),
     }
 
 
+def _week(con):
+    """The timetable of the first group, as a picture for the home page: for each day [{start, minutes, color}]."""
+    days = {}
+    for s in con.execute("""
+            SELECT s.day_id, s.start, s.minutes, j.color FROM sessions s JOIN days d ON d.id = s.day_id
+            JOIN lines n ON n.id = s.line_id JOIN subjects j ON j.id = n.subject_id
+            WHERE d.active AND s.group_id = (SELECT min(group_id) FROM sessions) ORDER BY d.pos, d.id, s.start"""):
+        days.setdefault(s["day_id"], []).append({"start": s["start"], "minutes": s["minutes"], "color": s["color"]})
+    return [*days.values()]
+
+
 def _next(con, one, counts):
-    """The one thing to do now, in the order of the work."""
+    """The one thing to do now, in the order of the work, and the page for it."""
     if not counts["groups"]:
-        return "لا توجد أفواج. اضغط على «الأفواج» وأضفها."
+        return "لا توجد أفواج. اضغط على «الأفواج» وأضفها.", "groups"
     if not counts["teachers"]:
-        return "لا يوجد أساتذة. اضغط على «الأساتذة» وأضفهم."
+        return "لا يوجد أساتذة. اضغط على «الأساتذة» وأضفهم.", "teachers"
     if not counts["rooms"]:
-        return "لا توجد حجرات. اضغط على «الحجرات» وأضفها."
+        return "لا توجد حجرات. اضغط على «الحجرات» وأضفها.", "rooms"
     # A group needs a teacher, and one for each type of teacher among its subjects.
     no_teacher = _titles(con, """
         WHERE NOT EXISTS (SELECT 1 FROM links WHERE group_id = g.id) OR l.has_timetable AND EXISTS (
@@ -428,18 +471,18 @@ def _next(con, one, counts):
             names = f" ({'، '.join(groups)})" if len(groups) <= NAMED else ""
             missing.append(f"{counted(len(groups), 'groups')} {text}{names}")
     if missing:
-        return f"{'، و'.join(missing)}. اضغط على «توزيع الأساتذة والحجرات»."
+        return f"{'، و'.join(missing)}. اضغط على «توزيع الأساتذة والحجرات».", "links"
     no_timetable = one("""
         SELECT count(*) FROM groups g JOIN levels l ON l.id = g.level_id
         WHERE l.has_timetable AND NOT EXISTS (SELECT 1 FROM sessions WHERE group_id = g.id)""")
     if no_timetable:
-        return f"{counted(no_timetable, 'groups')} بدون توقيت. اضغط على «إنشاء التوقيت»."
+        return f"{counted(no_timetable, 'groups')} بدون توقيت. اضغط على «إنشاء التوقيت».", "generate"
     broken = [b for b in check(con) if b.mode == "strict"]
     if broken and only_school_rules(broken):
-        return rules_broken(broken)
+        return rules_broken(broken), "sheets"
     if broken:
-        return f"{_outdated(con, [b.group for b in broken])} لم يعد يوافق معلومات المدرسة. اضغط على «إنشاء التوقيت»."
-    return "التوقيت جاهز. اضغط على «عرض وطباعة»."
+        return f"{_outdated(con, [b.group for b in broken])} لم يعد يوافق معلومات المدرسة. اضغط على «إنشاء التوقيت».", "generate"
+    return "التوقيت جاهز. اضغط على «عرض وطباعة».", "sheets"
 
 
 def only_school_rules(broken):

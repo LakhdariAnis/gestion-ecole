@@ -18,7 +18,7 @@ async function refresh() {
   const { broken, last, rows } = await load("copies");
   const good = rows.find(row => row.file === last);
   part("broken").hidden = !broken;
-  part("save").hidden = part("how").hidden = part("explain").hidden = part("back").hidden = broken;
+  part("save").hidden = part("how").hidden = part("explain").hidden = broken;
   part("last").hidden = !good;
   part("new").hidden = Boolean(good);
   part("last").onclick = () => restore(last);

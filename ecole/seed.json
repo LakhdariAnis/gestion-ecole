@@ -20,7 +20,7 @@
     {"id": 5, "name": "الخميس", "pos": 5}
   ],
   "kinds": [
-    {"id": 1, "name": "أستاذ اللغة العربية", "homeroom": 1, "free_day": "off", "words": "arabe، arabic"},
+    {"id": 1, "name": "أستاذ اللغة العربية", "homeroom": 1, "free_day": "off", "free_afternoon": "preferred", "words": "arabe، arabic"},
     {"id": 2, "name": "أستاذ التربية البدنية", "homeroom": 0, "free_day": "strict", "words": "رياضة، تربية رياضية، sport، eps، éducation physique"},
     {"id": 3, "name": "أستاذ اللغة الفرنسية", "homeroom": 0, "free_day": "strict", "words": "français، french"},
     {"id": 4, "name": "أستاذ اللغة الإنجليزية", "homeroom": 0, "free_day": "strict", "words": "anglais، english"}

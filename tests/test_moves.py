@@ -187,14 +187,15 @@ class RealSchool(Case):
     def solve(self):
         done = subprocess.run([sys.executable, "-m", "ecole.solve"], capture_output=True, encoding="utf-8")
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertEqual(check(self.db), [])
+        # Not every teacher of a second shift can have an empty afternoon.
+        self.assertLessEqual({b.rule for b in check(self.db)}, {"free_afternoon"})
 
     def rows(self, where=""):
         return [tuple(r) for r in self.db.execute(f"SELECT * FROM sessions {where} ORDER BY id")]
 
     def test_every_move_of_three_groups(self):
         groups = [self.one("SELECT min(id) FROM groups WHERE level_id = ? AND shift_id = ?", *key) for key in ((1, 1), (4, 2), (5, 3))]
-        tried, slowest, before = Counter(), 0, self.rows()
+        tried, slowest, before, was = Counter(), 0, self.rows(), Counter(check(self.db))
         for session, in self.db.execute(f"SELECT id FROM sessions WHERE group_id IN ({groups[0]}, {groups[1]}, {groups[2]})").fetchall():
             times = []
             for _ in range(3):  # the best of 3: another program can slow one down
@@ -211,7 +212,7 @@ class RealSchool(Case):
                     continue
                 self.db.execute("BEGIN")
                 moves._put(self.db, [(id, *at) for id, at in place["to"].items()])
-                broken = check(self.db)
+                broken = [*(Counter(check(self.db)) - was)]
                 self.db.rollback()
                 modes = {b.mode for b in broken}
                 with self.subTest(session=session, place=place):

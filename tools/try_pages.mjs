@@ -329,7 +329,7 @@ const WAYS = {
 
     await t.go("عرض وطباعة");
     await t.shot("sheet");
-    await t.picture("sheet", "#paper .sheet", 1100, 740);
+    await t.picture("sheet", "#paper .sheet", 1060, 620);
     await t.pause(1200);
     await page.locator("#edit").click();
     const before = JSON.stringify(program.sql(TIMETABLE));
@@ -377,7 +377,7 @@ const WAYS = {
     await t.pause(1200);
     t.check("ready", (await t.home()).startsWith("التوقيت جاهز"));
     await t.shot("home-end");
-    await t.picture("home", ".home main", 1240, 366);
+    await t.picture("home", ".home main", 1092, 330);
     await t.pause(1200);
     return t;
   },
@@ -397,11 +397,11 @@ const WAYS = {
       const old = program.sql(links);
       if (!await page.locator("#next").count()) await t.home();
       await t.go("الأساتذة");
-      await page.locator(".types button", { hasText: kind }).click();
+      await page.locator(".types button", { hasText: kind.replace("أستاذ ", "") }).click();
       await page.locator("tbody tr:not([hidden]) .remove").first().click();
       await t.yes();
       await t.said("تم الحذف");
-      await page.locator(".tools .main").click();
+      await page.locator("header .main").click();
       await page.keyboard.type(`${kind === "أستاذ اللغة الفرنسية" ? "وردة" : "سليم"} الجديد`);
       await page.locator("tr.new .main").click();
       await t.said("تم الحفظ");
@@ -485,7 +485,7 @@ Object.assign(WAYS, {
     t.check("a card twice opens one page", await page.title() === "الأساتذة");
     const rows = () => page.locator("tbody tr").count();
     let n = await rows();
-    await page.locator(".tools .main").dblclick();
+    await page.locator("header .main").dblclick();
     await page.keyboard.type("نادية قاسمي");
     await page.locator("tr.new .main").dblclick();
     await page.waitForTimeout(700);
@@ -520,7 +520,7 @@ Object.assign(WAYS, {
     await t.go("الأساتذة");
     await write(LONG);
     await t.shot("teachers");
-    await page.locator(".types button", { hasText: "أستاذ اللغة العربية" }).click();
+    await page.locator(".types button", { hasText: "اللغة العربية" }).click();
     await write(LONG, " 2");
     await page.locator(".types button").first().click();
     await t.fits("teachers");
@@ -556,7 +556,7 @@ Object.assign(WAYS, {
       .filter(item => item.scrollHeight > item.clientHeight + 2 || item.scrollWidth > item.clientWidth + 2).map(item => item.textContent.slice(0, 60)));
     for (const [list, at] of [["groups", 0], ["groups", 1], ["teachers", 0], ["teachers", 7], ["rooms", 0], ["office", 0], ["office", 1]]) {
       await page.locator(`[data-list=${list}]`).click();
-      await page.locator("#choices button").nth(at).click();
+      await page.locator("#choices").selectOption({ index: at });
       await page.waitForTimeout(300);
       await t.shot(`sheet-${list}-${at}`);
       const found = await cut();
@@ -589,7 +589,7 @@ Object.assign(WAYS, {
       await page.goto(`${program.url}${name}.html`, { waitUntil: "networkidle" });
       await program.kill("SIGTERM");
       const from = page.url();
-      await page.locator("header a.button, .top a").last().click();
+      await page.locator(".menu a").first().click();
       await hasBar(name);
       t.check("the page stays", page.url() === from);
       await program.start();

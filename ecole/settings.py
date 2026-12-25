@@ -14,6 +14,7 @@ EDGE = "{subject} في أول الفترة أو آخرها"
 SAME_DAY = "{a} و{b} ليستا في نفس اليوم"
 ALTERNATE = "التناوب بين {a} و{b}: لا تأتي أي منهما في يومين متتاليين"
 FREE_DAY = "يوم راحة في الأسبوع {kind}"
+FREE_AFTERNOON = "مساء فارغ في الأسبوع {kind}"
 
 SEASON = ("بداية الموسم الدراسي {year}؟ يحذف التوقيت الأسبوعي لكل الأفواج. "
           "يبقى الأساتذة والأفواج والحجرات وكل الإعدادات. تحفظ نسخة من كل شيء قبل ذلك.")
@@ -53,9 +54,11 @@ def rules(con):
                            JOIN subjects b ON b.id = p.subject_b ORDER BY p.id"""):
         found += [{"table": "pairs", "id": p["id"], "field": field, "mode": p[field], "sentence": sentence.format(**p)}
                   for field, sentence in (("same_day", SAME_DAY), ("alternate", ALTERNATE))]
-    found += [{"table": "kinds", "id": k["id"], "field": "free_day", "mode": k["free_day"],
-               "sentence": FREE_DAY.format(kind=of_name(k["name"]))}
-              for k in _rows(con, "SELECT * FROM kinds WHERE NOT homeroom ORDER BY id")]
+    # A teacher with one group works every day, the others have a whole day.
+    for k in _rows(con, "SELECT * FROM kinds ORDER BY homeroom, id"):
+        field, sentence = ("free_afternoon", FREE_AFTERNOON) if k["homeroom"] else ("free_day", FREE_DAY)
+        found.append({"table": "kinds", "id": k["id"], "field": field, "mode": k[field],
+                      "sentence": sentence.format(kind=of_name(k["name"]))})
     return {"rules": found, "subjects": _rows(con, """SELECT id, name, edge_rule OR edge <> 'off' AS has_edge
                                                       FROM subjects ORDER BY id""")}
 
@@ -190,7 +193,7 @@ def _put_times(con, start, levels):
 
 
 def _reset_rules(con, start):
-    kinds = _put_back(con, "kinds", _rows(start, "SELECT * FROM kinds"), ("name", "homeroom", "free_day", "words"))
+    kinds = _put_back(con, "kinds", _rows(start, "SELECT * FROM kinds"), ("name", "homeroom", "free_day", "free_afternoon", "words"))
     _remove_added(con, "kinds", kinds)
     first = _rows(start, "SELECT * FROM subjects")
     subjects = _match(con, "subjects", first)

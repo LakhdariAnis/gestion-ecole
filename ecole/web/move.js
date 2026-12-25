@@ -34,13 +34,12 @@ function arm() {
   const active = editing && can;
   document.body.classList.toggle("editing", active);
   place("edit").hidden = !can;
-  place("edit").textContent = editing ? "إنهاء التعديل" : "تعديل";
+  place("edit").lastChild.textContent = editing ? "إنهاء التعديل" : "تعديل";
   place("edit").classList.toggle("main", editing);
   place("tools").hidden = place("guide").hidden = !active;
   showState(active);
   if (!active) return;
   const sheet = sheetNow();
-  place("whose").textContent = sheet.title ? `تعديل التوقيت الأسبوعي ${sheet.title}` : `تعديل توقيت ${sheet.name}`;
   place("undo").disabled = !data.undo;
   line(START);
   for (const item of paper.querySelectorAll("[data-session]")) {

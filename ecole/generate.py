@@ -31,6 +31,7 @@ RULES = {
     "same_day": "{group}: {detail} في نفس اليوم ({day}).",
     "alternate": "{group}: {detail} يوم {day} وفي اليوم الذي قبله.",
     "free_day": "{teacher}: بدون يوم راحة.",
+    "free_afternoon": "{teacher}: بدون مساء فارغ في الأسبوع.",
     "chosen_day": "{teacher}: له حصص يوم {day}، وهو يوم الراحة الذي اخترته.",
 }
 

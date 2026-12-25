@@ -8,33 +8,49 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body class="home">
-<header>
-<h1 id="name"></h1>
-<p>الموسم الدراسي: <span id="year"></span></p>
-</header>
 <main>
-<nav class="cards">
-<a class="card" href="teachers.html"><b>الأساتذة</b><span data-count="teachers"></span></a>
-<a class="card" href="groups.html"><b>الأفواج</b><span data-count="groups"></span></a>
-<a class="card" href="rooms.html"><b>الحجرات</b><span data-count="rooms"></span></a>
-<a class="card" href="links.html"><b>توزيع الأساتذة والحجرات</b></a>
-<a class="card" href="generate.html"><b>إنشاء التوقيت</b></a>
-<a class="card" href="sheets.html"><b>عرض وطباعة</b></a>
-</nav>
-<p class="next"><b>الخطوة التالية:</b> <span id="next"></span></p>
-<div class="tools">
-<a class="button" href="settings.html">الإعدادات</a>
-<a class="button" href="guide.html">دليل الاستعمال</a>
+<section class="hero">
+<div>
+<h1>الخطوة التالية</h1>
+<p id="next"></p>
+<a class="button main big" id="go" hidden></a>
 </div>
+<div class="picture" id="week" aria-hidden="true"></div>
+</section>
+<nav class="cards" aria-label="معلومات المدرسة">
+<a class="card" href="teachers.html" data-icon="teachers"><b data-count="teachers"></b></a>
+<a class="card" href="groups.html" data-icon="groups"><b data-count="groups"></b></a>
+<a class="card" href="rooms.html" data-icon="rooms"><b data-count="rooms"></b></a>
+</nav>
 </main>
 <script src="app.js"></script>
 <script>
+// The timetable of the first group, in small: only its colours.
+function picture(days) {
+  const all = days.flat(), from = Math.min(...all.map(({ start }) => start));
+  const long = Math.max(...all.map(({ start, minutes }) => start + minutes)) - from;
+  return days.map(sessions => {
+    const line = element("div", "", "");
+    line.append(...sessions.map(({ start, minutes, color }) => {
+      const piece = element("i", "", "");
+      piece.style.cssText = `right:${(start - from) / long * 100}%;width:${minutes / long * 100}%`;
+      piece.style.setProperty("--color", color);
+      return piece;
+    }));
+    return line;
+  });
+}
+
 load("home").then(home => {
-  document.getElementById("name").textContent = home.name;
-  document.getElementById("year").textContent = home.year;
   document.getElementById("next").textContent = home.next;
   for (const place of document.querySelectorAll("[data-count]"))
     place.textContent = home.counts[place.dataset.count];
+  const go = document.getElementById("go");
+  go.href = home.page + ".html";
+  go.textContent = MENU.find(line => line[0] === home.page)[1];
+  sign(go, home.page).hidden = false;
+  if (home.week.length) document.getElementById("week").append(...picture(home.week));
+  else document.getElementById("week").innerHTML = LOGO;
 });
 </script>
 </body>

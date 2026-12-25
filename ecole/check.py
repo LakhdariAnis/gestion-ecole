@@ -22,7 +22,7 @@ class Broken(NamedTuple):
 
 
 # Rules that the school chooses. All others say that the timetable does not fit the school at all.
-SCHOOL_RULES = {"edge", "max_per_day", "same_day", "alternate", "free_day"}
+SCHOOL_RULES = {"edge", "max_per_day", "same_day", "alternate", "free_day", "free_afternoon"}
 
 
 class School:
@@ -42,15 +42,19 @@ class School:
             SELECT g.*, l.has_timetable, l.name || ' ' || g.name AS title
             FROM groups g JOIN levels l ON l.id = g.level_id ORDER BY l.pos, g.id""")}
         self.teachers = {t["id"]: t for t in rows("""
-            SELECT t.*, k.free_day FROM teachers t JOIN kinds k ON k.id = t.kind_id ORDER BY t.id""")}
+            SELECT t.*, k.free_day, k.free_afternoon FROM teachers t JOIN kinds k ON k.id = t.kind_id ORDER BY t.id""")}
         self.rooms = rows("SELECT * FROM rooms ORDER BY id")
         self.sessions = defaultdict(list)
         for s in rows("SELECT *, start + minutes AS end FROM sessions ORDER BY start, id"):
             self.sessions[s["group_id"]].append(s)
         times = defaultdict(lambda: defaultdict(list))  # (level, shift) -> day -> blocks
+        seconds = Counter()  # the starts of the second periods
         for b in rows("SELECT * FROM blocks ORDER BY start"):
             if b["day_id"] in self.days:
                 times[b["level_id"], b["shift_id"]][b["day_id"]].append(b)
+                seconds[b["start"]] += b["period"] > 1
+        # The afternoon begins when most second periods do, so one odd day does not move it. None: there is none.
+        self.afternoon = next((start for start, n in seconds.most_common(1) if n), None)
         self.blocks = {g["id"]: times[g["level_id"], g["shift_id"]] for g in self.groups.values()}
         self.study_days = {day for g in self.groups.values() if g["has_timetable"] for day in self.blocks[g["id"]]}
 
@@ -151,13 +155,21 @@ def check_group(school, group, mine):
 def check_teacher(school, teacher, work):
     """The broken rules of one teacher. work: the uses of the teacher in all groups."""
     found = list(_twice("teacher_twice", work, school.names, teacher=teacher["name"]))
-    if teacher["free_day"] == "off" or not work:
+    if not work:
         return found
     busy = {day for day, *_ in work}
     wanted = teacher["free_day_id"]
-    if wanted in busy or wanted is None and school.study_days <= busy:
+    if teacher["free_day"] != "off" and (wanted in busy or wanted is None and school.study_days <= busy):
         found.append(Broken("free_day", teacher["free_day"], "", teacher["name"], school.names.get(wanted, "")))
+    if teacher["free_afternoon"] != "off" and school.afternoon is not None and not free_afternoons(school, work):
+        found.append(Broken("free_afternoon", teacher["free_afternoon"], "", teacher["name"]))
     return found
+
+
+def free_afternoons(school, work):
+    """The study days on which a teacher has nothing that ends after the beginning of the afternoon."""
+    late = {day for day, _, end, _ in work if end > school.afternoon}
+    return [day for day in school.days if day in school.study_days - late]
 
 
 def _times(title, mine, blocks, days, names):

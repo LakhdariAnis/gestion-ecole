@@ -2,7 +2,7 @@
 .guide { max-width: 1000px; }
 .guide header { display: flex; justify-content: space-between; }
 .guide main { padding: 24px 32px; border: 1px solid var(--line); background: #fff; }
-.guide h1 { margin-bottom: 8px; text-align: center; }
+.guide h1 { justify-content: center; margin-bottom: 8px; }
 .guide h2 { margin: 14px 0 6px; padding: 2px 12px; background: var(--accent); color: #fff; font-size: 1.25em; }
 .guide h3 { margin: 0; color: var(--accent); font-size: 1.1em; }
 .guide img { display: block; width: 100%; border: 1px solid var(--line); }

@@ -186,6 +186,31 @@ class People(Web):
         self.assertIn("السنة الأولى أ", next(r for r in rooms.values() if r["name"] == groups[5]["room"])["groups"])
         self.refuses(404, api.UNKNOWN, "GET", "list/sessions")
 
+    def test_empty_afternoons(self):
+        def shown(*ids):
+            teachers = self.rows("teachers")
+            return [teachers[i]["afternoon"] for i in ids]
+        change = self.db.executescript
+        change("UPDATE sessions SET day_id = 4, start = 840 WHERE group_id = 5;"  # single shift
+               "DELETE FROM sessions WHERE group_id <> 5")
+        self.assertEqual(shown(5), [["الأحد", "الإثنين", "الثلاثاء", "الخميس"]])
+        change("DELETE FROM sessions")
+        # Known from the times of the group; for the second shift only the timetable can tell; a sport teacher has a day.
+        self.assertEqual(shown(1, 5, 21, 7, 25), [["الثلاثاء", "الخميس"]] * 2 + [["الثلاثاء"], None, None])
+        change("UPDATE levels SET has_timetable = 0 WHERE id = 1")
+        self.assertEqual(shown(7), [[]])
+
+    def test_the_button_and_the_picture_of_the_home_page(self):
+        def home():
+            data = self.call("GET", "home")[1]
+            return data["page"], len(data["week"])
+        self.assertEqual(home(), ("generate", 1))  # sessions on one day only, which do not fit the school
+        self.assertEqual({*self.call("GET", "home")[1]["week"][0][0]}, {"start", "minutes", "color"})
+        for sql, page in (("DELETE FROM sessions", "generate"), ("UPDATE groups SET room_id = NULL WHERE id = 1", "links"),
+                          ("UPDATE groups SET room_id = NULL; DELETE FROM rooms", "rooms"), ("DELETE FROM groups", "groups")):
+            self.db.executescript(sql)
+            self.assertEqual(home(), (page, 0))
+
     def test_remove_a_teacher_with_groups(self):
         sessions = self.one("SELECT count(*) FROM sessions")
         name = self.rows("teachers")[5]["name"]
@@ -277,7 +302,7 @@ class Pages(Web):
                            ("/rooms.html", "text/html"), ("/settings.html", "text/html"), ("/hours.html", "text/html"),
                            ("/subjects.html", "text/html"), ("/hours.js", "text/javascript"), ("/links.html", "text/html"), ("/generate.html", "text/html"), ("/generate.js", "text/javascript"),
                            ("/sheets.html", "text/html"), ("/sheets.js", "text/javascript"), ("/sheets.css", "text/css"),
-                           ("/links.js", "text/javascript"), ("/table.js", "text/javascript"), ("/style.css", "text/css"), ("/app.js", "text/javascript")):
+                           ("/links.js", "text/javascript"), ("/table.js", "text/javascript"), ("/style.css", "text/css"), ("/fonts.css", "text/css"), ("/app.js", "text/javascript")):
             answer, raw = self.raw("GET", path)
             self.assertEqual((answer.status, answer.headers.get_content_type()), (200, kind))
             self.assertTrue(raw)

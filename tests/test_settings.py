@@ -48,13 +48,14 @@ class Rules(Settings):
             "التناوب بين اللغة الفرنسية واللغة الإنجليزية: لا تأتي أي منهما في يومين متتاليين": "preferred",
             "يوم راحة في الأسبوع لأستاذ التربية البدنية": "strict",
             "يوم راحة في الأسبوع لأستاذ اللغة الفرنسية": "strict",
-            "يوم راحة في الأسبوع لأستاذ اللغة الإنجليزية": "strict"})
+            "يوم راحة في الأسبوع لأستاذ اللغة الإنجليزية": "strict",
+            "مساء فارغ في الأسبوع لأستاذ اللغة العربية": "preferred"})
 
     def test_change_where_it_says(self):
         for rule in self.ok("GET", "settings/rules")["rules"]:
             self.ok("PUT", f"{rule['table']}/{rule['id']}", {rule["field"]: "off"})
         after = self.rules()
-        self.assertEqual((len(after), set(after.values())), (8, {"off"}))  # a rule that is off can come back
+        self.assertEqual((len(after), set(after.values())), (9, {"off"}))  # a rule that is off can come back
 
     def test_add_and_remove(self):
         sentence = "التربية العلمية والتكنولوجية في أول الفترة أو آخرها"
@@ -67,7 +68,7 @@ class Rules(Settings):
         self.refuses(409, "توجد قاعدة لهاتين المادتين من قبل. غيّر القاعدة الموجودة.",
                      "POST", "pairs", {"subject_a": ENGLISH, "subject_b": FRENCH, "same_day": "strict"})
         self.asks("حذف القاعدتين بين اللغة الفرنسية واللغة الإنجليزية؟", "DELETE", "pairs/1")
-        self.assertEqual(len(self.rules()), 6)
+        self.assertEqual(len(self.rules()), 7)
 
 
 class Kinds(Settings):
@@ -82,6 +83,8 @@ class Kinds(Settings):
         row = self.ok("PUT", "kinds/2", {"homeroom": 1})
         self.assertEqual((row["homeroom"], row["free_day"]), (1, "off"))
         self.assertNotIn("يوم راحة في الأسبوع لأستاذ التربية البدنية", self.rules())
+        self.ok("PUT", "kinds/2", {"free_afternoon": "strict"})
+        self.assertEqual(self.ok("PUT", "kinds/2", {"homeroom": 0})["free_afternoon"], "off")  # its rule is not on the page any more
 
     def test_one_type_with_one_group_stays(self):
         self.refuses(409, api.LAST_HOMEROOM, "PUT", "kinds/1", {"homeroom": 0})

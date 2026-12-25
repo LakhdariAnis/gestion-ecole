@@ -204,18 +204,16 @@ function show() {
   at = Math.min(Math.max(at, 0), Math.max(all.length - 1, 0));
   for (const button of place("types").children) button.setAttribute("aria-pressed", button.dataset.list === list);
   let index = 0;
-  place("choices").replaceChildren(...data.lists[list].map(({ name, items }) => {
-    const buttons = items.map(item => {
-      const mine = index++;
-      const button = element("button", "button", item.name);
-      if (name && list === "groups") button.setAttribute("aria-label", `${name} ${item.name}`);
-      button.setAttribute("aria-pressed", mine === at);
-      button.onclick = () => choose(list, mine);
-      return button;
-    });
-    return box(`choice ${list}`, ...(name ? [element("h2", "", name)] : []), ...buttons);
+  place("choices").replaceChildren(...data.lists[list].flatMap(({ name, items }) => {
+    // The box shows one line: the name of a group alone, أ, says nothing.
+    const options = items.map(item => new Option(name && list === "groups" ? `${name} ${item.name}` : item.name, index++));
+    if (!name) return options;
+    const head = document.createElement("optgroup");
+    head.label = name;
+    head.append(...options);
+    return [head];
   }));
-  place("choices").querySelector("[aria-pressed=true]")?.scrollIntoView({ block: "nearest" });
+  place("choices").value = at;
   place("before").disabled = at === 0;
   place("after").disabled = at >= all.length - 1;
   place("out").hidden = list === "rooms" || !all.length; // the rooms are only to look at
@@ -275,13 +273,11 @@ function drawRange() {
 function choose(name, index) {
   [list, at] = [name, index];
   history.replaceState(null, "", `#${list}-${at}`);
-  // The button that he pressed is drawn again: the focus must not be lost.
-  const inList = place("choices").contains(document.activeElement);
   show();
-  if (inList) place("choices").querySelector("[aria-pressed=true]")?.focus();
 }
 
 for (const button of place("types").children) button.onclick = () => choose(button.dataset.list, 0);
+place("choices").onchange = () => choose(list, Number(place("choices").value));
 place("before").onclick = () => choose(list, at - 1);
 place("after").onclick = () => choose(list, at + 1);
 place("range").onchange = nameFile;
@@ -311,18 +307,18 @@ addEventListener("afterprint", () => {
 const BY_PRINTING = "الحل: افتح نافذة الطباعة، ثم اختر «حفظ بتنسيق PDF» مكان اسم الطابعة.";
 
 place("pdf").onclick = async () => {
-  const button = place("pdf"), text = button.textContent;
+  const button = place("pdf"), text = button.lastChild.textContent;
   // No sign that Windows refuses in the name of a file.
   const name = range()[2].replace(/[\s\\/:*?"<>|]+/g, "_") + ".pdf";
   button.disabled = true;
-  button.textContent = "⏳ انتظر…";
+  button.lastChild.textContent = "انتظر…";
   say(`يتم إعداد الملف (${range()[1].length > 1 ? papers(range()[1].length) : "ورقة واحدة"})…`);
   let made;
   try {
     made = await api("POST", "pdf", { list, at, range: place("range").value });
   } finally {
     button.disabled = false;
-    button.textContent = text;
+    button.lastChild.textContent = text;
   }
   if (!(made instanceof Blob)) {
     if (await ask("تعذر إعداد ملف PDF على هذا الحاسوب.", "فتح نافذة الطباعة", "إلغاء", element("p", "", BY_PRINTING))) print();

@@ -176,6 +176,15 @@ class Check(Tiny):
         self.swap(1, 1, 500, 2, 610)  # Greek teacher: days 2 and 3 here, 1 and 3 in the other group
         self.modes("kinds", "free_day", "id = 4", ("free_day", "", "Teacher 40", "", 0))
 
+    def test_free_afternoon(self):
+        # The afternoon begins at 910, like most second periods: the group of the late shift is there every day.
+        self.change("UPDATE blocks SET period = 2 WHERE start = 910",
+                    "UPDATE blocks SET period = 2 WHERE start = 610 AND day_id = 1")
+        self.modes("kinds", "free_afternoon", "id = 1", ("free_afternoon", "", "Teacher 2", "", 0))
+        self.change("UPDATE kinds SET free_afternoon = 'strict' WHERE id = 1",
+                    "DELETE FROM sessions WHERE group_id = 2 AND day_id = 2 AND start >= 910")
+        self.assertNotIn("free_afternoon", {b.rule for b in check(self.db)})
+
     def test_chosen_free_day(self):
         self.change("UPDATE teachers SET free_day_id = 2 WHERE id = 40")
         self.broken()

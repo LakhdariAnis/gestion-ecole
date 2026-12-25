@@ -60,7 +60,7 @@ def _answer(con):
         if s["day_id"] in active:
             sessions[s["group_id"]].append(s)
     subjects = rows("SELECT id, name, color, kind_id FROM subjects ORDER BY id")
-    teachers = rows("""SELECT t.*, k.name AS kind, k.homeroom, k.free_day FROM teachers t
+    teachers = rows("""SELECT t.*, k.name AS kind, k.homeroom, k.free_day, k.free_afternoon FROM teachers t
                        JOIN kinds k ON k.id = t.kind_id ORDER BY k.homeroom, k.id, t.id""")
     teacher_of = {(k["group_id"], k["kind_id"]): k["teacher_id"] for k in rows("SELECT * FROM links")}
     with_sheet = [g for g in groups if g["has_timetable"]]
@@ -151,7 +151,7 @@ def _answer(con):
     session_at = {(g["title"], s["day_id"], s["start"]): s["id"] for g in with_sheet for s in sessions[g["id"]]}
     day_ids = {day["name"]: day["id"] for day in days}
     # shortcut: two teachers with one name both lead to the first, until the checker gives ids
-    teacher_ids = {t["name"]: t["id"] for t in reversed(teachers) if t["free_day"] != "off"}
+    teacher_ids = {t["name"]: t["id"] for t in reversed(teachers)}
     problem, broken = None, check(con)
     if not any(sessions[g["id"]] for g in with_sheet):
         problem = NONE
@@ -161,7 +161,7 @@ def _answer(con):
             "broken": [] if problem else [
                 {"sentence": sentence(b), "strict": b.mode == "strict",
                  "session": session_at.get((b.group, day_ids.get(b.day), b.start)),
-                 "teacher": teacher_ids.get(b.teacher) if b.rule == "free_day" else None}
+                 "teacher": teacher_ids.get(b.teacher) if b.rule in ("free_day", "free_afternoon") else None}
                 for b in sorted(broken, key=lambda b: b.mode != "strict")],
             "undo": con.execute("SELECT 1 FROM moves").fetchone() is not None,
             "school": {row["key"]: row["value"] for row in rows("SELECT * FROM school")},

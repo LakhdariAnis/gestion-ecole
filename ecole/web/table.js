@@ -13,9 +13,11 @@ const plain = text => text.replace(/[\u064B-\u0652\u0640]/g, "").replace(/[أإ�
 //   field             a text box. type: "number", "color" or "check" (1 or 0). hint: shown in the empty box.
 //                     The first text box is the name of the row
 //   field, options    a choice of {id, name}. isFixed: only in a new row. when(row): whether the row has it
+//                     other(row): {text, icon} that the others show in its place, or null
+//   badge(row)        with a text box: the {mark, color} in front of it
 //   text(row), none   to read only, and what to show when it is empty. With isFixed: instead of the name of the choice
 //   color(row)        with isFixed: a mark in front of the cell
-// filter: {field, options}: buttons that show one type at a time. Without options: only choose() changes it
+// filter: {field, options}: the options can have a mark and a color too. Buttons that show one type at a time. Without options: only choose() changes it
 // start(rows): the first values of a new row, from the rows on show
 // propose(row, rows): a name for a new row
 // nextNames(rows, count): new rows are saved at once with these names, several at a time
@@ -36,29 +38,36 @@ function showList({ table, rows, addText, columns, filter, hasSearch, propose, n
   };
 
   const tools = element("div", "tools", "");
-  const addButton = element("button", "button main", addText);
+  const addButton = sign(element("button", "button main", addText), "add");
   const search = element("input", "", "");
   const count = element("input", "", "");
   const types = element("div", "types", "");
-  tools.append(addButton);
+  // A list that is the whole page has its button at the top, beside the title.
+  const isPage = place.matches("main") && !nextNames;
+  (isPage ? document.querySelector("header") : tools).append(addButton);
   if (nextNames) {
     Object.assign(count, { type: "number", min: 1, max: MOST_AT_ONCE, value: 1 });
     tools.append(labelled("العدد", count));
     count.onkeydown = event => { if (event.key === "Enter") addButton.click(); };
   }
-  if (hasSearch) {
-    search.type = "search";
-    search.oninput = showRows;
-    tools.append(labelled("بحث", search));
-  }
   if (filter?.options) {
+    // أستاذ is said once, in the title: only when all names begin with the same word.
+    const first = filter.options[0]?.name.split(" ")[0] + " ";
+    const isSame = filter.options.length > 1 && filter.options.every(({ name }) => name.startsWith(first));
     for (const option of [{ id: null, name: "الكل" }, ...filter.options]) {
-      const button = element("button", "button", option.name + " ");
+      const button = element("button", "button", (isSame && option.id !== null ? option.name.slice(first.length) : option.name) + " ");
       button.append(element("b", "", ""));
+      if (option.mark) button.prepend(badge(option));
       button.onclick = () => { chosen = option.id; showRows(); };
       button.option = option;
       types.append(button);
     }
+    tools.append(types);
+  }
+  if (hasSearch) {
+    search.type = "search";
+    search.oninput = showRows;
+    tools.append(labelled("بحث", search));
   }
 
   const scroll = element("div", "scroll", "");
@@ -69,7 +78,14 @@ function showList({ table, rows, addText, columns, filter, hasSearch, propose, n
   const body = sheet.createTBody();
   const empty = element("p", "empty", "القائمة فارغة.");
   scroll.append(sheet, empty);
-  place.append(tools, ...(types.children.length ? [types] : []), scroll);
+  place.append(...(tools.children.length ? [tools] : []), scroll);
+
+  function badge({ mark, color }) {
+    const made = element("span", "badge", mark);
+    made.style.setProperty("--color", color);
+    made.setAttribute("aria-hidden", "true"); // the name of the type is on the page too
+    return made;
+  }
 
   function labelled(text, box) {
     const label = element("label", "", text);
@@ -140,7 +156,7 @@ function showList({ table, rows, addText, columns, filter, hasSearch, propose, n
       line.onkeydown = event => { if (event.key === "Escape") dropDraft(); };
       buttons.append(keep, cancel);
     } else {
-      const button = element("button", "button remove", "حذف");
+      const button = sign(element("button", "button remove", "حذف"), "remove");
       button.onclick = () => removeLine(line);
       if (onMove) buttons.append(...[["▲", "تقديم", -1], ["▼", "تأخير", 1]].map(([sign, title, by]) => {
         const move = element("button", "button", sign);
@@ -203,6 +219,15 @@ function showList({ table, rows, addText, columns, filter, hasSearch, propose, n
       const isOn = !column.when || column.when(row);
       box.hidden = !isOn;
       dash.hidden = isOn;
+      const other = !isOn && column.other?.(row);
+      dash.textContent = other ? other.text : "—";
+      dash.className = other ? `rest ${other.icon}` : "none";
+      if (other) sign(dash, other.icon);
+      if (column.badge) {
+        cell.classList.add("badged");
+        cell.querySelector(".badge")?.remove();
+        cell.prepend(badge(column.badge(row)));
+      }
       if (options || type === "check") putBack(box, column, row);
       else if (row === old || box.value === String(old[field])) box.value = row[field] ?? ""; // else he is writing in it
     };

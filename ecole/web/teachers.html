@@ -8,7 +8,7 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body class="list">
-<header><h1>الأساتذة</h1><a class="button import" href="import.html">استيراد من Excel</a><a class="button" href="/">الصفحة الرئيسية</a></header>
+<header><h1>الأساتذة</h1><a class="button" data-icon="hours" href="import.html">استيراد من Excel</a></header>
 <main></main>
 <script src="app.js"></script>
 <script src="table.js"></script>
@@ -20,10 +20,12 @@ load("list/teachers").then(({ rows, kinds, days }) => showList({
   filter: { field: "kind_id", options: kinds },
   hasSearch: true,
   columns: [
-    { title: "الاسم", field: "name" },
+    { title: "الاسم", field: "name", badge: row => kinds.find(kind => kind.id === row.kind_id) },
     { title: "النوع", field: "kind_id", options: kinds },
-    { title: "يوم الراحة", field: "free_day_id", options: [{ id: null, name: "تلقائي" }, ...days],
-      when: row => kinds.find(kind => kind.id === row.kind_id).free_day !== "off" },
+    { title: "الراحة", field: "free_day_id", options: [{ id: null, name: "تلقائي" }, ...days],
+      when: row => kinds.find(kind => kind.id === row.kind_id).free_day !== "off",
+      other: ({ afternoon }) => afternoon && (afternoon.length ? { text: `مساء ${afternoon.join(" و")}`, icon: "afternoon" }
+        : { text: "بدون مساء فارغ", icon: "alert" }) },
     { title: "الأفواج", text: row => row.groups?.join("، "), none: "بدون فوج" },
     { title: "الحجم الساعي", text: row => row.hours, none: "" },
   ],

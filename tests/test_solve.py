@@ -96,6 +96,20 @@ class Solve(Tiny):
         self.count(1, CALC, 3)
         self.modes("kinds", "free_day", "id = 4", "free_day")
 
+    def test_free_afternoon(self):
+        self.change("UPDATE blocks SET period = 2 WHERE shift_id = 2")
+        # In the second shift the afternoon begins with the day: only others could give the whole day.
+        self.modes("kinds", "free_afternoon", "id = 1", "free_afternoon")
+
+    def test_free_afternoon_is_made_with_the_sessions_of_others(self):
+        # The late blocks of each day are the afternoon: Music and a language can fill one.
+        self.change("UPDATE blocks SET period = 2 WHERE start = 610", "UPDATE groups SET shift_id = 1",
+                    "UPDATE kinds SET free_afternoon = 'strict' WHERE id = 1", "DELETE FROM groups WHERE id > 1")
+        self.assertEqual(self.solve(), 0)
+        self.assertEqual(self.broken(), {})
+        self.assertTrue(self.db.execute("""SELECT day_id FROM sessions JOIN lines n ON n.id = line_id
+            WHERE start >= 610 GROUP BY day_id HAVING min(subject_id) >= 3""").fetchall())
+
     def test_chosen_free_day_is_kept(self):
         for day in (1, 2, 3):
             self.change(f"UPDATE teachers SET free_day_id = {day} WHERE id = 30")
@@ -264,7 +278,9 @@ class RealSchool(Case):
                 self.assertLess(last["seconds"], 60)
                 with mock.patch.dict(solve.os.environ, ECOLE_DATA=str(data)):
                     con = self.open()
-                self.assertEqual(check(con), [])
+                # The second shift of year 4 has no afternoon that others can fill, and two sport teachers
+                # cannot take the last hour of Thursday from three groups. All other teachers have one.
+                self.assertEqual([(b.rule, b.mode) for b in check(con)], [("free_afternoon", "preferred")] * 2)
                 self.assertEqual(con.execute("SELECT count(*) FROM sessions").fetchone()[0], 600)
                 first = next(e["seconds"] for e in map(json.loads, out.splitlines()) if e["best"] is not None)
                 print(f"seed {seed}: first full timetable {first} s, best {last['seconds']} s, {err.split()[-1]} MB")

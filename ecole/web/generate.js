@@ -62,7 +62,7 @@ function showReady({ made, wishes, old, locked, found, checks, longer, previous 
 
   const start = place("start");
   start.disabled = checks.some(({ level }) => level === "stop");
-  start.textContent = made ? "إنشاء التوقيت من جديد" : "إنشاء التوقيت";
+  start.lastChild.textContent = made ? "إنشاء التوقيت من جديد" : "إنشاء التوقيت";
   // One main button: after a timetable is made, that is عرض وطباعة.
   start.classList.toggle("main", !made && !longer);
   start.classList.toggle("big", !made && !longer);
