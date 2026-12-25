@@ -10,6 +10,8 @@
 <body class="list links">
 <header>
 <h1>توزيع الأساتذة والحجرات</h1>
+<button class="button" id="undo" hidden>تراجع عن آخر تبديل</button>
+<button class="button" id="exchange" data-icon="teachers" disabled>تبديل أستاذين</button>
 <button class="button main" id="propose" data-icon="links" disabled>اقتراح توزيع تلقائي</button>
 </header>
 <main>
@@ -18,6 +20,7 @@
 <div class="scroll"><table><thead><tr id="titles"></tr></thead><tbody id="groups"></tbody></table></div>
 </main>
 <script src="app.js"></script>
+<script src="exchange.js"></script>
 <script src="links.js"></script>
 </body>
 </html>

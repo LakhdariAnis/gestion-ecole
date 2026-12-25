@@ -63,6 +63,7 @@ function arm() {
     place("lock-all").onclick = () => lock({ group: sheet.group }, !locked, "lock-all");
   }
   place("lock-all").hidden = !sheet.group;
+  place("exchange").hidden = list !== "teachers";
   reach(paper.querySelector(".pick"));
 }
 
@@ -233,6 +234,13 @@ place("undo").onclick = async () => {
   showSessions(answer.sessions);
   line(answer.exchange ? "✓ تم التراجع عن تبديل الأستاذين." : "✓ تم التراجع عن آخر نقل.");
 };
+
+place("exchange").onclick = () => exchangeTeachers(itemsOf("teachers")[at].id, async sentence => {
+  data = await load("sheets");
+  show();
+  say(sentence);
+  place("exchange").focus();
+});
 
 // The reason of the place under the mouse, or of the one with the focus.
 function explain({ target }) {
