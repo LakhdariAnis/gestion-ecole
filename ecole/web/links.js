@@ -24,6 +24,7 @@ function inTurn(job) {
     } finally {
       try {
         page = await load("distribution");
+        place("undo").hidden = !(await load("exchange")).undo;
       } finally {
         if (--waiting === 0 && page) show();
       }
@@ -228,5 +229,17 @@ proposeButton.onclick = async () => {
 
 inTurn(() => {}).then(() => {
   place("titles").append(...["الفوج", ...columns().map(column => column.title)].map(title => element("th", "", title)));
-  proposeButton.disabled = false;
+  proposeButton.disabled = place("exchange").disabled = false;
 });
+
+place("exchange").onclick = () => exchangeTeachers(null, async sentence => {
+  await inTurn(() => {});
+  say(sentence);
+  place("exchange").focus();
+});
+
+place("undo").onclick = async () => {
+  await inTurn(() => api("POST", "exchange/undo", {}));
+  say("تم التراجع عن تبديل الأستاذين.");
+  place("exchange").focus();
+};

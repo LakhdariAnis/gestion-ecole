@@ -286,6 +286,7 @@ dialog:has(.choices) { width: 760px; max-width: 95vw; }
 .messages .stop { border-color: var(--danger); background: #fdecea; }
 .messages .warning { border-color: #e08a00; background: #fff6dc; }
 .messages .fine { border-color: #1c6b3a; background: #e6f4ea; }
+.links [hidden] { display: none; }
 .links .scroll { scroll-padding-block: 44px 72px; }
 .links table { min-width: 1080px; table-layout: fixed; }
 .links :is(th, td) { padding: 2px 6px; }
@@ -303,6 +304,24 @@ dialog:has(.changes) { width: 860px; max-width: 95vw; }
 .changes table { width: 100%; border-collapse: collapse; }
 .changes :is(th, td) { padding: 4px 10px; border-bottom: 1px solid var(--line); text-align: start; }
 .changes .new { background: #fff6dc; }
+
+/* The window that exchanges two teachers. Complete at 1366x768 with 10 groups each: only the result scrolls. */
+dialog.exchange { width: 900px; max-width: 95vw; padding: 16px 24px; font-size: 18px; }
+.exchange h2 { margin: 0 0 8px; font-size: 24px; }
+.exchange .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.exchange .side { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.exchange .side > label { display: grid; font-weight: 700; }
+.exchange select { min-height: 44px; padding: 2px 8px; border: 2px solid var(--line); border-radius: 8px; background: #fff; font-weight: 400; }
+.exchange fieldset { display: grid; flex: 1; grid-template-columns: 1fr 1fr; align-content: start; gap: 0 12px; min-width: 0; max-height: 36vh; margin: 0; padding: 4px 12px 8px; overflow: auto; border: 2px solid var(--line); border-radius: 8px; }
+.exchange fieldset label { display: flex; align-items: center; gap: 8px; min-height: 32px; cursor: pointer; }
+.exchange input { flex: none; width: 22px; height: 22px; margin: 0; accent-color: var(--accent); }
+.exchange .result { height: 24vh; margin-top: 12px; overflow: auto; }
+.exchange .result p { margin-bottom: 4px; padding: 3px 12px; border-inline-start: 6px solid var(--line); }
+.exchange .result .fine { border-color: #1c6b3a; background: #e6f4ea; }
+.exchange .result .warning { border-color: #e08a00; background: #fff6dc; }
+.exchange .result .stop { border-color: var(--danger); background: #fdecea; }
+.exchange .buttons { margin-top: 12px; }
+.exchange [hidden] { display: none; }
 
 /* The page that makes the timetable */
 .generate header { display: flex; align-items: center; justify-content: space-between; }

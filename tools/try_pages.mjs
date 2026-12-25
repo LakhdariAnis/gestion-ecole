@@ -1,6 +1,7 @@
 // Try the pages in a real browser without a window, as the director would, on a slow PC. It fails when something is wrong.
-//   PLAYWRIGHT=<folder of playwright> node tools/try_pages.mjs [year] [day] [bad] [long] [closed] [disk] [power]
+//   PLAYWRIGHT=<folder of playwright> node tools/try_pages.mjs [year] [day] [bad] [long] [closed] [disk] [power] [exchange]
 // year: the way of a new school year. day: a teacher leaves. bad: a school that cannot work, two clicks.
+// exchange: two teachers change their groups.
 // long: very long names. closed: the program is closed while a page is open. disk: the disk is full. power: the power goes while a timetable is made.
 // CHROMIUM=<program>: another browser than the one of playwright.
 // GUIDE=<folder>: the pictures of guide.html, made in the way "year".
@@ -662,6 +663,153 @@ Object.assign(WAYS, {
       t.check("the program opens as usual", await page.locator("#made").isVisible());
     }
     t.log("     copies:", readdirSync(join(program.data, "copies")).length);
+    return t;
+  },
+});
+
+// Exchange two teachers: the window on the page of the links, and on the sheet of a teacher.
+Object.assign(WAYS, {
+  async exchange(program) {
+    const t = await open(program, { video: true }), { page } = t;
+    await import_(t);
+    await t.home();
+    await t.go("توزيع الأساتذة والحجرات");
+    await t.propose();
+    await t.home();
+    await t.go("إنشاء التوقيت");
+    t.check("a timetable is made", await t.make());
+    const links = () => JSON.stringify(program.sql("SELECT group_id, kind_id, teacher_id FROM links ORDER BY 1, 2"));
+    const all = () => links() + JSON.stringify(program.sql(TIMETABLE));
+    const teachers = like => program.sql(`SELECT t.id FROM teachers t JOIN kinds k ON k.id = t.kind_id
+      JOIN links l ON l.teacher_id = t.id JOIN sessions s ON s.group_id = l.group_id WHERE k.name LIKE '%${like}%' GROUP BY t.id ORDER BY t.id`).map(([id]) => String(id));
+    const window_ = page.locator("dialog.exchange"), first = window_.locator("select").nth(0), second = window_.locator("select").nth(1);
+    const result = window_.locator(".result p"), main = window_.locator(".buttons .main:visible");
+    const fits = async what => t.check(`${what}: the window is complete`, await window_.evaluate(dialog => {
+      const { top, bottom } = dialog.getBoundingClientRect();
+      return top >= 0 && bottom <= innerHeight && [dialog, ...dialog.querySelectorAll("fieldset")]
+        .every(box => box.scrollHeight <= box.clientHeight + 1 && box.scrollWidth <= box.clientWidth + 1);
+    }));
+    const choose = async (a, b) => {
+      await first.selectOption(a);
+      await second.selectOption(b);
+      await result.first().waitFor();
+    };
+
+    await t.go("الصفحة الرئيسية");
+    await t.go("توزيع الأساتذة والحجرات");
+    const open_ = async () => {
+      await page.locator("#exchange").click();
+      await window_.waitFor();
+    };
+
+    // two Arabic teachers
+    const [a, b] = teachers("العربية"), before = all();
+    await open_();
+    await choose(a, b);
+    await fits("Arabic");
+    t.log("     ", await result.first().textContent(), "/", await main.textContent());
+    await page.mouse.move(0, 0);
+    await t.shot("works");
+    await t.pause(900);
+    await main.click();
+    if (await main.textContent().catch(() => "") === "حفظ") await main.click();
+    await window_.waitFor({ state: "detached", timeout: 90000 });
+    t.check("two Arabic teachers are exchanged", all() !== before);
+    await t.pause(900);
+    await page.locator("#undo").click();
+    await t.said("تم التراجع");
+    t.check("undo on the page of the links", all() === before && await page.locator("#undo").isHidden());
+
+    // two sport teachers: one group less until something clashes
+    const sport = teachers("البدنية");
+    await open_();
+    await choose(sport[0], sport[1]);
+    await fits("10 groups each");
+    t.check("10 groups for each", await window_.locator("input").count() === 20);
+    const boxes = window_.locator("input");
+    let clash = false;
+    for (let at = 0; !clash && at < 20; at++) {
+      await boxes.nth(at).uncheck();
+      await page.waitForTimeout(400);
+      clash = await window_.locator(".result .stop").count() > 0;
+      if (!clash) await boxes.nth(at).check();
+    }
+    t.check("a clash is found", clash);
+    await fits("clash");
+    for (const text of await result.allTextContents()) t.log("     -", text);
+    await page.mouse.move(0, 0);
+    await t.shot("clash");
+    await t.pause(1500);
+    const same = all();
+    await page.keyboard.press("Escape");
+    await window_.waitFor({ state: "detached" });
+    t.check("Esc changes nothing", all() === same);
+
+    // cancel while it runs, and at the end
+    const toClash = async () => {
+      const off = [];
+      await open_();
+      await choose(sport[0], sport[1]);
+      for (let at = 0; at < 20; at++) {
+        await boxes.nth(at).uncheck();
+        await page.waitForTimeout(400);
+        if (await window_.locator(".result .stop").count()) return;
+        await boxes.nth(at).check();
+      }
+    };
+    const repair = async () => {
+      await main.click();
+      await page.locator("dialog.exchange .buttons .main", { hasText: /^حفظ$/ }).waitFor({ timeout: 90000 });
+    };
+    await toClash();
+    await main.click();
+    await page.waitForTimeout(500);
+    await window_.locator(".buttons button", { hasText: "إلغاء" }).click();
+    await page.waitForTimeout(2000);
+    t.check("cancel while it runs: nothing is saved, the solver ends", all() === same && !program.children().length);
+    await toClash();
+    await repair();
+    t.log("     ", await result.first().textContent());
+    await fits("repaired");
+    await t.shot("repaired");
+    await window_.locator(".buttons button", { hasText: "إلغاء" }).click();
+    await page.waitForTimeout(500);
+    t.check("cancel at the end: nothing is saved", all() === same);
+    await toClash();
+    await repair();
+    await t.pause(900);
+    await main.click();
+    await window_.waitFor({ state: "detached" });
+    t.check("the repair is saved, the checker finds nothing", all() !== same && !program.wrong().length, program.wrong()[0]);
+
+    // from the sheet of a teacher, with the keyboard only; then undo
+    await t.go("الصفحة الرئيسية");
+    await t.go("عرض وطباعة");
+    await page.locator("[data-list=teachers]").click();
+    await page.locator("#edit").click();
+    await page.locator("#undo").click();
+    await page.locator("#line", { hasText: "تبديل" }).waitFor();
+    t.check("undo of the repair", all() === same);
+    await page.locator("[data-list=teachers]").click();
+    const index = await page.locator("#choices option").evaluateAll((all, id) =>
+      all.findIndex((_, i) => String(itemsOf("teachers")[i].id) === id), a);
+    await page.locator("#choices").selectOption(String(index));
+    await t.fits("the sheet of a teacher in تعديل");
+    await t.shot("sheet");
+    await page.locator("#exchange").focus();
+    await page.keyboard.press("Enter");
+    await window_.waitFor();
+    t.check("the teacher of the sheet is the first", await first.inputValue() === a);
+    t.check("the second box has the focus", await second.evaluate(box => box === document.activeElement));
+    await page.keyboard.press("ArrowDown");
+    await result.first().waitFor();
+    for (let i = 0; i < 8 && !await main.evaluate(button => button === document.activeElement); i++) await page.keyboard.press("Tab");
+    await page.keyboard.press("Enter");
+    await window_.waitFor({ state: "detached", timeout: 90000 });
+    t.check("exchanged with the keyboard", all() !== same);
+    await page.locator("#undo").click();
+    await page.locator("#line", { hasText: "تبديل" }).waitFor();
+    t.check("and taken back", all() === same);
     return t;
   },
 });
