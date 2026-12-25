@@ -81,11 +81,77 @@ class Generate(Tiny, Web):
         self.assertIn("التوقيت جاهز", self.call("GET", "home")[1]["next"])
         # Another run asks first.
         before = self.rows()
-        self.assertEqual(self.call("POST", "generate", {}), (409, {"question": generate.REPLACE}))
+        self.assertEqual(self.call("POST", "generate", {}), (409, {"question": generate.REPLACE_FEW}))
         self.assertFalse(self.server.generator.running())
         self.assertEqual(self.rows(), before)
         self.assertTrue(self.post("?sure=1")["running"])
         self.assertEqual(self.ended()["made"], "تم إنشاء توقيت 3 أفواج")
+
+    def test_two_ways(self):
+        self.assertFalse(self.call("GET", "generate")[1]["exists"])
+        self.by_hand()
+        before = generate.places(self.db)
+        state = self.call("GET", "generate")[1]
+        self.assertEqual((state["exists"], state["moved"]), (True, None))
+        self.post("?sure=1")
+        self.assertEqual(self.ended()["moved"], generate.NONE_MOVED)
+        self.assertEqual(sorted(generate.places(self.db)), sorted(before))
+        # A teacher cannot come on day 1 any more.
+        self.change("UPDATE teachers SET free_day_id = 1 WHERE id = 30")
+        self.post("?sure=1")
+        said = self.ended()["moved"]
+        gone = generate.moved(before, generate.places(self.db))
+        self.assertIn(f"{len(gone)} من 36.", said)
+        titles = {1: "Red A", 2: "Red B", 3: "Blue A"}
+        self.assertEqual({g for g, title in titles.items() if title in said}, {s[0] for s in gone})
+        self.change("UPDATE sessions SET locked = 1 WHERE id = (SELECT min(id) FROM sessions)")
+        self.assertEqual(self.call("GET", "generate")[1]["moved"], said)
+        # Another timetable since then: the line is not true any more.
+        self.change("DELETE FROM sessions WHERE group_id = 3")
+        self.assertIsNone(self.call("GET", "generate")[1]["moved"])
+        self.assertEqual(self.call("POST", "generate", {"new": True}), (409, {"question": generate.REPLACE}))
+        self.post("?sure=1", {"new": True})
+        self.assertIsNone(self.ended()["moved"])
+
+    def test_longer_compares_with_the_first_timetable(self):
+        self.by_hand()
+        first = generate.places(self.db)
+        generator = self.server.generator
+        self.fake("say('better', sessions=solve.Run(data, seed=5).timetable()[0])\nsay('done', proven=False)")
+        self.post("?sure=1")
+        said = self.ended()["moved"]
+        self.assertNotEqual(said, generate.NONE_MOVED)
+        self.post("?sure=1", {"longer": True})
+        self.assertEqual((self.ended()["moved"], generator.base), (said, first))
+        self.change("DELETE FROM sessions WHERE group_id = 3")
+        self.post("?sure=1", {"longer": True})
+        self.assertEqual(len(generator.base), 24)  # changed by hand: this is the old one now
+        self.ended()
+
+    def exchange(self, con):
+        con.execute("UPDATE teachers SET free_day_id = 1 WHERE id = 30")
+
+    def test_change_is_saved_with_the_timetable(self):
+        self.by_hand()
+        day = "SELECT free_day_id FROM teachers WHERE id = 30"
+        generator = self.server.generator
+        generator.start(sure=True, change=self.exchange)
+        self.assertIsNone(self.one(day))  # not before the end
+        state = self.ended()
+        self.assertTrue(state["made"], state)
+        self.assertEqual(self.one(day), 1)
+        self.assertEqual(check(self.db), [])
+
+    def test_change_that_fails_saves_nothing(self):
+        self.by_hand()
+        before = self.rows()
+        generator = self.server.generator
+        self.fake("say('better', sessions=[(1, 11, 1, 500, 50)])")
+        with mock.patch("traceback.print_exc"):
+            generator.start(sure=True, change=self.exchange)
+            self.assertEqual([r["sentence"] for r in self.ended()["found"]], [reason("wrong").sentence])
+        self.assertIsNone(self.one("SELECT free_day_id FROM teachers WHERE id = 30"))
+        self.assertEqual(self.rows(), before)
 
     def test_never_two_at_once(self):
         self.fake("time.sleep(60)")
@@ -222,7 +288,7 @@ class Program(Case):
             import time
             from ecole.generate import Generator
             generator = Generator()
-            generator.start(False, False)
+            generator.start(sure=False)
             while not generator.phase:
                 time.sleep(0.02)
             print(generator.process.pid, flush=True)

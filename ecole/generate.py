@@ -10,6 +10,7 @@ import sys
 import threading
 import time
 import traceback
+from collections import Counter
 from contextlib import closing
 
 from ecole import api, copies, db, reasons
@@ -19,11 +20,16 @@ INPUT = ("days", "kinds", "subjects", "pairs", "levels", "lines", "blocks", "gro
 
 COMMAND = ("-m", "ecole.solve")
 REPLACE = "يوجد توقيت من قبل. كل الحصص غير المثبتة ستتغير. هل تريد إنشاء توقيت جديد؟"
+REPLACE_FEW = "يوجد توقيت من قبل. تبقى الحصص في مكانها قدر الإمكان، ولا يتغير إلا ما يلزم. هل تريد المتابعة؟"
 MADE = "تم إنشاء توقيت {groups}"
 OLD = "يوجد توقيت، لكنه لم يعد يوافق معلومات المدرسة. الحل: أنشئ التوقيت من جديد."
 
 EMPTY = "الوقت الفارغ بين الحصص في الأسبوع: {total}. {teachers}."
 NO_EMPTY = "لا يوجد وقت فارغ بين حصص أساتذة عدة أفواج."
+
+MOVED = "عدد الحصص التي تغير مكانها: {n} من {all}."
+NONE_MOVED = "لم يتغير مكان أي حصة."
+NEW_SHEETS = " الأفواج التي تغير توقيتها: {groups}."
 
 LOCKED = "عدد الحصص المثبتة: {n}. تبقى في مكانها."
 
@@ -55,12 +61,26 @@ def read(con):
     return data
 
 
-def save(con, data, sessions):
-    """Replace all sessions that are not locked, or change nothing."""
+def places(con):
+    """All sessions, as the solver gives them: (group, line, day, start, minutes)."""
+    return [tuple(row) for row in con.execute("SELECT group_id, line_id, day_id, start, minutes FROM sessions ORDER BY id")]
+
+
+def moved(old, new):
+    """The old sessions that are not at their place any more."""
+    return list((Counter(old) - Counter(new)).elements())
+
+
+def save(con, data, sessions, change=None):
+    """Replace all sessions that are not locked, or change nothing.
+
+    data: the school as it is saved now. change: see Generator.start()."""
     with con:
         con.execute("BEGIN IMMEDIATE")
         if read(con) != data:
             raise Stopped("changed", "The school was changed while the timetable was made")
+        if change:
+            change(con)
         con.execute("DELETE FROM sessions WHERE NOT locked")
         locked = {(s["group_id"], s["line_id"], s["day_id"], s["start"], s["minutes"]) for s in data["locked"]}
         con.executemany("INSERT INTO sessions (group_id, line_id, day_id, start, minutes) VALUES (?, ?, ?, ?, ?)",
@@ -85,6 +105,9 @@ class Generator:
         self.cancelled = False
         self.found = []  # why the last run made no timetable
         self.longer = False  # whether more time could give a better result than the last run
+        self.change = None  # see start()
+        self.base = []  # the timetable that the last run changed as little as possible, or empty: a new one
+        self.saved = None  # the timetable that the last run saved
         self.data = None  # the school when the last run ended: what it found is only true for this
 
     def running(self):
@@ -92,21 +115,42 @@ class Generator:
 
     def answer(self, method, parts, body, sure):
         if (method, parts) == ("POST", []):
-            self.start(body == {"longer": True}, sure)
+            if body == {"longer": True}:
+                self.start(sure, longer=True)
+            else:
+                self.start(sure, fresh=body == {"new": True})
         elif (method, parts) in (("POST", ["enough"]), ("POST", ["cancel"])):
             self.stop(cancel=parts == ["cancel"])
         elif (method, parts) != ("GET", []):
             raise api.Refused(404, api.UNKNOWN)
         return self.status()
 
-    def start(self, longer, sure):
+    def start(self, sure, fresh=False, longer=False, change=None):
+        """fresh: do not look at the old timetable. longer: the last run again, with more time.
+
+        change: a function that changes the school through the connection it gets, without a transaction of its own.
+        It is tried before the run and taken back, and saved together with the new timetable."""
         with self.lock:
             if self.running():
                 return
             with closing(db.connect()) as con:
                 if not sure and con.execute("SELECT 1 FROM sessions WHERE NOT locked").fetchone():
-                    raise api.Question(REPLACE)
-                data = read(con)
+                    raise api.Question(REPLACE if fresh else REPLACE_FEW)
+                data, now = read(con), places(con)
+                if longer and self.longer:
+                    change = self.change
+                    # Else the sessions that the last run moved would count as the old ones.
+                    base = self.base if self.saved == now else now if self.base else []
+                else:
+                    base = [] if fresh else now
+                con.execute("BEGIN IMMEDIATE" if change else "BEGIN")
+                try:
+                    if change:
+                        change(con)
+                    school = {"data": read(con), "old": base,
+                              "stops": [r._asdict() for r in reasons.find(con) if r.level == "stop"]}
+                finally:
+                    con.execute("ROLLBACK")
                 usual = int(con.execute("SELECT value FROM school WHERE key = 'solver_seconds'").fetchone()[0])
             self.seconds = 2 * self.seconds if longer and self.longer else usual
             low = {}
@@ -121,7 +165,8 @@ class Generator:
                 os.setpriority(os.PRIO_PROCESS, self.process.pid, 10)
             self.began, self.phase, self.best, self.cancelled = time.monotonic(), "", None, False
             self.found, self.longer = [], False
-            self.thread = threading.Thread(target=self._follow, args=(data,), daemon=True)
+            self.change, self.base, self.saved = change, base, None
+            self.thread = threading.Thread(target=self._follow, args=(data, school), daemon=True)
             self.thread.start()
 
     def stop(self, cancel):
@@ -133,8 +178,13 @@ class Generator:
             self.process.kill()
         self.thread.join()
 
-    def _follow(self, data):
+    def _follow(self, data, school):
         event = {}
+        try:
+            self.process.stdin.write(json.dumps(school) + "\n")
+            self.process.stdin.flush()
+        except OSError:  # it has ended already: the reason comes below
+            pass
         for line in self.process.stdout:
             try:
                 event = json.loads(line)
@@ -146,14 +196,18 @@ class Generator:
                     self.best = [tuple(s) for s in event["sessions"]]
         self.process.wait()
         self.process.stdout.close()
-        self.process.stdin.close()
+        try:
+            self.process.stdin.close()
+        except OSError:  # what it did not read
+            pass
         with self.lock:
             if self.cancelled:
                 return
             try:
                 with closing(db.connect()) as con:
                     if self.best:  # also when the process broke down after it
-                        save(con, data, self.best)
+                        save(con, data, self.best, self.change)
+                        self.change, self.saved = None, places(con)
                         self.longer = event["phase"] == "done" and not event["proven"]
                     elif event.get("phase") == "stopped":
                         self.found = [reasons.Reason(**r | {"groups": tuple(r["groups"])}) for r in event["reasons"]]
@@ -188,12 +242,17 @@ class Generator:
                 empty = empty_time(con) if groups else []
                 locked = con.execute("SELECT count(*) FROM sessions WHERE locked").fetchone()[0]
                 previous = copies.previous(con) is not None
+                now = places(con)
+                free = con.execute("SELECT 1 FROM sessions WHERE NOT locked").fetchone() is not None
+                changes = _changes(con, self.base, now) if self.base and self.saved == now else None
             is_right = groups > 0 and all(b.mode == "preferred" for b in broken)
             found = [r for r in self.found if same and r not in checks]
             return {
                 "running": False,
                 "cancelled": self.cancelled,
                 "made": MADE.format(groups=api.counted(groups, "groups", groups == 2)) if is_right else None,
+                "exists": free,  # there is a timetable to change or to replace
+                "moved": changes if is_right else None,
                 "wishes": [sentence(b) for b in broken] if is_right else [],
                 "empty": _empty(empty) if is_right and empty else None,
                 "old": None if is_right or not groups else
@@ -204,6 +263,16 @@ class Generator:
                 "longer": api.counted(2 * self.seconds, "seconds") if self.longer and same else None,
                 "previous": previous,
             }
+
+
+def _changes(con, old, new):
+    gone = moved(old, new)
+    groups = {s[0] for s in gone + moved(new, old)}
+    titles = [row["title"] for row in con.execute("""
+        SELECT g.id, l.name || ' ' || g.name AS title FROM groups g JOIN levels l ON l.id = g.level_id
+        WHERE l.has_timetable ORDER BY l.pos, g.id""") if row["id"] in groups]
+    return ((MOVED.format(n=len(gone), all=len(old)) if gone else NONE_MOVED)
+            + (NEW_SHEETS.format(groups="، ".join(titles)) if titles else ""))
 
 
 def _empty(teachers):

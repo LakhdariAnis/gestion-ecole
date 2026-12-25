@@ -6,6 +6,7 @@ from unittest import mock
 
 from ecole import assign, solve
 from ecole.check import check, empty_time
+from ecole.generate import moved, places
 from tests.test_check import CALC, GREEK, LATIN, MUSIC, READ, Tiny
 from tests.test_db import Case
 
@@ -240,6 +241,48 @@ class Solve(Tiny):
         with mock.patch.object(solve.Run, "_fill", fill):
             self.assertEqual(self.no_holes(threads=2)[-1], wanted)
         self.assertGreater(len(calls), 2)
+
+    def again(self, **options):
+        """A run that keeps the old places; return the number of moved sessions."""
+        old = places(self.db)
+        self.solve(old=old, **options)
+        self.assertNotIn("strict", {mode for _, mode in self.broken()})
+        return len(moved(old, places(self.db)))
+
+    def test_nothing_changed_nothing_moves(self):
+        self.by_hand()
+        before = sorted(places(self.db))
+        for seed in (1, 2, 3):
+            self.assertEqual(self.again(seed=seed, threads=2), 0)
+            self.assertEqual(sorted(places(self.db)), before)
+
+    def test_few_sessions_move(self):
+        self.by_hand()
+        self.change("UPDATE teachers SET free_day_id = 1 WHERE id = 30")  # one session is on this day, or none
+        there = self.one("SELECT count(*) FROM sessions JOIN lines n ON n.id = line_id WHERE subject_id = 3 AND day_id = 1")
+        self.assertGreater(there, 0)
+        moves = self.again(threads=2)
+        self.assertGreaterEqual(moves, 2 * there)  # another one takes each place
+        self.assertLess(moves, 18)  # of 36
+
+    def test_old_sessions_that_cannot_stay_count_as_moved(self):
+        self.by_hand()
+        old = places(self.db)
+        # Another line for the same subject: the old one is gone, its places are free.
+        self.change("INSERT INTO lines (id, level_id, subject_id, minutes, count) SELECT 99, level_id, subject_id, minutes, count"
+                    " FROM lines WHERE id = 22", "UPDATE lines SET level_id = NULL WHERE id = 22")
+        n = sum(s[1] == 22 for s in old)
+        self.assertEqual(self.again(threads=2), n)
+
+    def test_rules_come_before_old_places(self):
+        self.change("UPDATE pairs SET alternate = 'off', same_day = 'off'")
+        self.by_hand()
+        self.change("UPDATE subjects SET edge = 'off'")
+        self.solve()
+        self.change(f"UPDATE subjects SET edge = 'preferred' WHERE id = {MUSIC}",
+                    "UPDATE pairs SET alternate = 'preferred', same_day = 'preferred'")
+        self.again(threads=2)
+        self.assertEqual(self.broken(), {})
 
     def test_changed_school_is_not_overwritten(self):
         self.by_hand()
