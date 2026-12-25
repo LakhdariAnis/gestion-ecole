@@ -9,7 +9,7 @@ from collections import Counter, defaultdict
 from contextlib import closing
 
 from ecole import api, db
-from ecole.check import School, check_group, check_teacher, empty_minutes, uses_of_teachers
+from ecole.check import School, check_group, check_teacher, empty_minutes, longest_day, uses_of_teachers
 from ecole.generate import OLD, sentence
 from ecole.reasons import clock
 
@@ -19,6 +19,7 @@ NEVER = {"teacher_twice", "group_twice", "outside", "empty", "length", "count"}
 
 TWICE = "{teacher} مع {group} في هذا الوقت (يوم {day} على {time})."
 EMPTY = "{teacher}: يزيد الوقت الفارغ بين حصصه في الأسبوع من {before} إلى {after}."
+LONGEST = "{teacher}: يزيد عمله في أطول يوم من {before} إلى {after}."
 LOCKED = "هذه الحصة مثبتة في مكانها. الحل: ألغ تثبيتها أولا."
 OTHER_LOCKED = "حصة «{name}» يوم {day} على {time} مثبتة في مكانها. الحل: ألغ تثبيتها أولا."
 SAME = "هنا نفس الحصة، فلا يتغير شيء."
@@ -44,7 +45,7 @@ def places(school, session):
 
     day_id, start: where the session would be
     with: the ids of the other sessions that would move
-    grade: good; warning: a preferred rule is broken, or a teacher waits longer; no: not possible
+    grade: good; warning: a preferred rule is broken, or a teacher waits longer or has a longer day; no: not possible
     force: a 'no' that he may still do, after a question
     reasons: sentences
     on: the ids of the sessions that show this place: each other session of the group shows exactly one
@@ -140,13 +141,13 @@ def _judge(school, group):
                 others[teacher].append(use)
 
     def look(sessions, teachers):
-        """The broken rules, and {teacher: minutes of empty time} for those with this rule."""
+        """The broken rules, and {teacher: (minutes of empty time, of the longest day)} for those with the rule no_holes."""
         work = defaultdict(list)
         for teacher, use in uses_of_teachers(school, group, sessions):
             work[teacher].append(use)
         return check_group(school, group, sessions) + [
             b for t in teachers for b in check_teacher(school, school.teachers[t], others[t] + work[t])], {
-            t: empty_minutes(others[t] + work[t]) for t in teachers if school.teachers[t]["no_holes"] != "off"}
+            t: (empty_minutes(others[t] + work[t], school.noon), longest_day(others[t] + work[t])) for t in teachers if school.teachers[t]["no_holes"] != "off"}
 
     broken, empty = look(mine, {teacher for teacher, _ in uses_of_teachers(school, group, mine)})
     before = Counter(broken)
@@ -168,8 +169,8 @@ def _judge(school, group):
         new.sort(key=lambda b: (b.rule not in NEVER, b.mode != "strict"))
         never = any(b.rule in NEVER for b in new)
         strict = any(b.mode == "strict" for b in new)
-        more = [EMPTY.format(teacher=school.teachers[t]["name"], before=api.hours(empty[t]), after=api.hours(minutes))
-                for t, minutes in sorted(waits.items()) if minutes > empty[t]]
+        more = [text.format(teacher=school.teachers[t]["name"], before=api.hours(was), after=api.hours(now))
+                for t in sorted(waits) for text, was, now in zip((EMPTY, LONGEST), empty[t], waits[t]) if now > was]
         return {"grade": "no" if strict else "warning" if new or more else "good", "force": strict and not never,
                 "reasons": list(dict.fromkeys(_reason(b, group) for b in new)) + more}
 

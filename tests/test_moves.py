@@ -56,6 +56,13 @@ class Moves(Tiny, Web):
         self.assertEqual(self.call("POST", "moves", self.body(music, 3, 500))[0], 200)
         self.assertEqual(self.places(music)[3, 660]["grade"], "good")  # back: less
 
+    def test_longer_day_is_a_warning(self):
+        self.change("UPDATE kinds SET no_holes = 'preferred' WHERE id = 3")
+        place = self.places(self.id(3, 1, 500))[3, 500]  # a third Music on day 3, 110 minutes before the others
+        self.assertEqual((place["grade"], place["force"], place["reasons"]), ("warning", False, [
+            moves.EMPTY.format(teacher="Teacher 30", before="4 سا و10 د", after="6 سا"),
+            moves.LONGEST.format(teacher="Teacher 30", before="1 سا و40 د", after="2 سا و30 د")]))
+
     def test_strict_rule_is_forced_after_a_question(self):
         music = self.id(1, 3, 660)
         place = self.places(music)[3, 610]
@@ -226,7 +233,7 @@ class RealSchool(Case):
                 self.db.rollback()
                 modes = {b.mode for b in broken}
                 with self.subTest(session=session, place=place):
-                    self.assertEqual(place["grade"], "no" if "strict" in modes else "warning" if modes or longer else "good")
+                    self.assertEqual(place["grade"], "no" if "strict" in modes else "warning" if modes or longer or "أطول يوم" in " ".join(place["reasons"]) else "good")
                     self.assertEqual(sum("الوقت الفارغ" in text for text in place["reasons"]), longer)
                     never = {b.rule for b in broken} & moves.NEVER
                     self.assertLessEqual(never, {"teacher_twice"})

@@ -1,11 +1,11 @@
 import json
 import subprocess
 import sys
-from collections import Counter
+from collections import Counter, defaultdict
 from unittest import mock
 
 from ecole import assign, solve
-from ecole.check import check, empty_time
+from ecole.check import School, check, empty_time, longest_day, uses_of_teachers
 from tests.test_check import CALC, GREEK, LATIN, MUSIC, READ, Tiny
 from tests.test_db import Case
 
@@ -187,7 +187,7 @@ class Solve(Tiny):
 
         with mock.patch.object(solve.Run, "search", cut):
             cost = self.solve()
-        self.assertEqual(len(searches), 2)
+        self.assertEqual(len(searches), 3)  # the rules, then the days
         self.assertEqual(self.broken(), {("alternate", "preferred"): cost})
 
     def no_holes(self, **options):
@@ -217,6 +217,28 @@ class Solve(Tiny):
         self.assertEqual(self.no_holes(threads=2)[-1], (0, 110))
         self.change(f"UPDATE subjects SET edge = 'off' WHERE id = {MUSIC}")
         self.assertEqual(self.no_holes(threads=2)[-1], (0, 0))
+
+    def days(self, teacher):
+        """Minutes of work of a teacher on each day."""
+        school, found = School(self.db), Counter()
+        for id, group in school.groups.items():
+            for t, (day, start, end, _) in uses_of_teachers(school, group, school.sessions[id]):
+                if t == teacher:
+                    found[day] += end - start
+        return sorted(found.values())
+
+    def test_hours_are_spread_over_the_days(self):
+        self.change("UPDATE kinds SET free_day = 'off' WHERE id = 3", "UPDATE groups SET shift_id = 1",
+                    "INSERT INTO rooms (id, name) VALUES (3, 'Room 3')", "UPDATE groups SET room_id = id")
+        self.no_holes(threads=2)
+        self.assertEqual(self.days(30), [50, 50, 50])
+
+    def test_same_noon_as_the_checker(self):
+        self.assertFalse(solve.School(solve.read(self.db)).noon)  # one period a day
+        self.change("UPDATE blocks SET period = 2 WHERE start = 910")
+        noon = solve.School(solve.read(self.db)).noon
+        self.assertEqual((noon.start, noon.stop), School(self.db).noon)
+        self.no_holes(threads=2)  # compares the empty time of both
 
     def test_rules_come_before_holes(self):
         self.change("UPDATE pairs SET alternate = 'preferred', same_day = 'off'", "UPDATE kinds SET free_day = 'off'")
@@ -334,6 +356,12 @@ class RealSchool(Case):
                 self.assertEqual(con.execute("SELECT count(*) FROM sessions").fetchone()[0], 600)
                 full = [e for e in map(json.loads, out.splitlines()) if e["phase"] == "better"]
                 empty = sum(minutes for _, minutes in empty_time(con))
-                self.assertLess(empty, 14 * 60)  # without the rule: 66 to 72 hours
+                self.assertLess(empty, 14 * 60)  # without the rule: 39 to 47 hours, noon not counted
+                school, work = School(con), defaultdict(list)
+                for id, group in school.groups.items():
+                    for teacher, use in uses_of_teachers(school, group, school.sessions[id]):
+                        work[teacher].append(use)
+                shared = [work[t["id"]] for t in school.teachers.values() if t["no_holes"] != "off"]
+                self.assertLessEqual(max(map(longest_day, shared)), 6 * 60)
                 print(f"seed {seed}: first full timetable {full[0]['seconds']} s, best {full[-1]['seconds']} s, "
                       f"empty {empty} minutes, {err.split()[-1]} MB")

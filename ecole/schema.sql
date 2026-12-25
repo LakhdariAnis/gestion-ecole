@@ -16,7 +16,8 @@ CREATE TABLE days (
 
 -- Teacher types. homeroom: one group per teacher, who teaches all that has no other type.
 -- free_day: one study day of the week without sessions. free_afternoon: one afternoon.
--- no_holes: the sessions of a day follow each other. Never strict: the school has breaks and a noon.
+-- no_holes: the hours are spread over the days, and the sessions of a day follow each other, with a pause at noon.
+-- Never strict: the school has breaks.
 -- words: other names of the type in an Excel file, with ، between them.
 CREATE TABLE kinds (
     id INTEGER PRIMARY KEY,
