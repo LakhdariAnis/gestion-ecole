@@ -6,7 +6,7 @@ from collections import Counter
 from unittest import mock
 
 from ecole import api, assign, db, generate, moves, settings
-from ecole.check import School, check
+from ecole.check import School, check, empty_time
 from tests.test_check import Tiny
 from tests.test_db import Case
 from tests.test_server import Web
@@ -46,6 +46,15 @@ class Moves(Tiny, Web):
     def test_one_place_has_the_same_session(self):
         same = self.places(self.id(1, 1, 550))[1, 660]  # Calc and Calc
         self.assertEqual((same["grade"], same["force"], same["reasons"]), ("no", False, [moves.SAME]))
+
+    def test_more_empty_time_is_a_warning(self):
+        self.change("UPDATE kinds SET no_holes = 'preferred' WHERE id = 3")
+        music = self.id(1, 3, 660)  # Red A until 11:50, Red B from 16:00
+        place = self.places(music)[3, 500]
+        self.assertEqual((place["grade"], place["force"], place["reasons"]), ("warning", False, [
+            moves.EMPTY.format(teacher="Teacher 30", before="4 سا و10 د", after="6 سا و50 د")]))
+        self.assertEqual(self.call("POST", "moves", self.body(music, 3, 500))[0], 200)
+        self.assertEqual(self.places(music)[3, 660]["grade"], "good")  # back: less
 
     def test_strict_rule_is_forced_after_a_question(self):
         music = self.id(1, 3, 660)
@@ -185,10 +194,9 @@ class RealSchool(Case):
         self.solve()
 
     def solve(self):
-        done = subprocess.run([sys.executable, "-m", "ecole.solve"], capture_output=True, encoding="utf-8")
+        done = subprocess.run([sys.executable, "-m", "ecole.solve", "--seconds", "15"], capture_output=True, encoding="utf-8")
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        # Not every teacher of a second shift can have an empty afternoon.
-        self.assertLessEqual({b.rule for b in check(self.db)}, {"free_afternoon"})
+        self.assertLessEqual({b.rule for b in check(self.db) if b.mode == "strict"}, set())
 
     def rows(self, where=""):
         return [tuple(r) for r in self.db.execute(f"SELECT * FROM sessions {where} ORDER BY id")]
@@ -196,6 +204,7 @@ class RealSchool(Case):
     def test_every_move_of_three_groups(self):
         groups = [self.one("SELECT min(id) FROM groups WHERE level_id = ? AND shift_id = ?", *key) for key in ((1, 1), (4, 2), (5, 3))]
         tried, slowest, before, was = Counter(), 0, self.rows(), Counter(check(self.db))
+        waited = dict(empty_time(self.db))
         for session, in self.db.execute(f"SELECT id FROM sessions WHERE group_id IN ({groups[0]}, {groups[1]}, {groups[2]})").fetchall():
             times = []
             for _ in range(3):  # the best of 3: another program can slow one down
@@ -213,10 +222,12 @@ class RealSchool(Case):
                 self.db.execute("BEGIN")
                 moves._put(self.db, [(id, *at) for id, at in place["to"].items()])
                 broken = [*(Counter(check(self.db)) - was)]
+                longer = sum(minutes > waited[teacher] for teacher, minutes in empty_time(self.db))
                 self.db.rollback()
                 modes = {b.mode for b in broken}
                 with self.subTest(session=session, place=place):
-                    self.assertEqual(place["grade"], "no" if "strict" in modes else "warning" if modes else "good")
+                    self.assertEqual(place["grade"], "no" if "strict" in modes else "warning" if modes or longer else "good")
+                    self.assertEqual(sum("الوقت الفارغ" in text for text in place["reasons"]), longer)
                     never = {b.rule for b in broken} & moves.NEVER
                     self.assertLessEqual(never, {"teacher_twice"})
                     self.assertEqual(place["force"], "strict" in modes and not never)

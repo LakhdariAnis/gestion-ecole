@@ -160,6 +160,15 @@ class Generate(Tiny, Web):
         self.assertIn("Teacher 40: بدون يوم راحة.", state["wishes"])
         self.assertTrue(any("Greek وLatin في نفس اليوم" in wish for wish in state["wishes"]), state["wishes"])
 
+    def test_empty_time_in_one_line(self):
+        self.by_hand()
+        self.assertIsNone(self.call("GET", "generate")[1]["empty"])
+        self.change("UPDATE kinds SET no_holes = 'preferred' WHERE id > 1")
+        self.assertEqual(self.call("GET", "generate")[1]["empty"], "الوقت الفارغ بين الحصص في الأسبوع: 16 سا و40 د. "
+                         "Teacher 40 (8 سا و20 د)، Teacher 30 (4 سا و10 د)، Teacher 50 (4 سا و10 د).")
+        self.change("DELETE FROM groups WHERE id = 2")
+        self.assertEqual(self.call("GET", "generate")[1]["empty"], generate.NO_EMPTY)
+
     def test_broken_down_solver(self):
         self.by_hand()
         before = self.rows()

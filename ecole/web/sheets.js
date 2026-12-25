@@ -28,9 +28,10 @@ function box(className, ...children) {
 // The top of every sheet: the school on the right, the title in the middle, whose sheet it is on the left.
 function head(title, under, facts) {
   const { school } = data;
-  const column = pairs => box("facts", ...pairs.map(([name, value]) => {
+  const column = pairs => box("facts", ...pairs.map(([name, value, onScreen]) => {
     const line = element("p", "", `${name}: `);
     line.append(element("b", "", value));
+    if (onScreen) line.append(" ", element("span", "on-screen", onScreen));
     return line;
   }));
   return box("head",
@@ -174,7 +175,7 @@ function draw(sheet) {
     return box("sheet", title, clock(sheet));
   }
   if (sheet.axis) {
-    return box("sheet", head("التوقيت الأسبوعي للأستاذ(ة)", sheet.name, [["النوع", sheet.kind], ["الحجم الساعي", sheet.hours]]),
+    return box("sheet", head("التوقيت الأسبوعي للأستاذ(ة)", sheet.name, [["النوع", sheet.kind], ["الحجم الساعي", sheet.hours, sheet.empty && `الوقت الفارغ: ${sheet.empty}`]]),
       clock(sheet), signatures());
   }
   const facts = [["المستوى", sheet.level], ["الأستاذ(ة)", sheet.teacher]];

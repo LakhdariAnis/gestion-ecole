@@ -42,7 +42,7 @@ class School:
             SELECT g.*, l.has_timetable, l.name || ' ' || g.name AS title
             FROM groups g JOIN levels l ON l.id = g.level_id ORDER BY l.pos, g.id""")}
         self.teachers = {t["id"]: t for t in rows("""
-            SELECT t.*, k.free_day, k.free_afternoon FROM teachers t JOIN kinds k ON k.id = t.kind_id ORDER BY t.id""")}
+            SELECT t.*, k.free_day, k.free_afternoon, k.no_holes FROM teachers t JOIN kinds k ON k.id = t.kind_id ORDER BY t.id""")}
         self.rooms = rows("SELECT * FROM rooms ORDER BY id")
         self.sessions = defaultdict(list)
         for s in rows("SELECT *, start + minutes AS end FROM sessions ORDER BY start, id"):
@@ -172,6 +172,28 @@ def free_afternoons(school, work):
     return [day for day in school.days if day in school.study_days - late]
 
 
+def empty_minutes(work):
+    """The time of a week in which a teacher waits: between the first and the last session of each day."""
+    found, until = 0, {}  # day -> the end of the sessions so far
+    for day, start, end, _ in sorted(work, key=lambda use: use[:3]):
+        found += max(0, start - until.get(day, start))
+        until[day] = max(end, until.get(day, end))
+    return found
+
+
+def empty_time(con):
+    """[(name, minutes)] of the teachers for whom the school wants no empty time, the longest first.
+    Not a broken rule: some always stays, because of the breaks and the noon."""
+    school, work = School(con), defaultdict(list)
+    for id, group in school.groups.items():
+        if group["has_timetable"]:
+            for teacher, use in uses_of_teachers(school, group, school.sessions[id]):
+                work[teacher].append(use)
+    found = [(t["name"], empty_minutes(work[t["id"]])) for t in school.teachers.values()
+             if t["no_holes"] != "off" and work[t["id"]]]
+    return sorted(found, key=lambda one: -one[1])
+
+
 def _times(title, mine, blocks, days, names):
     """No empty time, no two sessions at once, nothing outside the study times."""
     for day in dict.fromkeys([*days, *(s["day_id"] for s in mine)]):
@@ -225,12 +247,13 @@ def _twice(rule, uses, names, teacher="", detail=""):
 
 def main():
     with closing(db.connect()) as con:
-        found = check(con)
+        found, empty = check(con), empty_time(con)
     sys.stdout.reconfigure(encoding="utf-8")
     for b in found:
         time = "" if b.start is None else f"{b.start // 60}:{b.start % 60:02}"
         print(" | ".join([b.mode, b.rule, b.group, b.teacher, b.day, time, b.detail]))
     print(f"{sum(b.mode == 'strict' for b in found)} strict, {sum(b.mode == 'preferred' for b in found)} preferred")
+    print(f"{sum(minutes for _, minutes in empty)} minutes of empty time between the sessions of {len(empty)} teachers")
     return any(b.mode == "strict" for b in found)
 
 

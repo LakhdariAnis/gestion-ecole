@@ -19,7 +19,7 @@ function show(state) {
 function showRunning({ phase, full, seconds, limit }) {
   place("seconds").textContent = seconds;
   const now = phase === "why" ? "لم نجد توقيتا كاملا. نبحث الآن عن السبب."
-    : full ? "يوجد توقيت كامل. نبحث الآن عن توقيت أحسن. يمكنك أن تنتظر أو أن تكتفي بهذه النتيجة."
+    : full ? `يوجد توقيت كامل. نبحث الآن عن توقيت أحسن. يمكنك أن تكتفي بهذه النتيجة أو أن تنتظر (المدة القصوى: ${limit}).`
     : `جار العمل. المدة القصوى للبحث: ${limit}.`;
   if (place("now").textContent !== now) place("now").textContent = now; // so that it is read aloud only once
   place("enough").hidden = !full;
@@ -41,7 +41,7 @@ function line({ level, sentence, page }) {
   return item;
 }
 
-function showReady({ made, wishes, old, locked, found, checks, longer, previous }) {
+function showReady({ made, wishes, empty, old, locked, found, checks, longer, previous }) {
   place("previous").hidden = !previous;
   place("made").hidden = place("sheets").hidden = !made;
   place("made").textContent = made ?? "";
@@ -51,6 +51,7 @@ function showReady({ made, wishes, old, locked, found, checks, longer, previous 
     items.push(element("p", "warning", `قواعد مفضلة لم نستطع احترامها: ${wishes.length}`));
     items.push(...wishes.map(text => element("p", "plain", text)));
   }
+  if (empty) items.push(element("p", "plain", empty));
   if (!made && !items.length) items.push(element("p", "fine", "كل المعلومات جاهزة. اضغط على الزر."));
   if (locked) items.unshift(element("p", "plain", locked));
   place("messages").replaceChildren(...items.map(item => {

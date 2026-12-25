@@ -1,5 +1,5 @@
 from ecole import db
-from ecole.check import check
+from ecole.check import check, empty_minutes, empty_time
 from tests.test_db import Case
 
 # A small school that shares nothing with the starting values: 3 study days with other names, 50-minute sessions,
@@ -175,6 +175,15 @@ class Check(Tiny):
         self.change("UPDATE pairs SET same_day = 'off', alternate = 'off'")
         self.swap(1, 1, 500, 2, 610)  # Greek teacher: days 2 and 3 here, 1 and 3 in the other group
         self.modes("kinds", "free_day", "id = 4", ("free_day", "", "Teacher 40", "", 0))
+
+    def test_empty_time(self):
+        self.assertEqual(empty_time(self.db), [])
+        self.change("UPDATE kinds SET no_holes = 'preferred' WHERE id > 1")
+        # Music: Red A until 710 and Red B from 960. Greek: two days, 550 to 800. Latin: 550 to 800, one session on day 3.
+        self.assertEqual(empty_time(self.db), [("Teacher 40", 500), ("Teacher 30", 250), ("Teacher 50", 250)])
+        self.assertEqual(check(self.db), [])  # it is counted, it is no broken rule
+        # Two sessions at once, one inside the other, and side by side.
+        self.assertEqual(empty_minutes([(1, 60, 200, ""), (1, 90, 120, ""), (1, 230, 300, ""), (1, 300, 330, ""), (2, 0, 9, "")]), 30)
 
     def test_free_afternoon(self):
         # The afternoon begins at 910, like most second periods: the group of the late shift is there every day.

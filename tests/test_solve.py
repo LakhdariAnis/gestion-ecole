@@ -5,7 +5,7 @@ from collections import Counter
 from unittest import mock
 
 from ecole import assign, solve
-from ecole.check import check
+from ecole.check import check, empty_time
 from tests.test_check import CALC, GREEK, LATIN, MUSIC, READ, Tiny
 from tests.test_db import Case
 
@@ -179,17 +179,67 @@ class Solve(Tiny):
         self.change("UPDATE pairs SET alternate = 'preferred', same_day = 'off'", "UPDATE kinds SET free_day = 'off'")
         self.count(1, GREEK, 3)
         self.count(1, CALC, 3)
-        real, shared = solve.Run.solver, []
+        real, searches = solve.Run.search, []
 
-        def cut(run, m, seconds):
-            shared.append(m)  # the first model is the one of step 1
-            better = m is shared[0] and len([x for x in shared if x is m]) > 1
-            return (None, solve.cp_model.UNKNOWN) if better else real(run, m, seconds)
+        def cut(run, m, seconds, use):
+            searches.append(m)
+            return solve.cp_model.UNKNOWN if len(searches) > 1 else real(run, m, seconds, use)
 
-        with mock.patch.object(solve.Run, "solver", cut):
+        with mock.patch.object(solve.Run, "search", cut):
             cost = self.solve()
-        self.assertIs(shared[-1], shared[0])
+        self.assertEqual(len(searches), 2)
         self.assertEqual(self.broken(), {("alternate", "preferred"): cost})
+
+    def no_holes(self, **options):
+        """Make a timetable with the rule; return what was reported: [(rules, minutes of empty time)]."""
+        self.change("UPDATE kinds SET no_holes = 'preferred' WHERE id > 1")
+        data, found = solve.read(self.db), []
+
+        def report(phase, best, sessions=None, empty=None):
+            if sessions:
+                found.append((best, empty))
+                solve.save(self.db, data, sessions)  # each of them is a whole timetable
+                self.assertEqual(sum(minutes for _, minutes in empty_time(self.db)), empty)
+                self.assertEqual({mode for _, mode in self.broken()} - {"preferred"}, set())
+
+        run = solve.Run(data, report=report, **options)
+        _, cost = run.timetable()
+        self.assertEqual(cost, found[-1][0])
+        self.assertTrue(run.proven)
+        return found
+
+    def test_no_holes(self):
+        # Red A and Red B are at school at other times of the day: only some sessions can follow each other.
+        least = {self.no_holes(seed=seed, threads=2)[-1] for seed in (1, 2, 3)}
+        self.assertEqual(len(least), 1, least)
+        self.change("INSERT INTO rooms (id, name) VALUES (3, 'Room 3')", "UPDATE groups SET shift_id = 1, room_id = id")
+        # Music has three groups, two days, and only the times 500 and 660: one day has both, with 110 minutes between.
+        self.assertEqual(self.no_holes(threads=2)[-1], (0, 110))
+        self.change(f"UPDATE subjects SET edge = 'off' WHERE id = {MUSIC}")
+        self.assertEqual(self.no_holes(threads=2)[-1], (0, 0))
+
+    def test_rules_come_before_holes(self):
+        self.change("UPDATE pairs SET alternate = 'preferred', same_day = 'off'", "UPDATE kinds SET free_day = 'off'")
+        self.count(1, GREEK, 3)
+        self.count(1, CALC, 3)
+        cost = self.solve()
+        self.assertGreater(cost, 0)
+        self.assertEqual(self.no_holes(threads=2)[-1][0], cost)
+
+    def test_better_one_that_cannot_be_filled(self):
+        """It is forbidden, and the search goes on to the same end."""
+        wanted, real, calls = self.no_holes(threads=2)[-1], solve.Run._fill, []
+
+        def fill(run, shared, values):
+            calls.append(values)
+            if len(calls) != 2:
+                return real(run, shared, values)
+            x = shared.x[1]
+            return None, [[~v for v in x.values() if values[v.index]]]
+
+        with mock.patch.object(solve.Run, "_fill", fill):
+            self.assertEqual(self.no_holes(threads=2)[-1], wanted)
+        self.assertGreater(len(calls), 2)
 
     def test_changed_school_is_not_overwritten(self):
         self.by_hand()
@@ -247,7 +297,7 @@ class RealSchool(Case):
     SEEDS = (1, 2, 3)
 
     def test_three_seeds_side_by_side(self):
-        """The starting values, one thread each. Prints seconds and memory."""
+        """The starting values, two threads each. Prints seconds, empty time and memory."""
         assign.assign(self.db, save=True)
         folder = solve.db.path().parent
         self.db.close()
@@ -268,7 +318,7 @@ class RealSchool(Case):
             (data / "ecole.db").write_bytes((folder / "ecole.db").read_bytes())
             env = {**solve.os.environ, "ECOLE_DATA": str(data)}
             runs.append((seed, data, subprocess.Popen(
-                [sys.executable, "-c", code, "--threads", "1", "--seed", str(seed)], env=env,
+                [sys.executable, "-c", code, "--threads", "2", "--seconds", "50", "--seed", str(seed)], env=env,
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8")))
         for seed, data, run in runs:
             out, err = run.communicate()
@@ -282,5 +332,8 @@ class RealSchool(Case):
                 # cannot take the last hour of Thursday from three groups. All other teachers have one.
                 self.assertEqual([(b.rule, b.mode) for b in check(con)], [("free_afternoon", "preferred")] * 2)
                 self.assertEqual(con.execute("SELECT count(*) FROM sessions").fetchone()[0], 600)
-                first = next(e["seconds"] for e in map(json.loads, out.splitlines()) if e["best"] is not None)
-                print(f"seed {seed}: first full timetable {first} s, best {last['seconds']} s, {err.split()[-1]} MB")
+                full = [e for e in map(json.loads, out.splitlines()) if e["phase"] == "better"]
+                empty = sum(minutes for _, minutes in empty_time(con))
+                self.assertLess(empty, 14 * 60)  # without the rule: 66 to 72 hours
+                print(f"seed {seed}: first full timetable {full[0]['seconds']} s, best {full[-1]['seconds']} s, "
+                      f"empty {empty} minutes, {err.split()[-1]} MB")

@@ -107,6 +107,7 @@ class File(Case):
         self.db.execute("ALTER TABLE subjects DROP COLUMN edge_rule")
         self.db.execute("ALTER TABLE kinds DROP COLUMN words")
         self.db.execute("ALTER TABLE kinds DROP COLUMN free_afternoon")
+        self.db.execute("ALTER TABLE kinds DROP COLUMN no_holes")
         self.db.execute("DROP TRIGGER sessions_delete")
         self.db.execute("DROP TABLE moves")
         self.db.execute("DELETE FROM school WHERE key IN ('solver_seconds', 'director')")
@@ -128,6 +129,22 @@ class File(Case):
         self.assertEqual(self.one("SELECT group_concat(edge) FROM subjects WHERE edge_rule"), "strict,strict,strict")
         self.assertEqual(self.one("SELECT count(*) FROM kinds WHERE words <> ''"), 4)
         self.assertEqual(self.one("SELECT group_concat(id) FROM kinds WHERE free_afternoon = 'preferred'"), "1")
+        self.assertEqual(self.one("SELECT group_concat(id) FROM kinds WHERE no_holes = 'preferred'"), "2,3,4")
+
+    def test_file_of_version_8_opens_and_keeps_its_data(self):
+        self.db.execute("INSERT INTO kinds (name, homeroom) VALUES ('One group', 1), ('Several groups', 0)")
+        new = self.dump()
+        self.db.execute("ALTER TABLE kinds DROP COLUMN no_holes")
+        self.db.commit()
+        self.db.execute("PRAGMA user_version = 8")
+        kinds = [tuple(row) for row in self.db.execute("SELECT * FROM kinds")]
+        self.db.close()
+        self.db = self.open()
+        self.assertEqual(self.one("PRAGMA user_version"), db.VERSION)
+        self.assertEqual([tuple(row)[:-1] for row in self.db.execute("SELECT * FROM kinds")], kinds)
+        self.assertEqual([row["no_holes"] for row in self.db.execute("SELECT * FROM kinds ORDER BY id")],
+                         ["off", "preferred", "preferred", "preferred", "off", "preferred"])
+        self.assertEqual([line for line in self.dump() if "kinds" not in line], [line for line in new if "kinds" not in line])
 
     def test_no_upgrade_without_a_copy(self):
         self.db.execute("PRAGMA user_version = 2")
@@ -152,6 +169,7 @@ class Checks(Case):
             for mode in ("strict", "preferred", "off"):
                 self.db.execute(f"UPDATE {table} SET {column} = ?", [mode])
             self.refused(f"UPDATE {table} SET {column} = 'maybe'")
+        self.refused("UPDATE kinds SET no_holes = 'strict'")
 
     def test_times(self):
         add = "INSERT INTO blocks (level_id, shift_id, day_id, period, start, end) VALUES (1, 1, 3, 2, ?, ?)"

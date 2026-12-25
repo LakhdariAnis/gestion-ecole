@@ -1,4 +1,4 @@
--- Schema version 8. Times are minutes from midnight. A mode is 'strict', 'preferred' or 'off'.
+-- Schema version 9. Times are minutes from midnight. A mode is 'strict', 'preferred' or 'off'.
 -- A foreign key without ON DELETE refuses to delete a row that is in use.
 
 -- The texts of the printed sheets, and solver_seconds: the longest time of the solver.
@@ -16,6 +16,7 @@ CREATE TABLE days (
 
 -- Teacher types. homeroom: one group per teacher, who teaches all that has no other type.
 -- free_day: one study day of the week without sessions. free_afternoon: one afternoon.
+-- no_holes: the sessions of a day follow each other. Never strict: the school has breaks and a noon.
 -- words: other names of the type in an Excel file, with ، between them.
 CREATE TABLE kinds (
     id INTEGER PRIMARY KEY,
@@ -23,6 +24,7 @@ CREATE TABLE kinds (
     homeroom INTEGER NOT NULL DEFAULT 0 CHECK (homeroom IN (0, 1)),
     free_day TEXT NOT NULL DEFAULT 'off' CHECK (free_day IN ('strict', 'preferred', 'off')),
     free_afternoon TEXT NOT NULL DEFAULT 'off' CHECK (free_afternoon IN ('strict', 'preferred', 'off')),
+    no_holes TEXT NOT NULL DEFAULT 'off' CHECK (no_holes IN ('preferred', 'off')),
     words TEXT NOT NULL DEFAULT ''
 ) STRICT;
 

@@ -9,7 +9,7 @@ from collections import Counter, defaultdict
 from contextlib import closing
 
 from ecole import api, db
-from ecole.check import School, check_group, check_teacher, uses_of_teachers
+from ecole.check import School, check_group, check_teacher, empty_minutes, uses_of_teachers
 from ecole.generate import OLD, sentence
 from ecole.reasons import clock
 
@@ -18,6 +18,7 @@ KEPT = 20  # moves that he can take back
 NEVER = {"teacher_twice", "group_twice", "outside", "empty", "length", "count"}
 
 TWICE = "{teacher} مع {group} في هذا الوقت (يوم {day} على {time})."
+EMPTY = "{teacher}: يزيد الوقت الفارغ بين حصصه في الأسبوع من {before} إلى {after}."
 LOCKED = "هذه الحصة مثبتة في مكانها. الحل: ألغ تثبيتها أولا."
 OTHER_LOCKED = "حصة «{name}» يوم {day} على {time} مثبتة في مكانها. الحل: ألغ تثبيتها أولا."
 SAME = "هنا نفس الحصة، فلا يتغير شيء."
@@ -43,7 +44,7 @@ def places(school, session):
 
     day_id, start: where the session would be
     with: the ids of the other sessions that would move
-    grade: good; warning: a preferred rule is broken; no: not possible
+    grade: good; warning: a preferred rule is broken, or a teacher waits longer; no: not possible
     force: a 'no' that he may still do, after a question
     reasons: sentences
     on: the ids of the sessions that show this place: each other session of the group shows exactly one
@@ -138,14 +139,17 @@ def _judge(school, group):
             for teacher, use in uses_of_teachers(school, other, school.sessions[other["id"]]):
                 others[teacher].append(use)
 
-    def broken(sessions, teachers):
+    def look(sessions, teachers):
+        """The broken rules, and {teacher: minutes of empty time} for those with this rule."""
         work = defaultdict(list)
         for teacher, use in uses_of_teachers(school, group, sessions):
             work[teacher].append(use)
         return check_group(school, group, sessions) + [
-            b for t in teachers for b in check_teacher(school, school.teachers[t], others[t] + work[t])]
+            b for t in teachers for b in check_teacher(school, school.teachers[t], others[t] + work[t])], {
+            t: empty_minutes(others[t] + work[t]) for t in teachers if school.teachers[t]["no_holes"] != "off"}
 
-    before = Counter(broken(mine, {teacher for teacher, _ in uses_of_teachers(school, group, mine)}))
+    broken, empty = look(mine, {teacher for teacher, _ in uses_of_teachers(school, group, mine)})
+    before = Counter(broken)
 
     def judge(to, chosen=None):
         """chosen: the session that he clicked, for the words."""
@@ -159,12 +163,15 @@ def _judge(school, group):
             return {"grade": "no", "force": False, "reasons": [SAME]}
         after = _moved(mine, to)
         teachers = {school.teacher(group, s) for s in moved} - {None}
-        new = list((Counter(broken(after, teachers)) - before).keys())
+        broken, waits = look(after, teachers)
+        new = list((Counter(broken) - before).keys())
         new.sort(key=lambda b: (b.rule not in NEVER, b.mode != "strict"))
         never = any(b.rule in NEVER for b in new)
         strict = any(b.mode == "strict" for b in new)
-        return {"grade": "no" if strict else "warning" if new else "good", "force": strict and not never,
-                "reasons": list(dict.fromkeys(_reason(b, group) for b in new))}
+        more = [EMPTY.format(teacher=school.teachers[t]["name"], before=api.hours(empty[t]), after=api.hours(minutes))
+                for t, minutes in sorted(waits.items()) if minutes > empty[t]]
+        return {"grade": "no" if strict else "warning" if new or more else "good", "force": strict and not never,
+                "reasons": list(dict.fromkeys(_reason(b, group) for b in new)) + more}
 
     return judge
 

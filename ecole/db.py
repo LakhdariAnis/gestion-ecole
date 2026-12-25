@@ -10,7 +10,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-VERSION = 8
+VERSION = 9
 MAIN = {"school", "groups", "lines", "sessions"}  # tables that a file of every version has
 KEPT = 30  # copies, and the newest one of each month
 COPY = re.compile(r"ecole-(\d{4}-\d\d)-\d\d-\d{6}-([a-z0-9-]+)\.db")
@@ -187,6 +187,11 @@ def _upgrade(db, first=copy):
                       CHECK (free_afternoon IN ('strict', 'preferred', 'off'))""")
         db.execute("UPDATE kinds SET free_afternoon = 'preferred' WHERE homeroom")
         db.execute("PRAGMA user_version = 8")
+    if _version(db) == 8:
+        db.execute("""ALTER TABLE kinds ADD COLUMN no_holes TEXT NOT NULL DEFAULT 'off'
+                      CHECK (no_holes IN ('preferred', 'off'))""")
+        db.execute("UPDATE kinds SET no_holes = 'preferred' WHERE NOT homeroom")
+        db.execute("PRAGMA user_version = 9")
     db.execute("COMMIT")
 
 

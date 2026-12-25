@@ -74,6 +74,14 @@ class Small(Tiny, Web):
                          [("Uno", False, [("8:20 - 9:10", "Blue A", "Room 2")]), ("Due", True, []),
                           ("Tre", False, [("11:00 - 11:50", "Red A", "Room 1"), ("16:00 - 16:50", "Red B", "Room 1")])])
 
+    def test_empty_time(self):
+        def empty(teacher):
+            return items(self.sheets(), "teachers")[teacher]["empty"]
+        self.assertIsNone(empty("Teacher 30"))
+        self.change("UPDATE kinds SET no_holes = 'preferred' WHERE id > 1")
+        self.assertEqual(empty("Teacher 30"), "4 سا و10 د")  # Red A until 11:50, Red B from 16:00
+        self.assertNotIn("empty", items(self.sheets(), "teachers")["Teacher 1"])
+
     def test_free_day(self):
         def free():
             return [day["free"] for day in items(self.sheets(), "teachers")["Teacher 50"]["days"]]
@@ -152,7 +160,7 @@ class RealSchool(Case):
         class Enough(Exception):
             pass
 
-        def first(phase, best, sessions=None):
+        def first(phase, best, sessions=None, empty=None):
             if sessions:
                 raise Enough(sessions)
 
