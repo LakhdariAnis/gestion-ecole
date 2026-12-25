@@ -4,6 +4,7 @@
    as long as its other sessions, so that each gap can really be filled.
 2. For each group alone, its other sessions go into the gaps. A group that cannot be filled forbids its
    arrangement, and step 1 runs again.
+With an old timetable, both steps move as few of its sessions as possible.
 The first full timetable comes from this, soon. Then step 1 goes on and looks for better ones: preferred rules kept,
 and little empty time between the sessions of a teacher. Step 2 fills the newest of them meanwhile.
 One model for everything was tried first and is about 15 times slower (spike/feasibility.py).
@@ -29,7 +30,7 @@ from typing import NamedTuple
 from ortools.sat.python import cp_model
 
 from ecole import api, db, reasons
-from ecole.generate import Stopped, read, save
+from ecole.generate import Stopped, moved, read, save
 
 FOUND = (cp_model.OPTIMAL, cp_model.FEASIBLE)
 RULE = 100  # a preferred rule that is not kept is as bad as this many steps of empty time
@@ -186,12 +187,22 @@ def keep(m, group, x, key_of, locks=None):
             locks[x[key, day, start].index] = s
 
 
+def _old_places(school, group, old, x, key_of):
+    """The keys in x of the old sessions of a group that can stay."""
+    found = set()
+    for of, line, day, start, minutes in old:
+        if of == group.id and line in school.lines and school.lines[line]["minutes"] == minutes:
+            found.add((key_of(school.lines[line]), day, start))
+    return found & x.keys()
+
+
 class Shared:
     """Step 1: one model for the sessions of shared teachers, for all groups."""
 
-    def __init__(self, school, locks=None):
+    def __init__(self, school, locks=None, old=()):
         self.m = m = cp_model.CpModel()
         self.cost = []  # one variable for each preferred rule that is not kept
+        self.moved = []  # one for each old session that can stay: whether it does not
         self.x = {}  # group -> its variables, without the pieces
         self.busy = busy = defaultdict(list)  # (teacher, day, time) -> the variables of the sessions then
         works = defaultdict(list)
@@ -204,6 +215,12 @@ class Shared:
             x = place(m, g.blocks, items, school.step)
             in_first = {i.key: i for i in g.first}
             keep(m, g, x, lambda s: s["line_id"] if s["line_id"] in in_first else ("piece", s["minutes"]), locks)
+            if old:
+                stay = _old_places(school, g, old, x, lambda line: line["id"] if line["id"] in in_first
+                                   else ("piece", line["minutes"]))
+                self.moved += [~x[at] for at in stay]
+                for at, v in x.items() if stay else ():
+                    m.add_hint(v, at in stay)
             self.x[g.id] = {at: v for at, v in x.items() if at[0] in in_first}
 
             firsts, lasts = edges(g.blocks)
@@ -246,7 +263,11 @@ class Shared:
                 m.add(hole >= pre + post - 1 - cp_model.LinearExpr.sum(work))
                 holes.append(hole)
                 before, after = pre, post
-        m.minimize(RULE * cp_model.LinearExpr.sum(self.cost) + cp_model.LinearExpr.sum(holes))
+        # With an old timetable, one moved session is worse than any empty time, and one rule worse than all moves.
+        self.move = len(holes) + 1 if self.moved else 0
+        self.rule = self.move * (len(self.moved) + 1) if self.moved else RULE
+        m.minimize(self.rule * cp_model.LinearExpr.sum(self.cost) + self.move * cp_model.LinearExpr.sum(self.moved)
+                   + cp_model.LinearExpr.sum(holes))
 
     def _long_days(self, school):
         """{(teacher, day): the times at which there can be a session}, for the types with the rule no_holes."""
@@ -331,7 +352,7 @@ class Shared:
 class Filler:
     """Step 2: the other sessions of one group, in the gaps that step 1 left."""
 
-    def __init__(self, school, group, placed):
+    def __init__(self, school, group, placed, old=()):
         self.m = m = cp_model.CpModel()
         minutes = {i.key: i.minutes for i in group.first}
         gaps = []
@@ -365,7 +386,12 @@ class Filler:
                 again = m.new_int_var(0, len(some), "")
                 m.add(again >= sum(some) - 1)
                 cost.append(again)
-        m.minimize(cp_model.LinearExpr.sum(cost))
+        stay = _old_places(school, group, old, self.x, lambda line: line["id"])
+        moved = [~self.x[at] for at in stay]
+        m.minimize((sum(i.count for i in group.rest) * 2 + 1) * cp_model.LinearExpr.sum(moved)
+                   + cp_model.LinearExpr.sum(cost))
+        for at, v in self.x.items() if stay else ():
+            m.add_hint(v, at in stay)
 
 
 class Each(cp_model.CpSolverSolutionCallback):
@@ -380,10 +406,11 @@ class Each(cp_model.CpSolverSolutionCallback):
 
 
 class Run:
-    def __init__(self, data, seconds=60, threads=1, seed=1, report=lambda phase, best, **more: None):
+    def __init__(self, data, seconds=60, threads=1, seed=1, report=lambda phase, best, **more: None, old=()):
+        """old: the sessions of the timetable that shall change as little as possible, as in timetable()."""
         self.end = time.monotonic() + seconds
         self.school = School(data)
-        self.threads, self.seed, self.report = threads, seed, report
+        self.threads, self.seed, self.report, self.old = threads, seed, report, old
         self.possible = set()  # groups that have a timetable when they are alone
         self.proven = False  # whether more time cannot give a better timetable
 
@@ -434,10 +461,16 @@ class Run:
     def timetable(self):
         """Return (sessions, number of preferred rules not kept). A session is (group, line, day, start, minutes)."""
         self.report("shared", None)
-        shared = Shared(self.school)
-        best = None  # ((preferred rules not kept, steps of empty time), sessions, values)
+        shared = Shared(self.school, old=self.old)
+        if shared.moved:
+            shared.look_for_better(self.school)  # else the first full timetable is far from the old one
+        best = None  # ((preferred rules not kept, moved sessions, steps of empty time), sessions, values)
         filling = 0  # the time to fill all groups
         unfit = []  # what step 1 may not use again
+
+        def worth(found):
+            rules, moves, empty = found
+            return found if self.old else rules * RULE + empty
 
         def use(values):
             nonlocal best, filling
@@ -449,8 +482,9 @@ class Run:
             if not sessions:
                 return False
             filling = time.monotonic() - began
-            rules, empty = now = shared.judge(self.school, values)
-            if not best or rules * RULE + empty < best[0][0] * RULE + best[0][1]:
+            rules, empty = shared.judge(self.school, values)
+            now = rules, len(moved(self.old, sessions)), empty
+            if not best or worth(now) < worth(best[0]):
                 best = now, sessions, values
                 self.report("better", rules, sessions=sessions, empty=empty * self.school.step)
             return True
@@ -460,7 +494,8 @@ class Run:
             status = self.search(shared.m, self.left() - 2 * filling, use)
             for clause in unfit:
                 shared.m.add_bool_or(clause)
-            if best and best[0] == (0, 0) or not unfit and status == cp_model.OPTIMAL and shared.m.has_objective():
+            perfect = best and best[0][:2] == (0, 0) and (self.old or not best[0][2])
+            if perfect or not unfit and status == cp_model.OPTIMAL and shared.m.has_objective():
                 self.proven = True
                 break
             if not unfit and (status not in FOUND or shared.m.has_objective()):  # nothing fits, or time is up
@@ -485,7 +520,7 @@ class Run:
         for g in self.school.groups:
             x = shared.x[g.id]
             placed = [at for at, v in x.items() if values[v.index]]
-            filler = Filler(self.school, g, placed)
+            filler = Filler(self.school, g, placed, self.old)
             s, status = self.solver(filler.m, min(3, self.left()))
             if status == cp_model.UNKNOWN:  # forget the small wishes
                 filler.m.clear_objective()
@@ -656,7 +691,8 @@ def main():
     parser.add_argument("--threads", type=int, default=max(2, min(4, (os.process_cpu_count() or 1) - 1)))
     parser.add_argument("--seconds", type=float, default=60)
     parser.add_argument("--seed", type=int, default=1)
-    parser.add_argument("--server", action="store_true", help="for the web server: print the sessions, save nothing")
+    parser.add_argument("--server", action="store_true",
+                        help="for the web server: read the school from stdin, print the sessions, save nothing")
     args = parser.parse_args()
     if args.threads < 1 or not args.seconds > 0:
         parser.error("--threads and --seconds must be more than 0")
@@ -664,6 +700,7 @@ def main():
     signal.signal(signal.SIGINT, signal.SIG_DFL)  # Ctrl+C ends the program at once, also inside a search
     began = time.monotonic()
     if args.server:
+        school = json.loads(open(0, "rb", closefd=False).readline())  # see Generator.start()
         # Only now that ortools is loaded: on Windows a thread that waits on stdin can block the loading of a DLL.
         threading.Thread(target=end_with_the_server, daemon=True).start()
 
@@ -675,11 +712,15 @@ def main():
 
     with closing(db.connect()) as con:
         try:
-            with con:
-                con.execute("BEGIN")
-                data = read(con)
-                stops = [r for r in reasons.find(con) if r.level == "stop"]
-            run = Run(data, args.seconds, args.threads, args.seed, report)
+            if args.server:
+                data, old = school["data"], [tuple(s) for s in school["old"]]
+                stops = [reasons.Reason(**r) for r in school["stops"]]
+            else:
+                with con:
+                    con.execute("BEGIN")
+                    data, old = read(con), []
+                    stops = [r for r in reasons.find(con) if r.level == "stop"]
+            run = Run(data, args.seconds, args.threads, args.seed, report, old)
             if stops:
                 raise Stopped("quick", "The quick checks found what is wrong")
             sessions, best = run.timetable()

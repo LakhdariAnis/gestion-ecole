@@ -12,6 +12,7 @@ function show(state) {
   if (state.running) return showRunning(state);
   showReady(state);
   if (!wasRunning) return;
+  place("few").checked = true;
   if (state.cancelled) say("تم الإلغاء. لم يتغير التوقيت.");
   (state.made ? place("made") : place("start")).focus();
 }
@@ -41,7 +42,7 @@ function line({ level, sentence, page }) {
   return item;
 }
 
-function showReady({ made, wishes, empty, old, locked, found, checks, longer, previous }) {
+function showReady({ made, exists, moved, wishes, empty, old, locked, found, checks, longer, previous }) {
   place("previous").hidden = !previous;
   place("made").hidden = place("sheets").hidden = !made;
   place("made").textContent = made ?? "";
@@ -54,12 +55,15 @@ function showReady({ made, wishes, empty, old, locked, found, checks, longer, pr
   if (empty) items.push(element("p", "plain", empty));
   if (!made && !items.length) items.push(element("p", "fine", "كل المعلومات جاهزة. اضغط على الزر."));
   if (locked) items.unshift(element("p", "plain", locked));
+  if (moved) items.unshift(element("p", "fine", moved));
   place("messages").replaceChildren(...items.map(item => {
     const row = document.createElement("li");
     row.append(item);
     return row;
   }));
   place("messages").hidden = !items.length;
+
+  place("ways").hidden = !exists;
 
   const start = place("start");
   start.disabled = checks.some(({ level }) => level === "stop");
@@ -93,7 +97,7 @@ async function press(path, body = {}) {
   }
 }
 
-place("start").onclick = () => press("generate");
+place("start").onclick = () => press("generate", place("new").checked ? { new: true } : {});
 place("longer").onclick = () => press("generate?sure=1", { longer: true });
 place("previous").onclick = async () => {
   if (!await api("POST", "copies/previous", {})) return;
