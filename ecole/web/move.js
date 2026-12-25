@@ -231,7 +231,7 @@ place("undo").onclick = async () => {
   const answer = await change("moves/undo", {});
   if (!answer) return;
   showSessions(answer.sessions);
-  line("✓ تم التراجع عن آخر نقل.");
+  line(answer.exchange ? "✓ تم التراجع عن تبديل الأستاذين." : "✓ تم التراجع عن آخر نقل.");
 };
 
 // The reason of the place under the mouse, or of the one with the focus.
