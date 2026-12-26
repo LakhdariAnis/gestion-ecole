@@ -77,11 +77,39 @@ async function savedTables() {
     };
     made.append(element("b", "", row.name), element("span", "", row.date.split("-").reverse().join("/")),
       button("button main", "فتح", () => call(() => open(row))),
+      button("button", "مقارنة", () => call(() => compare(row))),
       button("button", "تغيير الاسم", rename),
       button("button danger", "حذف", () => call(async () => {
         if (await remove("saved", row.id)) await draw();
       })));
     return made;
+  }
+
+  // What is different since this table, in the same window. The page behind it gets the thick borders.
+  async function compare(row) {
+    const found = await api("GET", `saved/${row.id}/compare`);
+    compared = row.id;
+    await reload();
+    title.textContent = `ما تغير منذ «${row.name}»`;
+    const part = (head, lines) => [element("h3", "", head), ...lines.map(text => element("p", "", text))];
+    list.replaceChildren(...(found.sentence ? [element("p", "none", found.sentence)] : [
+      ...found.groups.flatMap(group => part(group.title, group.lines)),
+      ...(found.teachers.length ? part("الأساتذة", found.teachers) : []),
+    ]));
+    list.classList.add("different");
+    save.hidden = true;
+    const back = button("button", "رجوع", () => call(async () => {
+      title.textContent = "الجداول المحفوظة";
+      list.classList.remove("different");
+      save.hidden = false;
+      buttons.replaceChildren(close);
+      await draw();
+    }));
+    const see = button("button main", "عرض الأوراق", () => {
+      dialog.close();
+      showChanged();
+    });
+    buttons.replaceChildren(...(found.sheets ? [see] : []), back, close);
   }
 
   // Before the timetable of now is lost: save it, open without saving, or neither.
@@ -133,7 +161,10 @@ async function savedTables() {
   }
 
   await draw();
-  dialog.onclose = () => dialog.remove();
+  dialog.onclose = () => {
+    dialog.remove();
+    reload(); // the list of what to print has the names of the tables
+  };
   document.body.append(dialog);
   dialog.showModal();
   (dialog.querySelector("input") ?? close).focus();

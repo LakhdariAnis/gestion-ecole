@@ -908,6 +908,54 @@ Object.assign(WAYS, {
     await t.yes();
     await line("توقيت الربيع").waitFor({ state: "detached" });
     t.check("renamed and deleted", await lines.count() === 2);
+
+    // «مقارنة»: two sessions of one group change places, and a teacher gets a new name
+    await window_.locator("button", { hasText: "إغلاق" }).click();
+    await openWindow();
+    await save("قبل التغيير");
+    const compare = async () => {
+      await line("قبل التغيير").locator("button", { hasText: "مقارنة" }).click();
+      await window_.locator(".different").waitFor();
+    };
+    await compare();
+    t.check("nothing changed: one sentence", (await window_.locator(".different").textContent()).startsWith("لم يتغير شيء"));
+    await window_.locator("button", { hasText: "رجوع" }).click();
+    await window_.locator("button", { hasText: "إغلاق" }).click();
+    python("import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); "
+      + "a,sa,b,sb = c.execute('SELECT a.id, a.start, b.id, b.start FROM sessions a JOIN sessions b ON a.group_id = b.group_id "
+      + "AND a.day_id = b.day_id AND a.minutes = b.minutes AND a.line_id <> b.line_id AND a.start < b.start ORDER BY a.group_id, a.day_id, a.start').fetchone(); "
+      + "c.execute('UPDATE sessions SET start = ? WHERE id = ?', [sb, a]); c.execute('UPDATE sessions SET start = ? WHERE id = ?', [sa, b]); "
+      + "c.execute(\"UPDATE teachers SET name = 'أستاذ جديد' WHERE id = (SELECT teacher_id FROM links WHERE kind_id = 1 AND group_id = (SELECT max(group_id) FROM sessions))\"); c.commit()",
+      join(program.data, "ecole.db"));
+    await page.reload();
+    await page.waitForLoadState("networkidle");
+    await openWindow();
+    await compare();
+    await t.fits("the comparison");
+    await t.shot("compare");
+    await window_.locator("button", { hasText: "عرض الأوراق" }).click();
+    await page.locator("#paper .session.changed").first().waitFor();
+    await t.shot("borders");
+    await page.emulateMedia({ media: "print" });
+    t.check("no thick border on paper", await page.locator("#paper .session.changed").first().evaluate(item => getComputedStyle(item).outlineStyle === "none"));
+    await page.emulateMedia({ media: null });
+    const [since] = await page.evaluate(() => fetch("/api/sheets").then(answer => answer.json()).then(answer => answer.since.filter(table => table.name === "قبل التغيير")));
+    for (const list of ["groups", "teachers"]) {
+      await page.locator(`[data-list=${list}]`).click();
+      const option = page.locator("#range option", { hasText: "الأوراق التي تغيرت منذ «قبل التغيير»" });
+      await page.locator("#range").selectOption(await option.getAttribute("value"));
+      await t.shot(`range-${list}`);
+      const download = page.waitForEvent("download");
+      await page.locator("#pdf").click();
+      const file = join(program.data, `since-${list}.pdf`);
+      await (await download).saveAs(file);
+      const pages = Number(execFileSync("pdfinfo", [file], { encoding: "utf8" }).match(/Pages:\s+(\d+)/)[1]);
+      const sheets = Object.keys(since[list]).length;
+      t.check(`changed ${list}: ${sheets} pages of ${await option.textContent()}`, sheets > 0 && pages === sheets, `${pages} pages`);
+      if (SHOTS) copyFileSync(file, join(SHOTS, `since-${list}.pdf`));
+    }
+    await page.locator("#compared").click();
+    t.check("the comparison ends", await page.locator("#paper .session.changed").count() === 0);
     return t;
   },
 });

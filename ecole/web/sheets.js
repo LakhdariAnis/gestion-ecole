@@ -8,14 +8,19 @@ const PERIODS = ["الفترة الصباحية", "الفترة المسائية
 
 let data; // what GET sheets gave: see answer() in ecole/sheets.py
 let list = "groups", at = 0;
+let compared = null; // the id of a saved table: the sessions that changed since then have a thick border on the screen
 
 const itemsOf = name => data.lists[name].flatMap(head => head.items);
 const sheetNow = () => itemsOf(list)[at].sheet;
+const since = () => data.since.find(table => table.id === compared);
+// The same key as _key in ecole/compare.py.
+const keyOf = ({ id, sheet }) => list === "teachers" && sheet.group ? `${id}-${sheet.group}` : `${id}`;
 
 // A session can be clicked in تعديل, see move.js. The lock is only for the screen.
 function mark(item, { id, locked }) {
   if (id === undefined) return; // the hours of a room
   item.dataset.session = id;
+  item.classList.toggle("changed", Object.values(since()?.[list] ?? {}).some(ids => ids.includes(id)));
   if (locked) item.prepend(element("span", "locked", "🔒"));
 }
 
@@ -201,6 +206,8 @@ function fit(sheet) {
 }
 
 function show() {
+  place("compared").hidden = !since();
+  if (since()) place("compared").textContent = `الحصص ذات الإطار السميك تغيرت منذ «${since().name}». إنهاء المقارنة ✕`;
   const all = itemsOf(list);
   at = Math.min(Math.max(at, 0), Math.max(all.length - 1, 0));
   for (const button of place("types").children) button.setAttribute("aria-pressed", button.dataset.list === list);
@@ -231,12 +238,17 @@ function show() {
 function ranges() {
   const all = itemsOf(list), mine = all[at];
   if (list === "office") return { one: ["هذه الورقة فقط", [mine], mine.name] };
+  const changed = Object.fromEntries(data.since.map(table => [`since${table.id}`, [
+    `الأوراق التي تغيرت منذ «${table.name}»`, all.filter(item => keyOf(item) in table[list]),
+    `توقيت الأوراق المتغيرة منذ ${table.name}`,
+  ]]).filter(([, [, sheets]]) => sheets.length));
   if (list === "teachers") {
     const shared = all.filter(({ sheet }) => sheet.axis);
     return {
       one: ["هذه الورقة فقط", [mine], `توقيت ${mine.name}`],
       ...(shared.length && { shared: ["أساتذة عدة أفواج", shared, "توقيت أساتذة عدة أفواج"] }),
       all: ["كل الأساتذة", all, "توقيت كل الأساتذة"],
+      ...changed,
     };
   }
   const level = data.lists.groups.find(({ items }) => items.includes(mine));
@@ -244,17 +256,18 @@ function ranges() {
     one: ["هذه الورقة فقط", [mine], `توقيت ${level.name} ${mine.name}`],
     level: [level.name, level.items, `توقيت ${level.name}`],
     all: ["كل الأفواج", all, "توقيت كل الأفواج"],
+    ...changed,
   };
 }
 
 const range = () => ranges()[place("range").value];
-const papers = n => n === 2 ? "ورقتان" : n < 11 ? `${n} أوراق` : `${n} ورقة`;
+const papers = n => n === 1 ? "ورقة واحدة" : n === 2 ? "ورقتان" : n < 11 ? `${n} أوراق` : `${n} ورقة`;
 
 // Another sheet: back to this sheet only, so that he does not print 20 pages by mistake.
 function showRanges() {
   const all = Object.entries(ranges());
   place("range").replaceChildren(...all.map(([key, [text, { length }]]) => {
-    const option = element("option", "", length > 1 ? `${text} (${papers(length)})` : text);
+    const option = element("option", "", length > 1 || key.startsWith("since") ? `${text} (${papers(length)})` : text);
     option.value = key;
     return option;
   }));
@@ -282,6 +295,25 @@ place("choices").onchange = () => choose(list, Number(place("choices").value));
 place("before").onclick = () => choose(list, at - 1);
 place("after").onclick = () => choose(list, at + 1);
 place("range").onchange = nameFile;
+place("compared").onclick = () => {
+  compared = null;
+  show();
+};
+
+// To the first sheet that changed since the compared table: of the groups, else of the teachers.
+function showChanged() {
+  for (const name of list === "teachers" ? ["teachers", "groups"] : ["groups", "teachers"]) {
+    list = name; // keyOf reads it
+    const found = itemsOf(name).findIndex(item => keyOf(item) in since()[name]);
+    if (found >= 0) return choose(name, found);
+  }
+}
+
+// The sheets as they are now, after the saved tables changed.
+async function reload() {
+  data = await load("sheets");
+  if (data.made) show();
+}
 place("print").onclick = () => print();
 
 // The paper gets what he chose, and the whole sheet instead of the one of تعديل. Then the page is as before.
@@ -292,7 +324,8 @@ addEventListener("beforeprint", () => {
     editing = false;
     show();
   }
-  if (range()[1].length < 2) return;
+  const [, sheets] = range();
+  if (sheets.length === 1 && sheets[0] === itemsOf(list)[at]) return; // it is on the page already
   printing = true;
   drawRange();
 });
@@ -313,7 +346,7 @@ place("pdf").onclick = async () => {
   const name = range()[2].replace(/[\s\\/:*?"<>|]+/g, "_") + ".pdf";
   button.disabled = true;
   button.lastChild.textContent = "انتظر…";
-  say(`يتم إعداد الملف (${range()[1].length > 1 ? papers(range()[1].length) : "ورقة واحدة"})…`);
+  say(`يتم إعداد الملف (${papers(range()[1].length)})…`);
   let made;
   try {
     made = await api("POST", "pdf", { list, at, range: place("range").value });
