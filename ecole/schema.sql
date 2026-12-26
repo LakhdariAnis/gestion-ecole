@@ -1,4 +1,4 @@
--- Schema version 10. Times are minutes from midnight. A mode is 'strict', 'preferred' or 'off'.
+-- Schema version 12. Times are minutes from midnight. A mode is 'strict', 'preferred' or 'off'.
 -- A foreign key without ON DELETE refuses to delete a row that is in use.
 
 -- The texts of the printed sheets, and solver_seconds: the longest time of the solver.
@@ -137,6 +137,18 @@ CREATE TABLE teachers (
     kind_id INTEGER NOT NULL REFERENCES kinds (id),
     free_day_id INTEGER REFERENCES days (id),
     UNIQUE (id, kind_id)
+) STRICT;
+
+-- Times when a teacher cannot work ('strict'), or rather not ('preferred').
+CREATE TABLE busy (
+    id INTEGER PRIMARY KEY,
+    teacher_id INTEGER NOT NULL REFERENCES teachers (id) ON DELETE CASCADE,
+    day_id INTEGER NOT NULL REFERENCES days (id) ON DELETE CASCADE,
+    start INTEGER NOT NULL CHECK (start >= 0),
+    end INTEGER NOT NULL CHECK (end <= 1440),
+    mode TEXT NOT NULL DEFAULT 'strict' CHECK (mode IN ('strict', 'preferred')),
+    UNIQUE (teacher_id, day_id, start, end),
+    CHECK (start < end)
 ) STRICT;
 
 -- The teacher of a group for one type. No row: nobody yet.

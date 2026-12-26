@@ -103,6 +103,7 @@ class File(Case):
         self.assertRaises(db.Newer, db.connect)
 
     def test_file_of_version_1_opens_and_keeps_its_data(self):
+        self.db.execute("DROP TABLE busy")  # of version 12
         for table in ("saved_sessions", "saved_links", "saved"):  # of version 10
             self.db.execute(f"DROP TABLE {table}")
         self.db.execute("ALTER TABLE lines DROP COLUMN morning")
@@ -136,6 +137,7 @@ class File(Case):
     def test_file_of_version_8_opens_and_keeps_its_data(self):
         self.db.execute("INSERT INTO kinds (name, homeroom) VALUES ('One group', 1), ('Several groups', 0)")
         new = self.dump()
+        self.db.execute("DROP TABLE busy")  # of version 12
         for table in ("saved_sessions", "saved_links", "saved"):  # of version 10
             self.db.execute(f"DROP TABLE {table}")
         self.db.execute("ALTER TABLE kinds DROP COLUMN no_holes")
@@ -156,6 +158,7 @@ class File(Case):
                 f"SELECT m.name, p.* FROM sqlite_master m, pragma_{pragma}(m.name) p"))
 
         new = columns()
+        self.db.execute("DROP TABLE busy")  # of version 12
         for table in ("saved_sessions", "saved_links", "saved"):  # of version 10
             self.db.execute(f"DROP TABLE {table}")
         self.db.commit()
@@ -165,6 +168,20 @@ class File(Case):
         self.db = self.open()
         self.assertEqual(self.one("PRAGMA user_version"), db.VERSION)
         self.assertEqual(columns(), new)
+        copy, = (db.path().parent / "copies").iterdir()
+        with closing(sqlite3.connect(copy)) as con:
+            self.assertEqual(list(con.iterdump()), old)
+
+    def test_file_of_version_11_opens_and_keeps_its_data(self):
+        new = self.dump()
+        self.db.execute("DROP TABLE busy")
+        self.db.commit()
+        self.db.execute("PRAGMA user_version = 11")
+        old = self.dump()
+        self.db.close()
+        self.db = self.open()
+        self.assertEqual(self.one("PRAGMA user_version"), db.VERSION)
+        self.assertEqual(sorted(self.dump()), sorted(new))
         copy, = (db.path().parent / "copies").iterdir()
         with closing(sqlite3.connect(copy)) as con:
             self.assertEqual(list(con.iterdump()), old)

@@ -16,7 +16,7 @@ from contextlib import closing
 from ecole import api, copies, db, reasons
 from ecole.check import check, empty_time
 
-INPUT = ("days", "kinds", "subjects", "pairs", "levels", "lines", "blocks", "groups", "teachers", "links")
+INPUT = ("days", "kinds", "subjects", "pairs", "levels", "lines", "blocks", "groups", "teachers", "links", "busy")
 
 COMMAND = ("-m", "ecole.solve")
 REPLACE = "يوجد توقيت من قبل. كل الحصص غير المثبتة ستتغير. هل تريد إنشاء توقيت جديد؟"
@@ -44,6 +44,7 @@ RULES = {
     "alternate": "{group}: {detail} يوم {day} وفي اليوم الذي قبله.",
     "free_day": "{teacher}: بدون يوم راحة.",
     "free_afternoon": "{teacher}: بدون مساء فارغ في الأسبوع.",
+    "busy": "{teacher}: له حصة مع {group} يوم {day} على {time}، وهو وقت لا يعمل فيه.",
     "chosen_day": "{teacher}: له حصص يوم {day}، وهو يوم الراحة الذي اخترته.",
 }
 

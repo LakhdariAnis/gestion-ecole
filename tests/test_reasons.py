@@ -151,6 +151,10 @@ class Solver(Tiny):
             solve.Run(data, seconds).timetable()
         self.assertEqual(solve.why(caught.exception, data, seconds, 1, 1), list(expected))
 
+    def test_busy(self):
+        self.change("INSERT INTO busy (teacher_id, day_id, start, end) VALUES (1, 1, 500, 710)")
+        self.explains(reason("relax_busy", teacher="Teacher 1", day="Uno"))
+
     def test_free_day(self):
         self.change("UPDATE pairs SET same_day = 'off', alternate = 'off'")
         self.count(1, GREEK, 3), self.count(1, CALC, 3)

@@ -70,6 +70,16 @@ class Moves(Tiny, Web):
         self.change("UPDATE subjects SET edge = 'preferred' WHERE id = 3")
         self.assertEqual(self.places(music)[3, 660]["grade"], "good")
 
+    def test_busy_time_is_forced_after_a_question(self):
+        music = self.id(1, 3, 660)
+        self.change("UPDATE subjects SET edge = 'off' WHERE id = 3",
+                    "INSERT INTO busy (teacher_id, day_id, start, end) VALUES (30, 3, 610, 660)")
+        place = self.places(music)[3, 610]
+        sentence = "Teacher 30: له حصة مع Red A يوم Tre على 10:10، وهو وقت لا يعمل فيه."
+        self.assertEqual((place["grade"], place["force"], place["reasons"]), ("no", True, [sentence]))
+        self.asks(moves.FORCE.format(reasons=sentence), "POST", "moves", self.body(music, 3, 610))
+        self.assertEqual([(b.rule, b.mode) for b in check(self.db)], [("busy", "strict")])
+
     def test_preferred_rule_is_a_warning(self):
         self.change("UPDATE subjects SET edge = 'preferred' WHERE id = 3")
         music = self.id(1, 3, 660)

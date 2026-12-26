@@ -62,6 +62,10 @@ class Group:
     pairs: list
     locked: list
 
+    def teacher(self, item):
+        """The teacher of an item of this group. A piece stands for the teacher of one group."""
+        return self.teachers[item.subject["id"]] if item.subject else self.rest_teacher
+
 
 class School:
     def __init__(self, data):
@@ -73,6 +77,9 @@ class School:
         links = {(k["group_id"], k["kind_id"]): k["teacher_id"] for k in data["links"]}
         lines = {n["id"]: n for n in data["lines"]}
         self.lines = lines
+        self.busy = defaultdict(list)  # teacher -> (day, start, end, mode)
+        for b in data["busy"]:
+            self.busy[b["teacher_id"]].append((b["day_id"], b["start"], b["end"], b["mode"]))
         self.groups, missing = [], defaultdict(list)
         for g in data["groups"]:
             level = levels[g["level_id"]]
@@ -122,9 +129,19 @@ class School:
         self.afternoon = max(sorted(set(seconds)), key=seconds.count, default=None)
         self.study_days = [d for d in self.days if any(b.day == d for g in self.groups for b in g.blocks)]
 
+    def busy_mode(self, teacher, day, start, end):
+        """'strict', 'preferred' or None: the times of this teacher that a session then overlaps."""
+        modes = {mode for d, a, b, mode in self.busy.get(teacher, ()) if d == day and a < end and start < b}
+        return "strict" if "strict" in modes else "preferred" if modes else None
 
-def place(m, blocks, items, step):
+    def shut(self, group):
+        """For place(): whether the teacher of an item cannot work then."""
+        return lambda item, day, start, end: self.busy_mode(group.teacher(item), day, start, end) == "strict"
+
+
+def place(m, blocks, items, step, shut):
     """Fill the blocks with the items: no empty time, right counts, not too many of a subject on a day.
+    shut(item, day, start, end): a place that is not possible.
 
     Returns {(key, day, start): variable}."""
     x, of_item, cover, by_day = {}, defaultdict(list), defaultdict(list), defaultdict(list)
@@ -146,6 +163,8 @@ def place(m, blocks, items, step):
                     continue
                 if item.subject and item.subject["edge"] == "strict" and not (
                         (b.day, start) in firsts or (b.day, end) in lasts):
+                    continue
+                if shut(item, b.day, start, end):
                     continue
                 v = x[item.key, b.day, start] = m.new_bool_var("")
                 of_item[item.key].append(v)
@@ -212,7 +231,7 @@ class Shared:
             for i in g.rest:
                 pieces[i.minutes] += i.count
             items = g.first + [Item(("piece", minutes), None, minutes, n) for minutes, n in pieces.items()]
-            x = place(m, g.blocks, items, school.step)
+            x = place(m, g.blocks, items, school.step, school.shut(g))
             in_first = {i.key: i for i in g.first}
             keep(m, g, x, lambda s: s["line_id"] if s["line_id"] in in_first else ("piece", s["minutes"]), locks)
             if old:
@@ -229,6 +248,8 @@ class Shared:
                 item = in_first.get(key)
                 teacher = g.teachers[item.subject["id"]] if item else g.rest_teacher
                 minutes = item.minutes if item else key[1]
+                if school.busy_mode(teacher, day, start, start + minutes) == "preferred":
+                    self.cost.append(v)
                 groups_of[teacher].add(g.id)
                 works[teacher, day].append((start + minutes, v))
                 for t in range(start, start + minutes, school.step):
@@ -364,7 +385,7 @@ class Filler:
                 at = end
             gaps.append(b._replace(start=at))
         gaps = [b for b in gaps if b.start < b.end]
-        self.x = place(m, gaps, group.rest, school.step)
+        self.x = place(m, gaps, group.rest, school.step, school.shut(group))
         in_rest = {i.key for i in group.rest}
         keep(m, Group(**{**vars(group), "locked": [s for s in group.locked if s["line_id"] in in_rest]}),
              self.x, lambda s: s["line_id"])
@@ -374,9 +395,11 @@ class Filler:
         first = {}
         for b in group.blocks:
             first[b.day] = min(b.period, first.get(b.day, b.period))
-        cost, same = [], defaultdict(list)
+        cost, same, busy = [], defaultdict(list), []
         for (key, day, start), v in self.x.items():
             line = school.lines[key]
+            if school.busy_mode(group.rest_teacher, day, start, start + line["minutes"]) == "preferred":
+                busy.append(v)
             if line["morning"] and period[day, start] != first[day]:
                 cost.append(v)
             if school.subjects[line["subject_id"]]["max_per_day"] > 1:
@@ -388,8 +411,9 @@ class Filler:
                 cost.append(again)
         stay = _old_places(school, group, old, self.x, lambda line: line["id"])
         moved = [~self.x[at] for at in stay]
-        m.minimize((sum(i.count for i in group.rest) * 2 + 1) * cp_model.LinearExpr.sum(moved)
-                   + cp_model.LinearExpr.sum(cost))
+        move = sum(i.count for i in group.rest) * 2 + 1
+        m.minimize(move * (len(moved) + 1) * cp_model.LinearExpr.sum(busy)  # a rule: worse than all moves
+                   + move * cp_model.LinearExpr.sum(moved) + cp_model.LinearExpr.sum(cost))
         for at, v in self.x.items() if stay else ():
             m.add_hint(v, at in stay)
 
@@ -540,7 +564,8 @@ class Run:
         if group.id in self.possible:
             return
         m = cp_model.CpModel()
-        keep(m, group, place(m, group.blocks, group.first + group.rest, self.school.step), lambda s: s["line_id"])
+        x = place(m, group.blocks, group.first + group.rest, self.school.step, self.school.shut(group))
+        keep(m, group, x, lambda s: s["line_id"])
         if self.solver(m, self.left())[1] == cp_model.INFEASIBLE:
             raise Stopped("impossible", f"{group.title}: no timetable, even without the other groups", group.id)
         self.possible.add(group.id)
@@ -555,7 +580,7 @@ def blame(data, seconds, seed, alone):
     if alone:
         [g] = school.groups
         m = cp_model.CpModel()
-        keep(m, g, place(m, g.blocks, g.first + g.rest, school.step), lambda s: s["line_id"], locks)
+        keep(m, g, place(m, g.blocks, g.first + g.rest, school.step, school.shut(g)), lambda s: s["line_id"], locks)
     else:
         m = Shared(school, locks).m
 
@@ -626,7 +651,8 @@ def relaxations(data):
                    "kinds": [k | {rule: k[rule].replace("preferred", "off") for rule in ("free_day", "free_afternoon", "no_holes")}
                              for k in data["kinds"]],
                    "pairs": [p | {rule: p[rule].replace("preferred", "off") for rule in ("same_day", "alternate")}
-                             for p in data["pairs"]]}
+                             for p in data["pairs"]],
+                   "busy": [b for b in data["busy"] if b["mode"] == "strict"]}
 
     def change(table, row, **values):
         return data | {table: [r | values if r is row else r for r in data[table]]}
@@ -646,6 +672,11 @@ def relaxations(data):
 
     if any(s["group_id"] in level for s in data["locked"]):
         yield "relax_locked", {}, data | {"locked": []}
+    for t in busiest:
+        for day in data["days"]:
+            rest = [b for b in data["busy"] if (b["teacher_id"], b["day_id"]) != (t["id"], day["id"])]
+            if len(rest) < len(data["busy"]):
+                yield "relax_busy", {"teacher": t["name"], "day": day["name"]}, data | {"busy": rest}
     strict = {k for k in kinds if kinds[k]["free_day"] == "strict"}
     for t in busiest:
         for day in data["days"]:
