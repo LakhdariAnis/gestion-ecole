@@ -121,6 +121,41 @@ class Solve(Tiny):
         self.change("UPDATE teachers SET free_day_id = 1 WHERE id = 40")  # Greek needs days 1 and 3
         self.stops("impossible")
 
+    def busy(self, teacher, day, start=0, end=1440, mode="strict"):
+        self.change(f"INSERT INTO busy (teacher_id, day_id, start, end, mode) VALUES ({teacher}, {day}, {start}, {end}, '{mode}')")
+
+    def test_busy_times_of_a_shared_teacher(self):
+        self.busy(30, 1)
+        self.assertEqual(self.solve(), 0)
+        self.assertEqual(self.broken(), {})
+        self.assertEqual(self.one("""SELECT count(*) FROM sessions JOIN lines n ON n.id = line_id
+                                     WHERE subject_id = ? AND day_id = 1""", MUSIC), 0)
+        self.busy(30, 2), self.busy(30, 3)
+        self.stops("impossible")
+        self.change("UPDATE busy SET mode = 'preferred'")
+        self.assertEqual(self.solve(), 3)  # the three sessions of Music
+        self.assertEqual(self.broken(), {("busy", "preferred"): 3})
+
+    def test_busy_time_of_the_teacher_of_one_group_is_filled_by_others(self):
+        self.busy(1, 1, 500, 550)
+        for seed in (1, 2, 3):
+            self.assertEqual(self.solve(seed=seed), 0)
+            self.assertEqual(self.broken(), {})
+            self.assertGreater(self.one("""SELECT subject_id FROM sessions JOIN lines n ON n.id = line_id
+                                           WHERE group_id = 1 AND day_id = 1 AND start = 500"""), READ)
+        self.busy(1, 1, 550, 710)  # the whole day: others have only two sessions for it
+        self.stops("impossible")
+        self.change("UPDATE busy SET mode = 'preferred'")
+        cost = self.solve()
+        self.assertGreater(cost, 0)
+        self.assertEqual(self.broken(), {("busy", "preferred"): cost})
+
+    def test_locked_session_in_a_busy_time(self):
+        self.by_hand()
+        self.change("UPDATE sessions SET locked = 1 WHERE group_id = 1 AND day_id = 1 AND start = 550")
+        self.busy(1, 1, 550, 600)
+        self.assertIn("Red A", self.stops("locked"))
+
     def test_hard_sessions_in_the_morning(self):
         self.change("UPDATE blocks SET period = 2 WHERE start IN (610, 910)", "UPDATE subjects SET max_per_day = 4",
                     "UPDATE lines SET morning = 1 WHERE id = 22")

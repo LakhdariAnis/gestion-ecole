@@ -194,6 +194,20 @@ class Check(Tiny):
                     "DELETE FROM sessions WHERE group_id = 2 AND day_id = 2 AND start >= 910")
         self.assertNotIn("free_afternoon", {b.rule for b in check(self.db)})
 
+    def test_busy(self):
+        def busy(start, end, mode="strict"):
+            self.change(f"INSERT INTO busy (teacher_id, day_id, start, end, mode) VALUES (40, 1, {start}, {end}, '{mode}')")
+
+        busy(450, 500), busy(550, 660)  # Greek of Red A is from 500 to 550: only side by side
+        self.assertNotIn(("Red A", 500), [(b.group, b.start) for b in check(self.db)])
+        self.change("DELETE FROM busy")
+        busy(540, 560, "preferred")
+        [found] = check(self.db)
+        self.assertEqual((found.rule, found.mode, found.group, found.teacher, found.day, found.start),
+                         ("busy", "preferred", "Red A", "Teacher 40", "Uno", 500))
+        busy(500, 510)  # two times of one session: once, the strict one
+        self.assertEqual([(b.rule, b.mode) for b in check(self.db)], [("busy", "strict")])
+
     def test_chosen_free_day(self):
         self.change("UPDATE teachers SET free_day_id = 2 WHERE id = 40")
         self.broken()

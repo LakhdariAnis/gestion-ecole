@@ -220,6 +220,22 @@ class People(Web):
         self.assertEqual(self.call("GET", "home")[1]["next"],
                          "فوج واحد ينقصه أستاذ (السنة الأولى أ). اضغط على «توزيع الأساتذة والحجرات».")
 
+    def test_busy_times(self):
+        row = {"teacher_id": 25, "day_id": 6, "start": 480, "end": 720, "mode": "preferred"}
+        self.db.execute("INSERT INTO days (id, name, pos) VALUES (6, 'السبت', 9)")
+        self.db.commit()
+        status, saved = self.call("POST", "busy", row)
+        self.assertEqual((status, saved), (200, row | {"id": saved["id"]}))
+        self.assertEqual(self.call("PUT", f"busy/{saved['id']}", {"mode": "strict"})[1]["mode"], "strict")
+        self.assertEqual(self.call("GET", "busy")[1], [saved | {"mode": "strict"}])
+        for wrong in ({"end": 400}, {"mode": "off"}, {"start": "am"}, {"teacher_id": 999}):
+            self.assertEqual(self.call("POST", "busy", row | {"day_id": 1} | wrong)[0], 409, wrong)
+        self.call("POST", "busy", row | {"teacher_id": 26, "day_id": 1})
+        self.assertEqual(self.call("DELETE", "days/6?sure=1")[0], 200)  # a day with nothing but this
+        self.assertEqual([r["teacher_id"] for r in self.call("GET", "busy")[1]], [26])
+        self.assertEqual(self.call("DELETE", "teachers/26?sure=1")[0], 200)
+        self.assertEqual(self.call("GET", "busy")[1], [])
+
     def test_remove_a_room_that_is_used(self):
         self.db.execute("UPDATE groups SET room_fixed = 1 WHERE id = 1")
         self.db.commit()

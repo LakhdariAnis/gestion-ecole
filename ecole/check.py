@@ -22,7 +22,7 @@ class Broken(NamedTuple):
 
 
 # Rules that the school chooses. All others say that the timetable does not fit the school at all.
-SCHOOL_RULES = {"edge", "max_per_day", "same_day", "alternate", "free_day", "free_afternoon"}
+SCHOOL_RULES = {"edge", "max_per_day", "same_day", "alternate", "free_day", "free_afternoon", "busy"}
 
 
 class School:
@@ -44,6 +44,9 @@ class School:
         self.teachers = {t["id"]: t for t in rows("""
             SELECT t.*, k.free_day, k.free_afternoon, k.no_holes FROM teachers t JOIN kinds k ON k.id = t.kind_id ORDER BY t.id""")}
         self.rooms = rows("SELECT * FROM rooms ORDER BY id")
+        self.busy = defaultdict(list)  # teacher -> the times when the teacher cannot work
+        for b in rows("SELECT * FROM busy ORDER BY id"):
+            self.busy[b["teacher_id"]].append(b)
         self.sessions = defaultdict(list)
         for s in rows("SELECT *, start + minutes AS end FROM sessions ORDER BY start, id"):
             self.sessions[s["group_id"]].append(s)
@@ -157,6 +160,12 @@ def check_teacher(school, teacher, work):
     found = list(_twice("teacher_twice", work, school.names, teacher=teacher["name"]))
     if not work:
         return found
+    times = school.busy.get(teacher["id"])
+    for day, start, end, group in work if times else ():
+        modes = {b["mode"] for b in times if b["day_id"] == day and b["start"] < end and start < b["end"]}
+        if modes:  # once for each session, also when it overlaps two times
+            found.append(Broken("busy", "strict" if "strict" in modes else "preferred", group, teacher["name"],
+                                school.names[day], start))
     busy = {day for day, *_ in work}
     wanted = teacher["free_day_id"]
     if teacher["free_day"] != "off" and (wanted in busy or wanted is None and school.study_days <= busy):

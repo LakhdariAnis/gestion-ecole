@@ -9,7 +9,7 @@ from ecole.check import SCHOOL_RULES, School, check, free_afternoons, uses_of_te
 
 # The tables a page may read and change. The timetable is not here: it changes only under the rules of the solver.
 TABLES = ("school", "days", "kinds", "subjects", "pairs", "levels", "lines", "shifts", "blocks", "rooms",
-          "groups", "teachers", "links")
+          "groups", "teachers", "links", "busy")
 
 UNKNOWN = "هذا الطلب غير معروف. ارجع إلى الصفحة الرئيسية ثم حاول من جديد."
 INCOMPLETE = "بعض المعلومات ناقصة أو غير صحيحة. راجعها ثم احفظ من جديد."
