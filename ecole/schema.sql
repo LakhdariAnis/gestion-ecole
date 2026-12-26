@@ -179,11 +179,12 @@ END;
 -- The timetables that he saved under a name: the sessions with their locks, and the teacher of each group and type
 -- (teacher empty: nobody). What is deleted from the school later leaves an empty id here, so that a new row with the
 -- same id is never taken for it. The texts say what it was.
+-- sheets: what its sheets showed, see ecole/compare.py. Last and on this line, as the upgrade to version 11 writes it.
 CREATE TABLE saved (
     id INTEGER PRIMARY KEY,
     name TEXT NOT NULL UNIQUE CHECK (trim(name) <> ''),
     date TEXT NOT NULL
-) STRICT;
+, sheets TEXT) STRICT;
 
 CREATE TABLE saved_sessions (
     saved_id INTEGER NOT NULL REFERENCES saved (id) ON DELETE CASCADE,

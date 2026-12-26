@@ -1,5 +1,6 @@
 """حفظ PDF: Edge (on Linux Chromium) opens the page of the sheets without a window and makes the file."""
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -13,6 +14,7 @@ EDGE = r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\msedge.exe"
 LIMIT = 60  # seconds
 LISTS = ("groups", "teachers", "office")
 RANGES = ("one", "level", "shared", "all")
+SINCE = re.compile(r"since[0-9]{1,9}")  # the sheets that changed since this saved table
 BUSY = "يتم الآن إعداد ملف آخر. انتظر قليلا ثم اضغط من جديد."
 
 _one = threading.Lock()
@@ -44,7 +46,7 @@ def answer(body, address):
     body: {list, at, range}, see sheets.js. address: of this server.
     """
     name, at, of = (body.get(key) for key in ("list", "at", "range")) if isinstance(body, dict) else (None,) * 3
-    if name not in LISTS or of not in RANGES or type(at) is not int or not 0 <= at < 10_000:
+    if name not in LISTS or not (of in RANGES or SINCE.fullmatch(str(of))) or type(at) is not int or not 0 <= at < 10_000:
         raise api.Refused(400, api.INCOMPLETE)
     if not _one.acquire(blocking=False):
         raise api.Refused(409, BUSY)

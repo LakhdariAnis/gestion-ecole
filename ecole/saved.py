@@ -3,11 +3,12 @@
 Opening one puts back the sessions, the locks and the teachers of the groups, as ecole/copies.py takes back the
 previous timetable. The school may have changed since: what is gone is left out, and said in a sentence.
 """
+import json
 from collections import Counter
 from contextlib import closing
 from datetime import date
 
-from ecole import api, db
+from ecole import api, compare, db, sheets
 
 NOTHING = "لا يوجد توقيت لحفظه. الحل: أنشئ التوقيت أولا."
 GONE = "هذا الجدول لم يعد موجودا. أعد فتح الصفحة لترى القائمة الحالية."
@@ -21,13 +22,16 @@ SESSIONS = "{count} ({names})"
 
 def answer(method, parts, body, sure):
     """GET: {rows: [{id, name, date}], made: there is a timetable, unsaved: and it is under no name}.
-    POST {name}: save. PUT <id> {name}: rename. DELETE <id>. POST <id>/open: {sentence}."""
+    POST {name}: save. PUT <id> {name}: rename. DELETE <id>. POST <id>/open: {sentence}.
+    GET <id>/compare: see compare.lines."""
     with closing(db.connect()) as con:
         if (method, parts) == ("GET", []):
-            rows = [dict(row) for row in con.execute("SELECT * FROM saved ORDER BY id DESC")]
+            rows = [dict(row) for row in con.execute("SELECT id, name, date FROM saved ORDER BY id DESC")]
             made = bool(con.execute("SELECT 1 FROM sessions").fetchone())
             return {"rows": rows, "made": made,
                     "unsaved": made and not any(_is_now(con, row["id"]) for row in rows)}
+        if method == "GET" and parts[1:] == ["compare"]:
+            return compare.lines(con, _row(con, parts[0]))
         if method == "POST" and not parts:
             return api.run(_save, con, body, sure)
         action = {("PUT", 1): _rename, ("DELETE", 1): _delete, ("POST", 2): _open}.get((method, len(parts)))
@@ -59,7 +63,9 @@ def _save(con, body, sure):
     name = api.cleaned(body, ("name",)).get("name")
     if not con.execute("SELECT 1 FROM sessions").fetchone():
         raise api.Refused(409, NOTHING)
-    id = con.execute("INSERT INTO saved (name, date) VALUES (?, ?)", [name, f"{date.today():%Y-%m-%d}"]).lastrowid
+    shown = json.dumps(compare.snapshot(sheets._answer(con)), ensure_ascii=False)
+    id = con.execute("INSERT INTO saved (name, date, sheets) VALUES (?, ?, ?)",
+                     [name, f"{date.today():%Y-%m-%d}", shown]).lastrowid
     con.execute("""INSERT INTO saved_sessions
         SELECT ?, s.group_id, s.line_id, s.day_id, s.start, s.minutes, s.locked, l.name || ' ' || g.name,
                CASE n.label WHEN '' THEN j.name ELSE n.label END
