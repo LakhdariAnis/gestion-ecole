@@ -6,7 +6,7 @@ from collections import Counter, defaultdict
 from contextlib import closing
 
 from ecole import api, db
-from ecole.check import check, empty_minutes
+from ecole.check import School, check, empty_minutes
 from ecole.generate import OLD, sentence
 from ecole.reasons import clock
 
@@ -86,6 +86,8 @@ def _answer(con):
     times = [b for some in blocks.values() for b in some] + [s for some in sessions.values() for s in some]
     axis = [min((t["start"] for t in times), default=0) // 60 * 60, -(max((t["end"] for t in times), default=60) // -60) * 60]
 
+    noon = School(con).noon
+
     def of_shared(teacher):
         """None for a teacher without sessions."""
         mine = [(g, s) for g in with_sheet for s in sessions[g["id"]]
@@ -100,7 +102,7 @@ def _answer(con):
         if teacher["free_day"] != "off":
             # Without a chosen day the solver only leaves one empty: it is seen from the sessions.
             free = ({teacher["free_day_id"]} if teacher["free_day_id"] else active) - busy
-        empty = empty_minutes((s["day_id"], s["start"], s["end"], "") for _, s in mine)
+        empty = empty_minutes(((s["day_id"], s["start"], s["end"], "") for _, s in mine), noon)
         return {"name": teacher["name"], "kind": teacher["kind"], "hours": _total(s for _, s in mine)["hours"],
                 "empty": api.hours(empty) if teacher["no_holes"] != "off" else None,
                 **_clock(days, axis, cells, free)}

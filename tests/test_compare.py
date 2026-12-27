@@ -57,6 +57,10 @@ class Compare(Tiny, Web):
         self.change("UPDATE groups SET name = 'Z' WHERE id = 2")
         self.assertEqual(sorted(self.changed()["teachers"]), ["2-2", "30", "40", "50"])
 
+    def test_group_that_is_gone(self):
+        self.change("DELETE FROM groups WHERE id = 2")
+        self.assertEqual(self.compared()["groups"], [{"title": "Red B", "lines": [compare.NO_SHEET]}])
+
     def test_table_without_sheets(self):
         self.change("UPDATE saved SET sheets = NULL")
         self.assertEqual(self.compared(), {"sentence": compare.NOT_KEPT})

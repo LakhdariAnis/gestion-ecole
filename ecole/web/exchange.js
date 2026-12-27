@@ -81,7 +81,19 @@ async function exchangeTeachers(first, saved) {
       lock(false);
       lines(["stop", error.message]);
       buttonsFor({ mainText: "تبديل", on: false });
+      if (error.message === CLOSED) timer = setTimeout(back, 2000);
     }
+  }
+
+  // The program was closed: a repair is lost. When it is open again, the window begins again with the same teachers.
+  async function back() {
+    try {
+      await load("ping");
+    } catch {
+      if (dialog.open) timer = setTimeout(back, 2000);
+      return;
+    }
+    if (dialog.open) look();
   }
 
   async function look() {

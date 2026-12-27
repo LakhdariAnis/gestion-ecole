@@ -6,7 +6,7 @@
    arrangement, and step 1 runs again.
 With an old timetable, both steps move as few of its sessions as possible.
 The first full timetable comes from this, soon. Then step 1 goes on and looks for better ones: preferred rules kept,
-and little empty time between the sessions of a teacher. Step 2 fills the newest of them meanwhile.
+and for each teacher days of about the same length, little empty time and a pause at noon. Step 2 fills the newest of them meanwhile.
 One model for everything was tried first and is about 15 times slower (spike/feasibility.py).
 
 Only this process may import ortools: it is big and slow to load.
@@ -33,7 +33,10 @@ from ecole import api, db, reasons
 from ecole.generate import Stopped, moved, read, save
 
 FOUND = (cp_model.OPTIMAL, cp_model.FEASIBLE)
-RULE = 100  # a preferred rule that is not kept is as bad as this many steps of empty time
+# How bad it is, in steps of empty time (15 minutes in the starting values):
+RULE = 200  # a preferred rule that is not kept
+LONGEST = 6  # one step more on the longest day of a teacher: the hours are spread over the days
+NO_PAUSE = 2  # one step of work at noon, for a teacher who also works before and after it
 
 
 class Item(NamedTuple):
@@ -131,6 +134,12 @@ class School:
         seconds = [b["start"] for b in data["blocks"] if b["period"] > 1 and b["day_id"] in self.days]
         self.afternoon = max(sorted(set(seconds)), key=seconds.count, default=None)
         self.study_days = [d for d in self.days if any(b.day == d for g in self.groups for b in g.blocks)]
+        # Noon: from when the last pupils go to eat until the afternoon begins. Empty when there is no such pause.
+        ends = {(b["level_id"], b["shift_id"], b["day_id"], b["period"]): b["end"]
+                for b in sorted(data["blocks"], key=lambda b: b["end"])}
+        before = [ends.get((b["level_id"], b["shift_id"], b["day_id"], b["period"] - 1), 0) for b in data["blocks"]
+                  if b["period"] > 1 and b["day_id"] in self.days and b["start"] == self.afternoon]
+        self.noon = range(max(before), self.afternoon, self.step) if any(before) else range(0)
 
     def hard(self, line):
         """Whether the sessions of this line must be in the first period."""
@@ -281,11 +290,17 @@ class Shared:
             self._free_day(school, school.teachers[teacher], works)
             self._free_afternoon(school, school.teachers[teacher], works)
 
-    def look_for_better(self, school):
-        """Give the model its goal. Not from the beginning: the first full timetable comes sooner without it."""
-        m, holes = self.m, []
+    def look_for_better(self, school, rules=None):
+        """The last goal: good days for the teachers, without losing more than this many preferred rules."""
+        if rules is not None:
+            self.m.add(cp_model.LinearExpr.sum(self.cost) <= rules)
+        m, holes, tired, longest = self.m, [], [], {}
         for (teacher, day), times in self._long_days(school).items():
             before = after = None
+            begun, goes_on = {}, {}
+            if teacher not in longest:
+                longest[teacher] = m.new_int_var(0, 24 * 60 // school.step, "")
+            m.add(longest[teacher] >= cp_model.LinearExpr.sum([v for t in times for v in self.busy[teacher, day, t]]))
             for t in range(times[0], times[-1] + school.step, school.step):
                 work = self.busy.get((teacher, day, t), [])
                 pre, post, hole = (m.new_bool_var("") for _ in range(3))  # has worked by now, works now or later
@@ -295,14 +310,24 @@ class Shared:
                 if before is not None:
                     m.add_implication(before, pre)
                     m.add_implication(post, after)
-                m.add(hole >= pre + post - 1 - cp_model.LinearExpr.sum(work))
-                holes.append(hole)
+                begun[t], goes_on[t] = pre, post
                 before, after = pre, post
-        # With an old timetable, one moved session is worse than any empty time, and one rule worse than all moves.
-        self.move = len(holes) + 1 if self.moved else 0
-        self.rule = self.move * (len(self.moved) + 1) if self.moved else RULE
-        m.minimize(self.rule * cp_model.LinearExpr.sum(self.cost) + self.move * cp_model.LinearExpr.sum(self.moved)
-                   + cp_model.LinearExpr.sum(holes))
+                if t not in school.noon:
+                    m.add(hole >= pre + post - 1 - cp_model.LinearExpr.sum(work))
+                    holes.append(hole)
+            if school.noon and school.noon[0] - school.step in begun and school.noon.stop in goes_on:
+                for t in school.noon:
+                    works = m.new_bool_var("")
+                    m.add(works >= begun[school.noon[0] - school.step] + goes_on[school.noon.stop]
+                          + cp_model.LinearExpr.sum(self.busy.get((teacher, day, t), [])) - 2)
+                    tired.append(works)
+        total = cp_model.LinearExpr.sum
+        days = LONGEST * total([*longest.values()]) + NO_PAUSE * total(tired) + total(holes)
+        # With an old timetable, one moved session is worse than any days, and one rule worse than all moves.
+        steps = Counter(teacher for (teacher, _), times in self._long_days(school).items() for _ in times)
+        move = LONGEST * steps.total() + NO_PAUSE * len(tired) + len(holes) + 1 if self.moved else 0
+        rule = move * (len(self.moved) + 1) if self.moved else RULE
+        m.minimize(rule * total(self.cost) + move * total(self.moved) + days)
 
     def _long_days(self, school):
         """{(teacher, day): the times at which there can be a session}, for the types with the rule no_holes."""
@@ -313,12 +338,17 @@ class Shared:
         return found
 
     def judge(self, school, values):
-        """(preferred rules not kept, steps of empty time) of a solution. values: those of all variables."""
-        empty = 0
+        """(preferred rules not kept, how bad the days are, steps of empty time) of a solution. values: those of all variables."""
+        empty, tired, longest = 0, 0, Counter()
         for (teacher, day), times in self._long_days(school).items():
-            work = [t for t in times if any(values[v.index] for v in self.busy[teacher, day, t])]
-            empty += (work[-1] - work[0]) // school.step + 1 - len(work) if work else 0
-        return sum(values[v.index] for v in self.cost), empty
+            work = {t for t in times if any(values[v.index] for v in self.busy[teacher, day, t])}
+            if work:
+                empty += len(set(range(min(work), max(work), school.step)) - work - set(school.noon))
+                longest[teacher] = max(longest[teacher], len(work))
+                if school.noon and min(work) < school.noon[0] and max(work) >= school.noon.stop:
+                    tired += len(work & set(school.noon))
+        rules = sum(values[v.index] for v in self.cost)
+        return rules, LONGEST * longest.total() + NO_PAUSE * tired + empty, empty
 
     def _pairs(self, school, group, on):
         m, seen = self.m, {}
@@ -500,15 +530,19 @@ class Run:
         """Return (sessions, number of preferred rules not kept). A session is (group, line, day, start, minutes)."""
         self.report("shared", None)
         shared = Shared(self.school, old=self.old)
-        if shared.moved:
-            shared.look_for_better(self.school)  # else the first full timetable is far from the old one
-        best = None  # ((preferred rules not kept, moved sessions, steps of empty time), sessions, values)
+        best = None  # ((preferred rules not kept, moved sessions, how bad the days are), sessions, values)
         filling = 0  # the time to fill all groups
         unfit = []  # what step 1 may not use again
+        # Three searches, each from the best of the one before: any full timetable, then the preferred rules, then the
+        # days of the teachers. All at once takes longer until the rules are kept.
+        goal, settled = "full", True  # settled: no timetable keeps more rules
+        if shared.moved:  # all at once, else the first full timetable is far from the old one
+            goal = "days"
+            shared.look_for_better(self.school)
 
         def worth(found):
-            rules, moves, empty = found
-            return found if self.old else rules * RULE + empty
+            rules, _, days = found
+            return found if self.old else rules * RULE + days
 
         def use(values):
             nonlocal best, filling
@@ -520,8 +554,8 @@ class Run:
             if not sessions:
                 return False
             filling = time.monotonic() - began
-            rules, empty = shared.judge(self.school, values)
-            now = rules, len(moved(self.old, sessions)), empty
+            rules, days, empty = shared.judge(self.school, values)
+            now = rules, len(moved(self.old, sessions)), days
             if not best or worth(now) < worth(best[0]):
                 best = now, sessions, values
                 self.report("better", rules, sessions=sessions, empty=empty * self.school.step)
@@ -529,19 +563,25 @@ class Run:
 
         while self.left() > 2 * filling:
             unfit.clear()
-            status = self.search(shared.m, self.left() - 2 * filling, use)
+            seconds = self.left() - 2 * filling
+            status = self.search(shared.m, seconds / 2 if goal == "rules" else seconds, use)
             for clause in unfit:
                 shared.m.add_bool_or(clause)
-            perfect = best and best[0][:2] == (0, 0) and (self.old or not best[0][2])
-            if perfect or not unfit and status == cp_model.OPTIMAL and shared.m.has_objective():
+            if best and (best[0][:2] == (0, 0) if self.old else not worth(best[0])):
                 self.proven = True
                 break
-            if not unfit and (status not in FOUND or shared.m.has_objective()):  # nothing fits, or time is up
-                self.proven = status == cp_model.INFEASIBLE
-                break
+            if not unfit:
+                if goal == "days" or not best:  # the end: proven, nothing fits, or time is up
+                    self.proven = settled and status in (cp_model.OPTIMAL, cp_model.INFEASIBLE)
+                    break
+                if goal == "full" and shared.cost:
+                    goal = "rules"
+                    shared.m.minimize(cp_model.LinearExpr.sum(shared.cost))
+                else:
+                    settled = goal == "full" or status == cp_model.OPTIMAL
+                    goal = "days"
+                    shared.look_for_better(self.school, best[0][0])
             if best:
-                if not shared.m.has_objective():
-                    shared.look_for_better(self.school)
                 shared.m.clear_hints()
                 for i, value in enumerate(best[2]):
                     shared.m.add_hint(shared.m.get_int_var_from_proto_index(i), value)

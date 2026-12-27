@@ -50,9 +50,9 @@ class Rules(Settings):
             "يوم راحة في الأسبوع لأستاذ التربية البدنية": "strict",
             "يوم راحة في الأسبوع لأستاذ اللغة الفرنسية": "strict",
             "يوم راحة في الأسبوع لأستاذ اللغة الإنجليزية": "strict",
-            "حصص متتابعة بلا وقت فارغ لأستاذ التربية البدنية": "preferred",
-            "حصص متتابعة بلا وقت فارغ لأستاذ اللغة الفرنسية": "preferred",
-            "حصص متتابعة بلا وقت فارغ لأستاذ اللغة الإنجليزية": "preferred",
+            "ساعات موزعة على الأيام وبلا وقت فارغ لأستاذ التربية البدنية": "preferred",
+            "ساعات موزعة على الأيام وبلا وقت فارغ لأستاذ اللغة الفرنسية": "preferred",
+            "ساعات موزعة على الأيام وبلا وقت فارغ لأستاذ اللغة الإنجليزية": "preferred",
             "مساء فارغ في الأسبوع لأستاذ اللغة العربية": "preferred"})
 
     def test_change_where_it_says(self):
@@ -93,7 +93,7 @@ class Kinds(Settings):
     def test_add_and_remove(self):
         kind = self.ok("POST", "kinds", {"name": "أستاذ الموسيقى", "homeroom": 0})
         self.assertEqual(self.rules()["يوم راحة في الأسبوع لأستاذ الموسيقى"], "off")
-        self.assertEqual(self.rules()["حصص متتابعة بلا وقت فارغ لأستاذ الموسيقى"], "preferred")
+        self.assertEqual(self.rules()["ساعات موزعة على الأيام وبلا وقت فارغ لأستاذ الموسيقى"], "preferred")
         self.assertEqual(self.ok("GET", "settings/kinds")["rows"][-1],
                          {"id": kind["id"], "name": "أستاذ الموسيقى", "homeroom": 0, "teachers": "", "subjects": ""})
         self.asks("حذف أستاذ الموسيقى؟", "DELETE", f"kinds/{kind['id']}")
