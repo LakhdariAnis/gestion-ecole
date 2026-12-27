@@ -218,7 +218,7 @@ function show() {
   if (!place("out").hidden) showRanges();
 }
 
-// What طباعة and حفظ PDF take: {range: [text, sheets, name of the file]}.
+// What طباعة, حفظ PDF and حفظ Excel take: {range: [text, sheets, name of the file]}.
 function ranges() {
   const all = itemsOf(list), mine = all[at];
   if (list === "office") return { one: ["هذه الورقة فقط", [mine], mine.name] };
@@ -324,31 +324,41 @@ addEventListener("afterprint", () => {
 
 const BY_PRINTING = "الحل: افتح نافذة الطباعة، ثم اختر «حفظ بتنسيق PDF» مكان اسم الطابعة.";
 
-place("pdf").onclick = async () => {
-  const button = place("pdf"), text = button.lastChild.textContent;
+// Makes a file of what he chose, with the button held until it is there, and puts it in the downloads.
+async function saveFile(button, path, body, extension, note = "") {
+  const text = button.lastChild.textContent;
   // No sign that Windows refuses in the name of a file.
-  const name = range()[2].replace(/[\s\\/:*?"<>|]+/g, "_") + ".pdf";
+  const name = range()[2].replace(/[\s\\/:*?"<>|]+/g, "_") + extension;
   button.disabled = true;
   button.lastChild.textContent = "انتظر…";
   say(`يتم إعداد الملف (${papers(range()[1].length)})…`);
   let made;
   try {
-    made = await api("POST", "pdf", { list, at, range: place("range").value });
+    made = await api("POST", path, body);
   } finally {
     button.disabled = false;
     button.lastChild.textContent = text;
   }
-  if (!(made instanceof Blob)) {
-    if (await ask("تعذر إعداد ملف PDF على هذا الحاسوب.", "فتح نافذة الطباعة", "إلغاء", element("p", "", BY_PRINTING))) print();
-    return;
-  }
+  if (!(made instanceof Blob)) return false;
   const link = element("a", "", "");
   link.href = URL.createObjectURL(made);
   link.download = name;
   // The link is not in the page: app.js, which follows every link by itself, does not see this click.
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 60000);
-  say(`✓ تم حفظ الملف في مجلد التنزيلات: ${name}`);
+  say(`✓ تم حفظ الملف في مجلد التنزيلات: ${name}${note}`);
+  return true;
+}
+
+place("pdf").onclick = async () => {
+  if (await saveFile(place("pdf"), "pdf", { list, at, range: place("range").value }, ".pdf")) return;
+  if (await ask("تعذر إعداد ملف PDF على هذا الحاسوب.", "فتح نافذة الطباعة", "إلغاء", element("p", "", BY_PRINTING))) print();
+};
+
+place("excel").onclick = () => {
+  const all = itemsOf(list);
+  return saveFile(place("excel"), "excel", { list, sheets: range()[1].map(item => all.indexOf(item)) }, ".xlsx",
+    ". هو للقراءة والطباعة فقط: ما تغيره فيه لا يرجع إلى البرنامج.");
 };
 
 function start(answer) {
