@@ -41,6 +41,7 @@ class Settings(Web):
 class Rules(Settings):
     def test_sentences(self):
         self.assertEqual(self.rules(), {
+            settings.MORNING: "preferred",
             "التربية البدنية في أول الفترة أو آخرها": "strict",
             "اللغة الفرنسية في أول الفترة أو آخرها": "strict",
             "اللغة الإنجليزية في أول الفترة أو آخرها": "strict",
@@ -58,7 +59,16 @@ class Rules(Settings):
         for rule in self.ok("GET", "settings/rules")["rules"]:
             self.ok("PUT", f"{rule['table']}/{rule['id']}", {rule["field"]: "off"})
         after = self.rules()
-        self.assertEqual((len(after), set(after.values())), (12, {"off"}))  # a rule that is off can come back
+        self.assertEqual((len(after), set(after.values())), (13, {"off"}))  # a rule that is off can come back
+
+    def test_morning_goes_back_with_the_rules_only(self):
+        self.ok("PUT", "school/morning", {"value": "strict"})
+        self.assertEqual(self.call("PUT", "school/morning", {"value": "often"})[0], 400)
+        self.assertNotIn("morning", self.ok("GET", "sheets")["school"])
+        self.reset("school")
+        self.assertEqual(self.rules()[settings.MORNING], "strict")
+        self.reset("rules")
+        self.assertEqual(self.rules()[settings.MORNING], "preferred")
 
     def test_no_holes_is_never_strict(self):
         for rule in self.ok("GET", "settings/rules")["rules"]:
@@ -76,7 +86,7 @@ class Rules(Settings):
         self.refuses(409, "توجد قاعدة لهاتين المادتين من قبل. غيّر القاعدة الموجودة.",
                      "POST", "pairs", {"subject_a": ENGLISH, "subject_b": FRENCH, "same_day": "strict"})
         self.asks("حذف القاعدتين بين اللغة الفرنسية واللغة الإنجليزية؟", "DELETE", "pairs/1")
-        self.assertEqual(len(self.rules()), 10)
+        self.assertEqual(len(self.rules()), 11)
 
 
 class Kinds(Settings):

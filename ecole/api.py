@@ -230,6 +230,8 @@ def _refuse_values(table, values, ids):
             raise Refused(409, NO_SCHOOL_NAME)
         if key == "solver_seconds" and not (re.fullmatch("[0-9]{1,9}", str(value)) and int(value) in SECONDS):
             raise Refused(409, NOT_SECONDS)
+        if key == "morning" and value not in ("strict", "preferred", "off"):
+            raise Refused(400, INCOMPLETE)
     minutes, color = values.get("minutes"), str(values.get("color"))
     if table == "lines" and isinstance(minutes, int) and minutes % STEP:
         raise Refused(409, NOT_A_STEP)

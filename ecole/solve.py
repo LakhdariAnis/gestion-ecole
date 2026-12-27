@@ -41,6 +41,7 @@ class Item(NamedTuple):
     subject: dict | None  # None for a piece
     minutes: int
     count: int
+    hard: bool = False  # only in the first period of the day: the rule 'morning' is strict
 
 
 class Block(NamedTuple):
@@ -77,6 +78,7 @@ class School:
         links = {(k["group_id"], k["kind_id"]): k["teacher_id"] for k in data["links"]}
         lines = {n["id"]: n for n in data["lines"]}
         self.lines = lines
+        self.morning = data["morning"]
         self.busy = defaultdict(list)  # teacher -> (day, start, end, mode)
         for b in data["busy"]:
             self.busy[b["teacher_id"]].append((b["day_id"], b["start"], b["end"], b["mode"]))
@@ -103,7 +105,8 @@ class School:
             # Subjects with a rule are placed in step 1 whoever teaches them: step 2 only fills gaps.
             home = min((k for k in kinds if self.kinds[k]["homeroom"]), default=None)
             ruled = {s for p in pairs for s in (p["subject_a"], p["subject_b"])}
-            items = [Item(n["id"], self.subjects[n["subject_id"]], n["minutes"], n["count"]) for n in mine]
+            items = [Item(n["id"], self.subjects[n["subject_id"]], n["minutes"], n["count"], self.hard(n))
+                     for n in mine]
             first = [i for i in items if i.subject["kind_id"] != home or i.subject["edge"] != "off"
                      or i.subject["id"] in ruled]
             self.groups.append(Group(
@@ -129,14 +132,24 @@ class School:
         self.afternoon = max(sorted(set(seconds)), key=seconds.count, default=None)
         self.study_days = [d for d in self.days if any(b.day == d for g in self.groups for b in g.blocks)]
 
+    def hard(self, line):
+        """Whether the sessions of this line must be in the first period."""
+        return self.morning == "strict" and bool(line["morning"])
+
     def busy_mode(self, teacher, day, start, end):
         """'strict', 'preferred' or None: the times of this teacher that a session then overlaps."""
         modes = {mode for d, a, b, mode in self.busy.get(teacher, ()) if d == day and a < end and start < b}
         return "strict" if "strict" in modes else "preferred" if modes else None
 
     def shut(self, group):
-        """For place(): whether the teacher of an item cannot work then."""
-        return lambda item, day, start, end: self.busy_mode(group.teacher(item), day, start, end) == "strict"
+        """For place(): whether the teacher of an item cannot work then, or a hard session would be too late."""
+        first = {}
+        for b in group.blocks:
+            first[b.day] = min(b.period, first.get(b.day, b.period))
+        late = [b for b in group.blocks if b.period != first[b.day]]
+        return lambda item, day, start, end: (
+            item.hard and any(b.day == day and b.start <= start < b.end for b in late)
+            or self.busy_mode(group.teacher(item), day, start, end) == "strict")
 
 
 def place(m, blocks, items, step, shut):
@@ -229,14 +242,15 @@ class Shared:
         for g in school.groups:
             pieces = Counter()
             for i in g.rest:
-                pieces[i.minutes] += i.count
-            items = g.first + [Item(("piece", minutes), None, minutes, n) for minutes, n in pieces.items()]
+                pieces[i.minutes, i.hard] += i.count
+            items = g.first + [Item(("piece", minutes, hard), None, minutes, n, hard)
+                               for (minutes, hard), n in pieces.items()]
             x = place(m, g.blocks, items, school.step, school.shut(g))
             in_first = {i.key: i for i in g.first}
-            keep(m, g, x, lambda s: s["line_id"] if s["line_id"] in in_first else ("piece", s["minutes"]), locks)
+            keep(m, g, x, lambda s: s["line_id"] if s["line_id"] in in_first else ("piece", s["minutes"], school.hard(school.lines[s["line_id"]])), locks)
             if old:
                 stay = _old_places(school, g, old, x, lambda line: line["id"] if line["id"] in in_first
-                                   else ("piece", line["minutes"]))
+                                   else ("piece", line["minutes"], school.hard(line)))
                 self.moved += [~x[at] for at in stay]
                 for at, v in x.items() if stay else ():
                     m.add_hint(v, at in stay)
@@ -400,7 +414,7 @@ class Filler:
             line = school.lines[key]
             if school.busy_mode(group.rest_teacher, day, start, start + line["minutes"]) == "preferred":
                 busy.append(v)
-            if line["morning"] and period[day, start] != first[day]:
+            if school.morning != "off" and line["morning"] and period[day, start] != first[day]:
                 cost.append(v)
             if school.subjects[line["subject_id"]]["max_per_day"] > 1:
                 same[line["subject_id"], line["label"], day].append(v)
@@ -697,6 +711,8 @@ def relaxations(data):
             yield ("relax_teacher", {"teacher": t["name"], "n": api.counted(len(new), "groups")},
                    data | {"teachers": data["teachers"] + [t | {"id": n, "free_day_id": None} for n in new.values()],
                            "links": [k | {"teacher_id": new.get(id(k), k["teacher_id"])} for k in data["links"]]})
+    if data["morning"] == "strict":
+        yield "relax_morning", {}, data | {"morning": "off"}
     for s in data["subjects"]:
         if s["edge"] == "strict":
             yield "relax_edge", {"subject": s["name"]}, change("subjects", s, edge="off")

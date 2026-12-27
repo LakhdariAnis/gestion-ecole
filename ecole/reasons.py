@@ -52,6 +52,8 @@ SENTENCES = {
                                      "هو {places}. الحل: اجعل القاعدة «مفضلة» لبعض هذه المواد."),
     "alternate_days": ("stop", "rules", "{level}، {subject}: لا تأتي في يومين متتاليين، وأكثر ما يمكن في {shift} هو {most}، "
                                         "لكن حصصها تحتاج إلى {needed}. الحل: أنقص عدد الحصص، أو اجعل قاعدة التناوب «مفضلة»."),
+    "morning": ("stop", "rules", "{level}: الحصص الصعبة {hours}، لكن الفترة الأولى في {shift} {time} فقط. "
+                                 "الحل: اجعل قاعدة الحصص الصعبة «مفضلة»، أو أنقص الحصص الصعبة."),
     "long": ("stop", "hours", "{level}، {subject}: مدة الحصة {minutes}، لكن أطول وقت بدون استراحة في {shift} {time}. "
                               "الحل: أنقص مدة الحصة، أو غيّر الأوقات."),
     "uneven": ("warning", "links", "«{kind}»: الساعات مختلفة كثيرا. {a}: {most}، {b}: {least}. "
@@ -72,6 +74,8 @@ SENTENCES = {
     "relax_free_afternoon": ("stop", "rules", "لا يوجد حل مع مساء فارغ لكل «{kind}». الحل: اجعل القاعدة «مفضلة»."),
     "relax_teacher": ("stop", "links", "لا يوجد حل مع كل أفواج {teacher} ({n}). "
                                        "الحل: أعط بعض الأفواج لأستاذ آخر، أو أضف أستاذا."),
+    "relax_morning": ("stop", "rules", "لا يوجد حل مع القاعدة: الحصص الصعبة في الفترة الأولى. "
+                                       "الحل: اجعل القاعدة «مفضلة»."),
     "relax_edge": ("stop", "rules", "لا يوجد حل مع القاعدة: {subject} في أول الفترة أو آخرها. "
                                     "الحل: اجعل القاعدة «مفضلة»."),
     "relax_same_day": ("stop", "rules", "لا يوجد حل مع القاعدة: {a} و{b} ليستا في نفس اليوم. "
@@ -160,6 +164,8 @@ def find(con):
     found += _hours([g for g in groups_left if g["has_timetable"]], levels, shifts, lines, blocks)
     found += _rooms(groups, by_id("rooms"), days, blocks)
     found += _sessions(timed, levels, shifts, subjects, rows("SELECT * FROM pairs ORDER BY id"), lines, blocks)
+    if con.execute("SELECT 1 FROM school WHERE key = 'morning' AND value = 'strict'").fetchone():
+        found += _morning(timed, levels, shifts, lines, blocks)
     found += _homeroom(groups, by_id("teachers"), kinds, links)
     found += _teachers(timed, by_id("teachers"), shifts, subjects, kinds, links, lines, blocks)
     return sorted(found, key=lambda r: r.level != "stop")
@@ -248,6 +254,21 @@ def _hours(timed, levels, shifts, lines, blocks):
             if time[shift] != wanted:
                 yield reason(key, level=levels[level]["name"], hours=hours(wanted),
                              shift=shifts[shift]["name"], time=hours(time[shift]))
+
+
+def _morning(timed, levels, shifts, lines, blocks):
+    for level, used in _used(timed, blocks).items():
+        hard = sum(n["minutes"] * n["count"] for n in lines[level] if n["morning"])
+        time = {}
+        for shift in used:
+            first = {}
+            for b in blocks[level, shift]:
+                first[b["day_id"]] = min(b["period"], first.get(b["day_id"], b["period"]))
+            time[shift] = sum(b["end"] - b["start"] for b in blocks[level, shift] if b["period"] == first[b["day_id"]])
+        shift = min(used, key=time.get)  # what fits the worst shift fits the others
+        if hard > time[shift]:
+            yield reason("morning", level=levels[level]["name"], hours=hours(hard), shift=shifts[shift]["name"],
+                         time=hours(time[shift]))
 
 
 def _rooms(groups, rooms, days, blocks):

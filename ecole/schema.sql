@@ -1,7 +1,8 @@
--- Schema version 12. Times are minutes from midnight. A mode is 'strict', 'preferred' or 'off'.
+-- Schema version 13. Times are minutes from midnight. A mode is 'strict', 'preferred' or 'off'.
 -- A foreign key without ON DELETE refuses to delete a row that is in use.
 
--- The texts of the printed sheets, and solver_seconds: the longest time of the solver.
+-- The texts of the printed sheets, solver_seconds: the longest time of the solver, and morning: the mode of the rule
+-- "hard sessions in the first period".
 CREATE TABLE school (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -63,7 +64,7 @@ CREATE TABLE levels (
 ) STRICT;
 
 -- The weekly sessions of a level. An empty label means: show the name of the subject.
--- morning: a hard session, rather in the first period of the day. A wish, never a rule.
+-- morning: a hard session, in the first period of the day, as strictly as school.morning says.
 -- level_id empty: he removed the line, but the saved timetable still has sessions of it. Gone with the next timetable.
 CREATE TABLE lines (
     id INTEGER PRIMARY KEY,

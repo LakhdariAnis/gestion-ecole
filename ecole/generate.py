@@ -39,6 +39,7 @@ LOCKED = "عدد الحصص المثبتة: {n}. تبقى في مكانها."
 # The rules of the school that check.py says are not kept.
 RULES = {
     "edge": "{group}: {detail} يوم {day} على {time}، وليست في أول الفترة أو آخرها.",
+    "morning": "{group}: {detail} يوم {day} على {time}، وهي حصة صعبة خارج الفترة الأولى.",
     "max_per_day": "{group}: عدد حصص {detail} يوم {day} أكثر من المسموح.",
     "same_day": "{group}: {detail} في نفس اليوم ({day}).",
     "alternate": "{group}: {detail} يوم {day} وفي اليوم الذي قبله.",
@@ -62,6 +63,8 @@ class Stopped(Exception):
 def read(con):
     data = {table: [dict(row) for row in con.execute(f"SELECT * FROM {table} ORDER BY rowid")] for table in INPUT}
     data["locked"] = [dict(row) for row in con.execute("SELECT * FROM sessions WHERE locked ORDER BY id")]
+    mode = con.execute("SELECT value FROM school WHERE key = 'morning'").fetchone()
+    data["morning"] = mode[0] if mode else "preferred"  # of the other rows of school, the solver needs none
     return data
 
 
