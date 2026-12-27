@@ -17,13 +17,15 @@ const plain = text => text.replace(/[\u064B-\u0652\u0640]/g, "").replace(/[أإ�
 //   badge(row)        with a text box: the {mark, color} in front of it
 //   text(row), none   to read only, and what to show when it is empty. With isFixed: instead of the name of the choice
 //   color(row)        with isFixed: a mark in front of the cell
+//   after(row)        an element behind what the cell shows, or null
+// action(row): a button of each saved row, beside حذف. The list gives back refresh(), for after what it did
 // filter: {field, options}: the options can have a mark and a color too. Buttons that show one type at a time. Without options: only choose() changes it
 // start(rows): the first values of a new row, from the rows on show
 // propose(row, rows): a name for a new row
 // nextNames(rows, count): new rows are saved at once with these names, several at a time
 // onMove(ids): buttons that change the order of the rows. It saves the ids in their new order
 // place: where the list is. Gives back choose(id, rows): show the rows of this type
-function showList({ table, rows, addText, columns, filter, hasSearch, propose, nextNames, start, onMove,
+function showList({ table, rows, addText, columns, filter, hasSearch, propose, nextNames, start, onMove, action,
                     source = "list/" + table, onData, pick = data => data.rows, place = document.querySelector("main") }) {
   const nameField = columns.find(({ field, options }) => field && !options).field;
   let chosen = null; // the id of the type on show, null: all
@@ -167,6 +169,7 @@ function showList({ table, rows, addText, columns, filter, hasSearch, propose, n
         move.onclick = () => moveLine(row.id, by);
         return move;
       }));
+      if (action) buttons.append(action(row));
       buttons.append(button);
     }
     return line;
@@ -227,6 +230,14 @@ function showList({ table, rows, addText, columns, filter, hasSearch, propose, n
         cell.classList.add("badged");
         cell.querySelector(".badge")?.remove();
         cell.prepend(badge(column.badge(row)));
+      }
+      if (column.after) {
+        cell.querySelector(".after")?.remove();
+        const more = column.after(row);
+        if (more) {
+          more.classList.add("after");
+          cell.append(more);
+        }
       }
       if (options || type === "check") putBack(box, column, row);
       else if (row === old || box.value === String(old[field])) box.value = row[field] ?? ""; // else he is writing in it
@@ -399,6 +410,10 @@ function showList({ table, rows, addText, columns, filter, hasSearch, propose, n
   drawAll();
 
   return {
+    refresh: () => inTurn(async () => {
+      await reload();
+      updateAll();
+    }),
     choose(id, newRows) {
       chosen = id;
       rows = newRows;

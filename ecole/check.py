@@ -42,7 +42,7 @@ class School:
             SELECT g.*, l.has_timetable, l.name || ' ' || g.name AS title
             FROM groups g JOIN levels l ON l.id = g.level_id ORDER BY l.pos, g.id""")}
         self.teachers = {t["id"]: t for t in rows("""
-            SELECT t.*, k.free_day, k.free_afternoon, k.no_holes FROM teachers t JOIN kinds k ON k.id = t.kind_id ORDER BY t.id""")}
+            SELECT t.*, k.homeroom, k.free_day, k.free_afternoon, k.no_holes FROM teachers t JOIN kinds k ON k.id = t.kind_id ORDER BY t.id""")}
         self.rooms = rows("SELECT * FROM rooms ORDER BY id")
         mode = con.execute("SELECT value FROM school WHERE key = 'morning'").fetchone()
         self.morning = mode[0] if mode else "preferred"  # only 'strict' is checked: a wish would fill the page

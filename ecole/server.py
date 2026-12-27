@@ -8,7 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qsl, quote, unquote, urlsplit
 
-from ecole import api, compare, copies, db, exchange, hours, links, moves, pdf, saved, settings, teachers_file, times
+from ecole import api, busy, compare, copies, db, exchange, hours, links, moves, pdf, saved, settings, teachers_file, times
 from ecole.generate import Generator
 
 HOST = "127.0.0.1"
@@ -98,6 +98,8 @@ class Handler(BaseHTTPRequestHandler):
                 return (200, made, "application/pdf") if isinstance(made, bytes) else (200, made)
             if (self.command, parts) == ("POST", ["teachers-file", "save"]):
                 return 200, teachers_file.save(body)
+            if parts[0] == "busy-times":
+                return 200, busy.answer(self.command, parts[1:], body)
             if parts[0] == "hours":
                 return 200, hours.answer(self.command, parts[1:], body, sure)
             if parts[0] == "times":

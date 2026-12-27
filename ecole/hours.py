@@ -43,7 +43,7 @@ def page(con):
     levels = rows("SELECT id, name, has_timetable FROM levels ORDER BY pos, id")
     shifts = rows("SELECT id, name FROM shifts ORDER BY pos, id")
     subjects = rows("SELECT id, name, color FROM subjects ORDER BY id")
-    lines = rows("""SELECT id, level_id, subject_id, label, minutes, count FROM lines
+    lines = rows("""SELECT id, level_id, subject_id, label, minutes, count, morning FROM lines
                     WHERE level_id IS NOT NULL ORDER BY level_id, subject_id, id""")
     used = {tuple(row) for row in con.execute("SELECT DISTINCT level_id, shift_id FROM groups")}
     times = {(row["level_id"], row["shift_id"]): row["minutes"] for row in con.execute("""
