@@ -49,6 +49,27 @@ function element(tag, className, text) {
   return made;
 }
 
+function box(className, ...children) {
+  const made = element("div", className, "");
+  made.append(...children);
+  return made;
+}
+
+// The top of a printed sheet: the school on the right, the title in the middle, whose sheet it is on the left.
+function head(school, title, under, facts) {
+  const column = pairs => box("facts", ...pairs.map(([name, value, onScreen]) => {
+    const line = element("p", "", `${name}: `);
+    line.append(element("b", "", value));
+    if (onScreen) line.append(" ", element("span", "on-screen", onScreen));
+    return line;
+  }));
+  return box("head",
+    column([["مديرية التربية لولاية", school.directorate], ["المقاطعة", school.district], ["المؤسسة", school.name]]),
+    box("middle", element("p", "", school.header_1), element("p", "", school.header_2),
+      element("h2", "", title), element("p", "under", under)),
+    column([["الموسم الدراسي", school.year], ...facts]));
+}
+
 // The signs of the menu, the titles and the buttons: lines on a field of 24 x 24.
 const ICONS = {
   home: "M3 11 12 4l9 7M5 10v10h14V10M10 20v-6h4v6",
@@ -71,6 +92,7 @@ const ICONS = {
   rules: "M4 6l1.5 1.5L8 5M4 13l1.5 1.5L8 12M4 20l1.5 1.5L8 19M12 6.5h8M12 13.5h8M12 20h8",
   school: "M3 21h18M5 21V10l7-5 7 5v11M10 21v-5h4v5",
   copies: "M8 8h12v12H8zM16 8V4H4v12h4",
+  absent: "M10 4a4 4 0 1 0 0 8 4 4 0 0 0 0-8M2.5 21c0-4 3.4-6.5 7.5-6.5 1.4 0 2.700 .3 3.800 .8M15.500 15.500l5 5M20.500 15.500l-5 5",
   alert: "M12 3 2 20h20zM12 10v4M12 17v.1",
   afternoon: "M3 18h18M6 18a6 6 0 0 1 12 0M12 4v4M4.5 9.5l2 2M19.5 9.5l-2 2M8 21.5h8",
 };
@@ -88,7 +110,7 @@ const MENU = [
   "معلومات المدرسة",
   ["teachers", "الأساتذة", "import"], ["groups", "الأفواج"], ["rooms", "الحجرات"],
   "التوقيت",
-  ["links", "توزيع الأساتذة والحجرات"], ["generate", "إنشاء التوقيت"], ["sheets", "عرض وطباعة"],
+  ["links", "توزيع الأساتذة والحجرات"], ["generate", "إنشاء التوقيت"], ["sheets", "عرض وطباعة"], ["absent", "أستاذ غائب"],
   "",
   ["settings", "الإعدادات", "hours", "subjects", "times", "days", "rules", "kinds", "school", "copies"],
   ["guide", "دليل الاستعمال"],

@@ -1,9 +1,10 @@
 // Try the pages in a real browser without a window, as the director would, on a slow PC. It fails when something is wrong.
-//   PLAYWRIGHT=<folder of playwright> node tools/try_pages.mjs [year] [day] [bad] [long] [closed] [disk] [power] [exchange] [saved] [wishes]
+//   PLAYWRIGHT=<folder of playwright> node tools/try_pages.mjs [year] [day] [bad] [long] [closed] [disk] [power] [exchange] [saved] [wishes] [absent]
 // year: the way of a new school year. day: a teacher leaves. bad: a school that cannot work, two clicks.
 // exchange: two teachers change their groups.
 // saved: timetables saved under names, and opened again.
 // wishes: times a teacher cannot work, and hard sessions.
+// absent: a teacher is away today: who takes the sessions, and the printed sheet.
 // long: very long names. closed: the program is closed while a page is open. disk: the disk is full. power: the power goes while a timetable is made.
 // CHROMIUM=<program>: another browser than the one of playwright.
 // GUIDE=<folder>: the pictures of guide.html, made in the way "year".
@@ -1091,6 +1092,72 @@ Object.assign(WAYS, {
     const wide = await page.locator("#lines .scroll").evaluate(one => one.scrollWidth - one.clientWidth);
     t.check("the table of the sessions is not wider than the page", wide <= 1, String(wide));
     await t.shot("hours");
+    return t;
+  },
+});
+
+Object.assign(WAYS, {
+  // An Arabic teacher and a sport teacher are away: a name for each session, and one printed page.
+  async absent(program) {
+    const t = await open(program, { video: true }), { page } = t;
+    await import_(t);
+    await t.home();
+    await t.go("توزيع الأساتذة والحجرات");
+    await t.propose();
+    await t.home();
+    await t.go("إنشاء التوقيت");
+    t.check("a timetable is made", await t.make());
+    // An invented school for the pictures.
+    python("import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.executemany('UPDATE school SET value = ? WHERE key = ?', "
+      + "[('مدرسة التجربة', 'name'), ('التجربة', 'directorate'), ('1', 'district'), ('', 'director')]); c.commit()",
+      join(program.data, "ecole.db"));
+    await t.home();
+    t.log("VIDEO from");
+    await t.go("أستاذ غائب");
+    const rows = page.locator("#sessions tr"), days = page.locator("#days button");
+    const today = new Date().toLocaleDateString("ar-DZ", { weekday: "long" });
+    const chosen = await page.locator("#days [aria-pressed=true]").textContent();
+    const study = (await days.allTextContents()).map(name => name.replace(/[أإآ]/g, "ا"));
+    t.check("today is chosen if it is a study day", !study.includes(today.replace(/[أإآ]/g, "ا"))
+      || chosen.replace(/[أإآ]/g, "ا") === today.replace(/[أإآ]/g, "ا"), `${today} / ${chosen}`);
+    for (const [what, like] of [["Arabic", "العربية"], ["sport", "البدنية"]]) {
+      const ids = program.sql(`SELECT t.id FROM teachers t JOIN kinds k ON k.id = t.kind_id JOIN links l ON l.teacher_id = t.id
+        JOIN sessions s ON s.group_id = l.group_id WHERE k.name LIKE '%${like}%' GROUP BY t.id ORDER BY t.id`);
+      await page.locator("#teacher").selectOption(String(ids[0][0]));
+      for (let at = 0; at < await days.count(); at++) {
+        await days.nth(at).click();
+        await page.waitForLoadState("networkidle");
+        if (await rows.count()) break;
+      }
+      const n = await rows.count();
+      t.check(`${what}: sessions on the page`, n > 0, `${n}`);
+      await t.pause(900);
+      for (let at = 0; at < n; at++) await rows.nth(at).locator("select").selectOption({ index: 1 });
+      await t.fits(`${what} absent`);
+      await t.pause(900);
+      await page.mouse.move(0, 0);
+      await t.shot(`${what}-page`);
+      // The mouse of the video is not for the paper.
+      await page.evaluate(() => document.querySelector("html > div:last-child")?.remove());
+      const file = join(program.data, `${what}.pdf`);
+      await page.pdf({ path: file, preferCSSPageSize: true, printBackground: true });
+      const pages = Number(execFileSync("pdfinfo", [file], { encoding: "utf8" }).match(/Pages:\s+(\d+)/)[1]);
+      const text = execFileSync("pdftotext", [file, "-"], { encoding: "utf8" });
+      t.check(`${what}: the sheet is one page`, pages === 1 && await page.locator("#paper .absence tbody tr").count() === n
+        && await page.locator("#paper .absence td:last-child:empty").count() === 0 && text.length > 100, `${pages} pages`);
+      if (SHOTS) copyFileSync(file, join(SHOTS, `${what}.pdf`));
+    }
+    t.log("VIDEO to");
+    // A day without a session: the free day of the sport teacher.
+    let empty = false;
+    for (let at = 0; at < await days.count() && !empty; at++) {
+      await days.nth(at).click();
+      await page.waitForLoadState("networkidle");
+      empty = !await rows.count();
+    }
+    t.check("a day without a session: one sentence, no button",
+      empty && await page.locator("#none").isVisible() && await page.locator("#print").isHidden());
+    await t.shot("no-session");
     return t;
   },
 });
