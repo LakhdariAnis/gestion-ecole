@@ -214,9 +214,14 @@ def run(action, con, body, sure):
         raise Refused(400, INCOMPLETE) from error
 
 
-def cleaned(body, columns):
-    if not isinstance(body, dict) or not body or not body.keys() <= set(columns):
+def cleaned_keys(body, keys):
+    if not isinstance(body, dict) or not body or not body.keys() <= set(keys):
         raise Refused(400, INCOMPLETE)
+    return body
+
+
+def cleaned(body, columns):
+    cleaned_keys(body, columns)
     if not all(value is None or isinstance(value, (str, int, float)) for value in body.values()):
         raise Refused(400, INCOMPLETE)
     return {name: " ".join(value.split()) if isinstance(value, str) else value for name, value in body.items()}
@@ -368,6 +373,9 @@ def _teachers(con):
         # A teacher of preschool works, but the program does not know the hours: 0 would be wrong.
         row["hours"] = hours(minutes) if minutes or not mine else ""
     _add_afternoons(con, rows)
+    busy = {row[0] for row in con.execute("SELECT b.teacher_id FROM busy b JOIN days d ON d.id = b.day_id WHERE d.active")}
+    for row in rows:
+        row["busy"] = row["id"] in busy
     # The sign of a type is that of its first subject: mark, a letter, and color.
     kinds = _rows(con, """
         SELECT k.*, coalesce(substr(coalesce(nullif(s.short, ''), s.name), 1, 1), '') AS mark, coalesce(s.color, '#ffffff') AS color

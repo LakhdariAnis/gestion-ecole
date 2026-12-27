@@ -380,3 +380,26 @@ dialog.exchange { width: 900px; max-width: 95vw; padding: 16px 24px; font-size: 
   body { max-width: none; margin: 0; }
   body::before, .menu { display: none; }
 }
+
+/* The sessions of a level: with the box of a hard session, the table is still as wide as the page */
+.hours th, .hours td { padding-inline: 6px; }
+.hours th { white-space: normal; line-height: 1.2; }
+.hours th:nth-last-child(3) { width: 90px; text-align: center; }
+.hours td:nth-last-child(3) { text-align: center; }
+.hours td input { min-width: 170px; }
+
+/* The teachers: two buttons in a row, and the page is full at 1366 */
+.teachers th, .teachers td { padding-inline: 6px; }
+.teachers td input { min-width: 150px; }
+.teachers .do .button { gap: 4px; padding-inline: 8px; }
+.teachers .do .button + .button { margin-inline-start: 2px; }
+
+/* Times a teacher cannot work: the mark in the column الراحة, and the window */
+.has-times { display: inline-flex; vertical-align: middle; margin-inline-start: 6px; padding: 4px; border-radius: 50%; background: #fbe0dd; color: #93201a; }
+.busy table { width: 100%; margin-top: 12px; border-collapse: collapse; }
+.busy :is(th, td) { padding: 3px 8px; text-align: start; }
+.busy td .button { width: 100%; min-height: 40px; }
+.busy [aria-pressed="true"] { border-color: var(--danger); background: #fbe0dd; color: #93201a; font-weight: 700; }
+.busy fieldset { margin: 12px 0 0; padding: 4px 12px; border: 2px solid var(--line); border-radius: 8px; }
+.busy label { display: flex; align-items: center; gap: 8px; padding: 3px 0; }
+.busy input { width: 24px; height: 24px; margin: 0; accent-color: var(--accent); }

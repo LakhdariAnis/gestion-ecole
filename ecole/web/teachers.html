@@ -7,14 +7,74 @@
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="style.css">
 </head>
-<body class="list">
+<body class="list teachers">
 <header><h1>الأساتذة</h1><a class="button" data-icon="hours" href="import.html">استيراد من Excel</a></header>
 <main></main>
 <script src="app.js"></script>
 <script src="table.js"></script>
 <script>
-load("list/teachers").then(({ rows, kinds, days }) => showList({
+const TIMES = "أوقات لا يعمل فيها";
+
+// One click for each morning and afternoon, then the list is read again.
+async function busyTimes(id, list) {
+  const { name, days, marked, mode } = await load("busy-times/" + id);
+  const box = element("div", "busy", "");
+  const sheet = document.createElement("table");
+  const head = sheet.createTHead().insertRow();
+  const halves = [...new Set(days.flatMap(day => day.halves))].sort();
+  head.append(element("th", "", "اليوم"), ...halves.map(half => element("th", "", ["صباحا", "مساء"][half])));
+  const buttons = [];
+  for (const day of days) {
+    const line = sheet.insertRow();
+    line.append(element("th", "", day.name));
+    for (const half of halves) {
+      const cell = line.insertCell();
+      if (!day.halves.includes(half)) continue;
+      const button = element("button", "button", "");
+      const press = on => {
+        button.setAttribute("aria-pressed", on);
+        button.textContent = on ? "✕ لا يعمل" : "يعمل";
+        button.setAttribute("aria-label", `${day.name} ${["صباحا", "مساء"][half]}: ${on ? "لا يعمل" : "يعمل"}`);
+      };
+      press(marked.some(([d, h]) => d === day.id && h === half));
+      button.type = "button";
+      button.dataset.often = "";
+      button.onclick = () => press(button.getAttribute("aria-pressed") !== "true");
+      button.at = [day.id, half];
+      buttons.push(button);
+      cell.append(button);
+    }
+  }
+  const choice = document.createElement("fieldset");
+  choice.append(element("legend", "", "هذه الأوقات"));
+  for (const [value, text] of [["strict", "إجبارية: لا تعطى له حصة فيها"], ["preferred", "مفضلة: يتجنبها البرنامج إن استطاع"]]) {
+    const label = element("label", "", text);
+    const radio = document.createElement("input");
+    Object.assign(radio, { type: "radio", name: "mode", value, checked: value === mode });
+    label.prepend(radio);
+    choice.append(label);
+  }
+  box.append(sheet, choice);
+  if (!days.length) box.replaceChildren(element("p", "", "لا توجد أوقات دراسة. أضف الأفواج وأوقاتها أولا."));
+  if (!await ask(`${TIMES}: ${name}`, "حفظ", "إلغاء", box) || !days.length) return;
+  const { message } = await api("PUT", "busy-times/" + id, {
+    marked: buttons.filter(button => button.getAttribute("aria-pressed") === "true").map(button => button.at),
+    mode: choice.querySelector(":checked").value,
+  });
+  await list.refresh();
+  // Advice stays on the page until he clicks it.
+  say(message || "تم الحفظ", !!message);
+}
+
+load("list/teachers").then(({ rows, kinds, days }) => { const list = showList({
   table: "teachers",
+  action(row) {
+    const button = element("button", "button", "أوقاته");
+    button.title = TIMES;
+    button.setAttribute("aria-label", TIMES); // no name: the button is not redrawn when the name changes
+    button.onclick = () => busyTimes(row.id, list);
+    return button;
+  },
   rows,
   addText: "إضافة أستاذ",
   filter: { field: "kind_id", options: kinds },
@@ -23,13 +83,21 @@ load("list/teachers").then(({ rows, kinds, days }) => showList({
     { title: "الاسم", field: "name", badge: row => kinds.find(kind => kind.id === row.kind_id) },
     { title: "النوع", field: "kind_id", options: kinds },
     { title: "الراحة", field: "free_day_id", options: [{ id: null, name: "تلقائي" }, ...days],
+      after(row) {
+        if (!row.busy) return null;
+        const mark = sign(element("span", "has-times", ""), "times");
+        mark.title = `له ${TIMES}`;
+        mark.setAttribute("role", "img");
+        mark.setAttribute("aria-label", mark.title);
+        return mark;
+      },
       when: row => kinds.find(kind => kind.id === row.kind_id).free_day !== "off",
       other: ({ afternoon }) => afternoon && (afternoon.length ? { text: `مساء ${afternoon.join(" و")}`, icon: "afternoon" }
         : { text: "بدون مساء فارغ", icon: "alert" }) },
     { title: "الأفواج", text: row => row.groups?.join("، "), none: "بدون فوج" },
     { title: "الحجم الساعي", text: row => row.hours, none: "" },
   ],
-}));
+}); });
 </script>
 </body>
 </html>

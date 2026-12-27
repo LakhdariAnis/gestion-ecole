@@ -361,3 +361,24 @@ class Running(Web):
               mock.patch.object(self.server.generator, "running", lambda: len(naps) < 100)):
             self.server.wait_until_unused()
         self.assertEqual(sum(naps), 99 * 5 + 180)
+
+
+class BusyTimes(Web):
+    def test_save_and_advice(self):
+        group = self.call("POST", "groups", {"level_id": 1, "name": "ص", "shift_id": 1})[1]["id"]
+        teacher = self.call("POST", "teachers", {"name": "ت", "kind_id": 1})[1]["id"]
+        self.db.execute("INSERT INTO links (group_id, kind_id, teacher_id) VALUES (?, 1, ?)", (group, teacher))
+        self.db.commit()
+        status, window = self.call("GET", f"busy-times/{teacher}")
+        self.assertEqual(status, 200, window)
+        day = window["days"][0]["id"]
+        body = {"marked": [[day, 0]], "mode": "preferred"}
+        self.assertEqual(self.call("PUT", f"busy-times/{teacher}", body), (200, {"message": ""}))
+        window = self.call("GET", f"busy-times/{teacher}")[1]
+        self.assertEqual((window["marked"], window["mode"]), ([[day, 0]], "preferred"))
+        self.assertTrue(next(r for r in self.call("GET", "list/teachers")[1]["rows"] if r["id"] == teacher)["busy"])
+        every = [[d["id"], half] for d in window["days"] for half in d["halves"]]
+        message = self.call("PUT", f"busy-times/{teacher}", {"marked": every, "mode": "strict"})[1]["message"]
+        self.assertIn("لا يوجد من يملأ", message)
+        self.refuses(400, api.INCOMPLETE, "PUT", f"busy-times/{teacher}", {"marked": [[day, 5]], "mode": "strict"})
+        self.refuses(404, api.GONE, "GET", "busy-times/999")

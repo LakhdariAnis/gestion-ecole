@@ -1,8 +1,9 @@
 // Try the pages in a real browser without a window, as the director would, on a slow PC. It fails when something is wrong.
-//   PLAYWRIGHT=<folder of playwright> node tools/try_pages.mjs [year] [day] [bad] [long] [closed] [disk] [power] [exchange] [saved]
+//   PLAYWRIGHT=<folder of playwright> node tools/try_pages.mjs [year] [day] [bad] [long] [closed] [disk] [power] [exchange] [saved] [wishes]
 // year: the way of a new school year. day: a teacher leaves. bad: a school that cannot work, two clicks.
 // exchange: two teachers change their groups.
 // saved: timetables saved under names, and opened again.
+// wishes: times a teacher cannot work, and hard sessions.
 // long: very long names. closed: the program is closed while a page is open. disk: the disk is full. power: the power goes while a timetable is made.
 // CHROMIUM=<program>: another browser than the one of playwright.
 // GUIDE=<folder>: the pictures of guide.html, made in the way "year".
@@ -956,6 +957,140 @@ Object.assign(WAYS, {
     }
     await page.locator("#compared").click();
     t.check("the comparison ends", await page.locator("#paper .session.changed").count() === 0);
+    return t;
+  },
+});
+
+Object.assign(WAYS, {
+  // Times a teacher cannot work, and the box of a hard session. With the mouse, then with the keyboard only.
+  async wishes(program) {
+    const t = await open(program, { video: true }), { page } = t;
+    await import_(t);
+    await t.home();
+    await t.go("توزيع الأساتذة والحجرات");
+    await t.propose();
+    // An invented school for the pictures.
+    python("import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.executemany('UPDATE school SET value = ? WHERE key = ?', "
+      + "[('مدرسة التجربة', 'name'), ('التجربة', 'directorate'), ('1', 'district'), ('', 'director')]); c.commit()",
+      join(program.data, "ecole.db"));
+    const [[sport, name]] = program.sql("SELECT t.id, t.name FROM teachers t JOIN subjects s ON s.kind_id = t.kind_id WHERE s.name LIKE '%بدنية%' ORDER BY t.id");
+    const [[monday]] = program.sql("SELECT id FROM days WHERE name LIKE '%ثنين'");
+    const window_ = page.locator("dialog");
+    // The row of a teacher by the name in its box.
+    const row = async who => page.locator("tbody tr").nth(
+      (await page.locator("tbody tr td:first-child input").evaluateAll(all => all.map(box => box.value))).indexOf(who));
+    const button = async who => (await row(who)).getByRole("button", { name: "أوقات لا يعمل فيها" });
+    const half = (day, when) => window_.getByRole("button", { name: new RegExp(`${day} ${when}:`) });
+    const close = async () => {
+      await page.evaluate(() => say("")); // else the message of before is read
+      await window_.locator(".buttons button", { hasText: "حفظ" }).click();
+      await window_.waitFor({ state: "detached" });
+      await page.waitForFunction(() => document.querySelector(".message").textContent);
+      return page.locator(".message").textContent();
+    };
+
+    await t.home();
+    await t.go("الأساتذة");
+    t.log("VIDEO from");
+    await (await button(name)).scrollIntoViewIfNeeded();
+    await t.pause(900);
+    await (await button(name)).click();
+    await half("ثنين", "صباحا").click();
+    await t.pause(1200);
+    await t.shot("window");
+    t.check("saved, nothing to say", await close() === "تم الحفظ");
+    await t.pause(1200);
+    t.check("the row shows it", await (await row(name)).locator(".has-times").count() === 1);
+    await t.shot("marked");
+    t.log("VIDEO to");
+    await t.home();
+    await t.go("إنشاء التوقيت");
+    t.check("a timetable is made", await t.make());
+    t.check("the checker finds nothing", !program.wrong().length, program.wrong()[0]);
+    const before = `SELECT count(*) FROM sessions s JOIN groups g ON g.id = s.group_id JOIN lines n ON n.id = s.line_id
+      JOIN subjects j ON j.id = n.subject_id JOIN links k ON k.group_id = g.id AND k.kind_id = j.kind_id
+      WHERE k.teacher_id = ${sport} AND s.day_id = ${monday} AND s.start < (SELECT end FROM busy WHERE teacher_id = ${sport})`;
+    t.check("Monday morning of the sport teacher is empty", program.sql(before)[0][0] === 0);
+    const at = program.sql("SELECT id FROM teachers ORDER BY (SELECT homeroom FROM kinds WHERE id = kind_id), kind_id, id").findIndex(([id]) => id === sport);
+    await page.goto(new URL(`sheets.html#teachers-${at}`, program.url).href, { waitUntil: "networkidle" });
+    t.check("his sheet is on show", (await page.locator("#paper").innerText()).includes(name));
+    await t.shot("sheet");
+
+    await t.home();
+    await t.go("الأساتذة");
+    t.log("VIDEO from");
+    await (await button(name)).click();
+    for (const day of ["أحد", "ثلاثاء"]) {
+      await half(day, "صباحا").click();
+      await half(day, "مساء").click().catch(() => {});
+    }
+    await t.pause(900);
+    const said = await close();
+    t.check("a used time: how many sessions, and what to do", /حص/.test(said) && said.includes("الحل"), said);
+    await t.pause(2500);
+    await t.shot("used");
+    t.log("VIDEO to");
+    await page.locator(".message").click();
+
+    // The teacher of one group: every morning and afternoon.
+    const [[home, other]] = program.sql("SELECT t.id, t.name FROM teachers t JOIN kinds k ON k.id = t.kind_id JOIN links l ON l.teacher_id = t.id JOIN groups g ON g.id = l.group_id JOIN levels v ON v.id = g.level_id WHERE k.homeroom AND v.has_timetable ORDER BY t.id LIMIT 1");
+    const box = (await row(other)).locator("input").first();
+    await box.fill(LONG);
+    await box.press("Enter");
+    await t.said("تم الحفظ");
+    await page.waitForTimeout(400);
+    const long = await box.inputValue(); // cut at the longest name that is kept
+    await (await button(long)).click();
+    for (const one of await window_.locator("td button").all()) await one.click();
+    await t.fits("the window with a long name");
+    await t.shot("long-window");
+    const nobody = await close();
+    t.check("nobody else can fill the time", nobody.includes("لا يوجد من يملأ"), nobody);
+    await t.shot("nobody");
+    await t.fits("teachers");
+    const isWide = () => page.locator(".scroll").first().evaluate(one => one.scrollWidth - one.clientWidth);
+    t.check("the table of the teachers is not wider than the page", await isWide() <= 1, String(await isWide()));
+    await page.locator(".message").click();
+
+    // Keyboard only: Enter opens, Tab goes to the first half, the space bar marks it, Escape gives up.
+    await (await button(long)).focus();
+    await page.keyboard.press("Enter");
+    await window_.waitFor();
+    await page.keyboard.press("Shift+Tab");
+    await page.keyboard.press("Shift+Tab");
+    for (let i = 0; i < 40 && !await page.evaluate(() => document.activeElement.matches("dialog td button")); i++)
+      await page.keyboard.press("Tab");
+    const state = () => page.evaluate(() => document.activeElement.getAttribute("aria-pressed"));
+    const was = await state();
+    await page.keyboard.press("Space");
+    t.check("the space bar marks and unmarks", was !== null && await state() !== was);
+    await page.keyboard.press("Escape");
+    await window_.waitFor({ state: "detached" });
+    t.check("Escape closes, the focus is back", await page.evaluate(() => document.activeElement.textContent.includes("أوقاته")));
+
+    await t.home();
+    await t.go("الإعدادات");
+    await t.go("المستويات والحجم الساعي");
+    await page.locator("#levels button", { hasText: "السنة الأولى" }).click();
+    const line = page.locator("#lines tbody tr:not([hidden])").first();
+    const label = line.locator("input:not(.number):not(.check)").first();
+    await label.fill("قراءة وظاهرة صرفية وإملائية مع تعبير كتابي مطول");
+    await label.press("Enter");
+    await t.said("تم الحفظ");
+    await page.waitForTimeout(400);
+    const tick = line.locator("input.check");
+    const ticked = await tick.isChecked();
+    const count = () => program.sql("SELECT sum(morning) FROM lines")[0][0];
+    const had = count();
+    await tick.focus();
+    await page.keyboard.press("Space");
+    await t.said("تم الحفظ");
+    await page.waitForTimeout(400);
+    t.check("the box is saved", await tick.isChecked() !== ticked && count() === had + (ticked ? -1 : 1));
+    await t.fits("hours");
+    const wide = await page.locator("#lines .scroll").evaluate(one => one.scrollWidth - one.clientWidth);
+    t.check("the table of the sessions is not wider than the page", wide <= 1, String(wide));
+    await t.shot("hours");
     return t;
   },
 });
