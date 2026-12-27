@@ -1,5 +1,6 @@
 {
   "school": [
+    {"key": "morning", "value": "preferred"},
     {"key": "header_1", "value": "الجمهورية الجزائرية الديمقراطية الشعبية"},
     {"key": "header_2", "value": "وزارة التربية الوطنية"},
     {"key": "directorate", "value": "التجربة"},

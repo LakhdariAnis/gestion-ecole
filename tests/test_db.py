@@ -186,6 +186,20 @@ class File(Case):
         with closing(sqlite3.connect(copy)) as con:
             self.assertEqual(list(con.iterdump()), old)
 
+    def test_file_of_version_12_opens_and_keeps_its_data(self):
+        new = self.dump()
+        self.db.execute("DELETE FROM school WHERE key = 'morning'")
+        self.db.commit()
+        self.db.execute("PRAGMA user_version = 12")
+        old = self.dump()
+        self.db.close()
+        self.db = self.open()
+        self.assertEqual(self.one("PRAGMA user_version"), db.VERSION)
+        self.assertEqual(sorted(self.dump()), sorted(new))
+        copy, = (db.path().parent / "copies").iterdir()
+        with closing(sqlite3.connect(copy)) as con:
+            self.assertEqual(list(con.iterdump()), old)
+
     def test_no_upgrade_without_a_copy(self):
         self.db.execute("PRAGMA user_version = 2")
         self.db.close()

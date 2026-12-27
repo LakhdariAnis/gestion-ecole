@@ -4,7 +4,7 @@ import sys
 from collections import Counter
 from unittest import mock
 
-from ecole import assign, solve
+from ecole import assign, reasons, solve
 from ecole.check import check, empty_time
 from ecole.generate import moved, places
 from tests.test_check import CALC, GREEK, LATIN, MUSIC, READ, Tiny
@@ -161,6 +161,51 @@ class Solve(Tiny):
                     "UPDATE lines SET morning = 1 WHERE id = 22")
         self.solve()
         self.assertEqual(self.one("SELECT count(*) FROM sessions WHERE line_id = 22 AND start >= 610"), 0)
+
+    def morning(self, mode):
+        self.change(f"INSERT OR REPLACE INTO school VALUES ('morning', '{mode}')")
+
+    def hard_school(self):
+        # The second block of each day is a second period. Calc of both levels is hard: 4 and 5 sessions, 6 places.
+        self.change("UPDATE blocks SET period = 2 WHERE start IN (610, 910)", "UPDATE subjects SET max_per_day = 4",
+                    "UPDATE lines SET morning = 1 WHERE subject_id = 1")
+
+    def late(self):
+        return self.one("""SELECT count(*) FROM sessions JOIN lines n ON n.id = line_id
+                           WHERE morning AND start IN (610, 660, 910, 960)""")
+
+    def test_hard_sessions_strict_preferred_off(self):
+        self.hard_school()
+        self.morning("strict")
+        for seed in (1, 2, 3):
+            self.assertEqual(self.solve(seed=seed), 0)
+            self.assertEqual(self.late(), 0)
+            self.assertEqual(self.broken(), {})
+        self.morning("preferred")
+        self.assertEqual(self.solve(), 0)
+        self.assertLessEqual(self.late(), 1)  # a wish: step 1 does not know it
+        self.assertEqual(self.broken(), {})
+        # A locked session in the second period: strict refuses it, off lets it be and says nothing.
+        self.change("DELETE FROM sessions")
+        self.by_hand()
+        self.change("UPDATE sessions SET locked = 1 WHERE group_id = 1 AND day_id = 1 AND start = 660")
+        self.morning("strict")
+        self.assertIn("Red A", self.stops("locked"))
+        self.morning("off")
+        self.assertEqual(self.solve(), 0)
+        self.assertEqual(self.broken(), {})
+
+    def test_too_many_hard_sessions(self):
+        self.hard_school()
+        self.change("UPDATE lines SET morning = 1 WHERE subject_id = 2")  # 8 hard sessions, 6 places
+        self.morning("preferred")
+        self.assertEqual(self.solve(), 0)
+        self.assertEqual(self.broken(), {})
+        self.assertEqual([r for r in reasons.find(self.db) if r.level == "stop"], [])
+        self.morning("strict")
+        found = [r.sentence for r in reasons.find(self.db) if r.level == "stop"]
+        self.assertEqual([s.split(":")[0] for s in found], ["Red", "Blue"])
+        self.stops("impossible")
 
     def test_locked_sessions_stay(self):
         self.by_hand()

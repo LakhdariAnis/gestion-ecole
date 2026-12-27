@@ -22,7 +22,7 @@ class Broken(NamedTuple):
 
 
 # Rules that the school chooses. All others say that the timetable does not fit the school at all.
-SCHOOL_RULES = {"edge", "max_per_day", "same_day", "alternate", "free_day", "free_afternoon", "busy"}
+SCHOOL_RULES = {"edge", "max_per_day", "same_day", "alternate", "free_day", "free_afternoon", "busy", "morning"}
 
 
 class School:
@@ -44,6 +44,8 @@ class School:
         self.teachers = {t["id"]: t for t in rows("""
             SELECT t.*, k.free_day, k.free_afternoon, k.no_holes FROM teachers t JOIN kinds k ON k.id = t.kind_id ORDER BY t.id""")}
         self.rooms = rows("SELECT * FROM rooms ORDER BY id")
+        mode = con.execute("SELECT value FROM school WHERE key = 'morning'").fetchone()
+        self.morning = mode[0] if mode else "preferred"  # only 'strict' is checked: a wish would fill the page
         self.busy = defaultdict(list)  # teacher -> the times when the teacher cannot work
         for b in rows("SELECT * FROM busy ORDER BY id"):
             self.busy[b["teacher_id"]].append(b)
@@ -129,6 +131,16 @@ def check_group(school, group, mine):
                 if not _at_edge(s, mine, blocks.get(day, ())):
                     found.append(Broken("edge", subject["edge"], title, name_of(subject), names[day],
                                         s["start"], subject["name"]))
+
+    if school.morning == "strict":
+        for s in mine:
+            line = lines[s["line_id"]]
+            some = blocks.get(s["day_id"], ())
+            period = next((b["period"] for b in some if b["start"] <= s["start"] < b["end"]), None)
+            if line["morning"] and period is not None and period != min(b["period"] for b in some):
+                subject = subjects[line["subject_id"]]
+                found.append(Broken("morning", "strict", title, name_of(subject), names[s["day_id"]], s["start"],
+                                    line["label"] or subject["name"]))
 
     # A pair speaks about a group only when it has both subjects.
     has = {n["subject_id"] for n in lines.values() if n["level_id"] == group["level_id"]}

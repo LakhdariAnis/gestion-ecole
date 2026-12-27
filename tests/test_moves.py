@@ -56,6 +56,15 @@ class Moves(Tiny, Web):
         self.assertEqual(self.call("POST", "moves", self.body(music, 3, 500))[0], 200)
         self.assertEqual(self.places(music)[3, 660]["grade"], "good")  # back: less
 
+    def test_hard_session_stays_in_the_first_period(self):
+        self.change("UPDATE blocks SET period = 2 WHERE start = 610", "UPDATE lines SET morning = 1 WHERE id = 11",
+                    "INSERT INTO school VALUES ('morning', 'strict')")
+        calc = self.id(1, 1, 550)
+        late = self.places(calc)[1, 610]
+        self.assertEqual((late["grade"], late["force"]), ("no", True))
+        self.assertIn(generate.RULES["morning"].format(group="Red A", detail="Calc", day="Uno", time="10:10"),
+                      late["reasons"])
+
     def test_strict_rule_is_forced_after_a_question(self):
         music = self.id(1, 3, 660)
         place = self.places(music)[3, 610]
