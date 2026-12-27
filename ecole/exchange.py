@@ -123,7 +123,7 @@ def _look(school, teachers):
                 if teacher in work:
                     work[teacher].append(use)
     return ([b for t in teachers for b in check_teacher(school, school.teachers[t], work[t])],
-            {t: empty_minutes(work[t]) if school.teachers[t]["no_holes"] != "off" else 0 for t in teachers})
+            {t: empty_minutes(work[t], school.noon) if school.teachers[t]["no_holes"] != "off" else 0 for t in teachers})
 
 
 def save(con, body, sure):

@@ -1,5 +1,5 @@
 from ecole import db
-from ecole.check import check, empty_minutes, empty_time
+from ecole.check import School, check, empty_minutes, empty_time, longest_day
 from tests.test_db import Case
 
 # A small school that shares nothing with the starting values: 3 study days with other names, 50-minute sessions,
@@ -184,7 +184,17 @@ class Check(Tiny):
         self.assertEqual(empty_time(self.db), [("Teacher 40", 500), ("Teacher 30", 250), ("Teacher 50", 250)])
         self.assertEqual(check(self.db), [])  # it is counted, it is no broken rule
         # Two sessions at once, one inside the other, and side by side.
-        self.assertEqual(empty_minutes([(1, 60, 200, ""), (1, 90, 120, ""), (1, 230, 300, ""), (1, 300, 330, ""), (2, 0, 9, "")]), 30)
+        self.assertEqual(empty_minutes([(1, 60, 200, ""), (1, 90, 120, ""), (1, 230, 300, ""), (1, 300, 330, ""), (2, 0, 9, "")], (0, 0)), 30)
+        self.assertEqual(longest_day([(1, 60, 200, ""), (2, 0, 100, ""), (2, 300, 350, "")]), 150)
+
+    def test_the_noon_is_no_empty_time(self):
+        self.assertEqual(School(self.db).noon, (0, 0))  # one period a day
+        self.change("UPDATE blocks SET period = 2 WHERE start = 910")
+        self.assertEqual(School(self.db).noon, (900, 910))
+        day = [(1, 500, 550, ""), (1, 800, 900, "")]
+        self.assertEqual(empty_minutes(day, (600, 700)), 150)
+        self.assertEqual(empty_minutes(day, (500, 580)), 220)  # only what is really free of it
+        self.assertEqual(empty_minutes(day, (850, 900)), 250)
 
     def test_free_afternoon(self):
         # The afternoon begins at 910, like most second periods: the group of the late shift is there every day.

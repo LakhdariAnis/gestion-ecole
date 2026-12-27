@@ -60,6 +60,10 @@ class School:
                 seconds[b["start"]] += b["period"] > 1
         # The afternoon begins when most second periods do, so one odd day does not move it. None: there is none.
         self.afternoon = next((start for start, n in seconds.most_common(1) if n), None)
+        # Noon: from when the last pupils go to eat until the afternoon begins. Then a teacher eats too.
+        noon = [(a["end"], b["start"]) for week in times.values() for day in week.values()
+                for a, b in itertools.pairwise(day) if a["period"] < b["period"] and b["start"] == self.afternoon]
+        self.noon = max(noon, default=(0, 0))
         self.blocks = {g["id"]: times[g["level_id"], g["shift_id"]] for g in self.groups.values()}
         self.study_days = {day for g in self.groups.values() if g["has_timetable"] for day in self.blocks[g["id"]]}
 
@@ -193,24 +197,34 @@ def free_afternoons(school, work):
     return [day for day in school.days if day in school.study_days - late]
 
 
-def empty_minutes(work):
-    """The time of a week in which a teacher waits: between the first and the last session of each day."""
+def empty_minutes(work, noon):
+    """The time of a week in which a teacher waits: between the first and the last session of each day, without the noon."""
     found, until = 0, {}  # day -> the end of the sessions so far
     for day, start, end, _ in sorted(work, key=lambda use: use[:3]):
-        found += max(0, start - until.get(day, start))
+        since = until.get(day, start)
+        if since < start:
+            found += start - since - max(0, min(start, noon[1]) - max(since, noon[0]))
         until[day] = max(end, until.get(day, end))
     return found
 
 
+def longest_day(work):
+    """The minutes of work on the day with the most."""
+    minutes = Counter()
+    for day, start, end, _ in work:
+        minutes[day] += end - start
+    return max(minutes.values(), default=0)
+
+
 def empty_time(con):
     """[(name, minutes)] of the teachers for whom the school wants no empty time, the longest first.
-    Not a broken rule: some always stays, because of the breaks and the noon."""
+    Not a broken rule: some always stays, because of the breaks."""
     school, work = School(con), defaultdict(list)
     for id, group in school.groups.items():
         if group["has_timetable"]:
             for teacher, use in uses_of_teachers(school, group, school.sessions[id]):
                 work[teacher].append(use)
-    found = [(t["name"], empty_minutes(work[t["id"]])) for t in school.teachers.values()
+    found = [(t["name"], empty_minutes(work[t["id"]], school.noon)) for t in school.teachers.values()
              if t["no_holes"] != "off" and work[t["id"]]]
     return sorted(found, key=lambda one: -one[1])
 

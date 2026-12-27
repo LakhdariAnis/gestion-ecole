@@ -16,7 +16,7 @@ SAME_DAY = "{a} و{b} ليستا في نفس اليوم"
 ALTERNATE = "التناوب بين {a} و{b}: لا تأتي أي منهما في يومين متتاليين"
 FREE_DAY = "يوم راحة في الأسبوع {kind}"
 FREE_AFTERNOON = "مساء فارغ في الأسبوع {kind}"
-NO_HOLES = "حصص متتابعة بلا وقت فارغ {kind}"
+NO_HOLES = "ساعات موزعة على الأيام وبلا وقت فارغ {kind}"
 
 SEASON = ("بداية الموسم الدراسي {year}؟ يحذف التوقيت الأسبوعي لكل الأفواج. "
           "يبقى الأساتذة والأفواج والحجرات وكل الإعدادات. تحفظ نسخة من كل شيء قبل ذلك.")
@@ -65,7 +65,7 @@ def rules(con):
     mode = con.execute("SELECT value FROM school WHERE key = 'morning'").fetchone()
     found.insert(0, {"table": "school", "id": "morning", "field": "value", "mode": mode["value"] if mode else "preferred",
                      "sentence": MORNING})
-    for rule in found:  # some empty time always stays: the school has breaks and a noon
+    for rule in found:  # some empty time always stays: the school has breaks
         rule["modes"] = [mode for mode in ("strict", "preferred", "off") if (rule["field"], mode) != ("no_holes", "strict")]
     return {"rules": found, "subjects": _rows(con, """SELECT id, name, edge_rule OR edge <> 'off' AS has_edge
                                                       FROM subjects ORDER BY id""")}
