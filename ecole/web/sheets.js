@@ -24,28 +24,6 @@ function mark(item, { id, locked }) {
   if (locked) item.prepend(element("span", "locked", "🔒"));
 }
 
-function box(className, ...children) {
-  const made = element("div", className, "");
-  made.append(...children);
-  return made;
-}
-
-// The top of every sheet: the school on the right, the title in the middle, whose sheet it is on the left.
-function head(title, under, facts) {
-  const { school } = data;
-  const column = pairs => box("facts", ...pairs.map(([name, value, onScreen]) => {
-    const line = element("p", "", `${name}: `);
-    line.append(element("b", "", value));
-    if (onScreen) line.append(" ", element("span", "on-screen", onScreen));
-    return line;
-  }));
-  return box("head",
-    column([["مديرية التربية لولاية", school.directorate], ["المقاطعة", school.district], ["المؤسسة", school.name]]),
-    box("middle", element("p", "", school.header_1), element("p", "", school.header_2),
-      element("h2", "", title), element("p", "under", under)),
-    column([["الموسم الدراسي", school.year], ...facts]));
-}
-
 // The colour of a subject, lighter: it saves ink, and the text stays clear in black and white.
 const light = color => "#" + [1, 3, 5].map(from =>
   Math.round(255 - (255 - parseInt(color.slice(from, from + 2), 16)) * 0.6).toString(16).padStart(2, "0")).join("");
@@ -180,12 +158,12 @@ function draw(sheet) {
     return box("sheet", title, clock(sheet));
   }
   if (sheet.axis) {
-    return box("sheet", head("التوقيت الأسبوعي للأستاذ(ة)", sheet.name, [["النوع", sheet.kind], ["الحجم الساعي", sheet.hours, sheet.empty && `الوقت الفارغ: ${sheet.empty}`]]),
+    return box("sheet", head(data.school, "التوقيت الأسبوعي للأستاذ(ة)", sheet.name, [["النوع", sheet.kind], ["الحجم الساعي", sheet.hours, sheet.empty && `الوقت الفارغ: ${sheet.empty}`]]),
       clock(sheet), signatures());
   }
   const facts = [["المستوى", sheet.level], ["الأستاذ(ة)", sheet.teacher]];
   if (sheet.own) facts.push(["الحجم الساعي للأستاذ(ة)", sheet.own]);
-  const made = box("sheet", head(`التوقيت الأسبوعي ${sheet.title}`, sheet.shift, facts), subjects(sheet), week(sheet));
+  const made = box("sheet", head(data.school, `التوقيت الأسبوعي ${sheet.title}`, sheet.shift, facts), subjects(sheet), week(sheet));
   if (sheet.own) {
     made.classList.add("own");
     made.append(element("p", "note", "الحصص الرمادية يدرّسها أساتذة آخرون."));

@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>أستاذ غائب</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="sheets.css">
+</head>
+<body class="list absent">
+<header>
+<h1>أستاذ غائب</h1>
+<button class="button main" id="print" data-icon="sheets" hidden>طباعة</button>
+</header>
+<main>
+<a class="problem" id="problem" href="generate.html" hidden></a>
+<div class="tools" id="choose" hidden>
+<label>الأستاذ <select id="teacher"></select></label>
+<div class="types" id="days" role="group" aria-label="اليوم"></div>
+<span id="date"></span>
+</div>
+<p class="empty" id="none" hidden></p>
+<div class="scroll" id="list" hidden>
+<table>
+<thead><tr><th>الوقت</th><th>الفوج</th><th>المادة</th><th>من يأخذ الحصة؟</th></tr></thead>
+<tbody id="sessions"></tbody>
+</table>
+</div>
+</main>
+<div id="paper"></div>
+<script src="app.js"></script>
+<script src="absent.js"></script>
+</body>
+</html>

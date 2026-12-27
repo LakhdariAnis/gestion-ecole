@@ -8,7 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qsl, quote, unquote, urlsplit
 
-from ecole import api, busy, compare, copies, db, exchange, hours, links, moves, pdf, saved, settings, teachers_file, times
+from ecole import absent, api, busy, compare, copies, db, exchange, hours, links, moves, pdf, saved, settings, teachers_file, times
 from ecole.generate import Generator
 
 HOST = "127.0.0.1"
@@ -91,6 +91,8 @@ class Handler(BaseHTTPRequestHandler):
             body = self.body() if self.command in ("POST", "PUT") else None
             if parts[0] == "distribution":
                 return 200, links.answer(self.command, parts[1:], body)
+            if self.command == "GET" and parts[0] == "absent":
+                return 200, absent.answer(parts[1:])
             if (self.command, parts) == ("GET", ["sheets"]):
                 return 200, compare.page()
             if (self.command, parts) == ("POST", ["pdf"]):

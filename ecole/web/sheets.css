@@ -207,3 +207,21 @@ dialog.saved { width: 820px; max-width: 95vw; padding: 16px 24px; font-size: 18p
   .sheet + .sheet { break-before: page; }
   #paper .sheet { outline: none; }
 }
+
+/* The page أستاذ غائب: a table to choose in, and its sheet, only on paper. */
+.absent #paper { display: none; }
+.absent .tools label { margin: 0; }
+.absent :is(select) { min-height: 44px; padding: 2px 8px; border: 2px solid var(--line); border-radius: 8px; background: #fff; }
+.absent td select { width: 100%; }
+.absent td:first-child { white-space: nowrap; font-weight: 700; }
+.absent [hidden] { display: none; }
+.absence { width: 100%; border-collapse: collapse; font-size: 12pt; }
+.absence :is(th, td) { padding: 1.2mm 3mm; border: 1px solid #000; text-align: center; }
+.absence th { background: #eee; }
+.director { flex: none; margin-inline-start: auto; padding: 0 6mm; font-weight: 600; }
+
+@media print {
+  .absent { display: block; height: auto; padding: 0; }
+  .absent > header, .absent > main { display: none; }
+  .absent #paper { display: block; }
+}
