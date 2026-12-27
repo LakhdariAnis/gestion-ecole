@@ -46,7 +46,8 @@ class Tiny(Case):
         self.db.execute("PRAGMA foreign_keys = OFF")
         with self.db:
             for table in ("school", "sessions", *TINY):
-                self.db.execute(f"DELETE FROM {table}")
+                # The words of the printed sheets stay: every school has them.
+                self.db.execute(f"DELETE FROM {table}" + " WHERE key NOT LIKE 'word_%'" * (table == "school"))
             for table, rows in TINY.items():
                 for row in rows:
                     db._insert(self.db, table, row)

@@ -10,7 +10,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-VERSION = 13
+VERSION = 14
 MAIN = {"school", "groups", "lines", "sessions"}  # tables that a file of every version has
 KEPT = 30  # copies, and the newest one of each month
 COPY = re.compile(r"ecole-(\d{4}-\d\d)-\d\d-\d{6}-([a-z0-9-]+)\.db")
@@ -237,6 +237,11 @@ def _upgrade(db, first=copy):
     if _version(db) == 12:
         db.execute("INSERT OR IGNORE INTO school VALUES ('morning', 'preferred')")
         db.execute("PRAGMA user_version = 13")
+    if _version(db) == 13:
+        for row in json.loads((HERE / "seed.json").read_text(encoding="utf-8"))["school"]:
+            if row["key"].startswith("word_"):
+                db.execute("INSERT OR IGNORE INTO school VALUES (?, ?)", [row["key"], row["value"]])
+        db.execute("PRAGMA user_version = 14")
     db.execute("COMMIT")
 
 

@@ -1,6 +1,9 @@
+import subprocess
+import tempfile
+import unittest
 from unittest import mock
 
-from ecole import api, assign, sheets, solve
+from ecole import api, assign, pdf, sheets, solve
 from ecole.generate import OLD
 from tests.test_check import Tiny
 from tests.test_db import YEARS, Case
@@ -47,6 +50,40 @@ class Small(Tiny, Web):
         self.assertEqual([day["band"] for day in sheet["days"]], [None] * 3)
         self.assertEqual({row["name"]: row["count"] for row in sheet["table"]},
                          {"Calc": 4, "Read": 4, "Music": 1, "Greek": 2, "Latin": 1})
+
+    @unittest.skipUnless(pdf.find_browser(), "no Edge or Chromium here")
+    def test_words(self):
+        """The real pages, as the browser draws them."""
+        words = {key: value for key, value in self.sheets()["school"].items() if key.startswith("word_")}
+        self.assertEqual(len(words), 17)
+        # A morning and an afternoon, so that their two words are printed.
+        self.change("UPDATE blocks SET period = 2, start = 800, end = 900 WHERE shift_id = 1 AND start = 610",
+                    "UPDATE sessions SET start = start + 190 WHERE group_id IN (1, 3) AND start >= 610")
+        for key in words:
+            self.assertEqual(self.call("PUT", f"school/{key}", {"value": f"<{key}>"})[0], 200)
+        group, teachers, general = self.drawn()
+        for key in words.keys() - {"word_free_day", "word_others"}:
+            self.assertIn(f"&lt;{key}&gt;", group, key)
+        for key in words.keys() - {"word_level"}:
+            self.assertIn(f"{key}&gt;", teachers, key)  # "of the teacher" changes the start of the word
+        self.assertIn("&lt;word_year&gt;", general)
+        self.assertEqual(self.call("POST", "settings/reset?sure=1", {"page": "school"})[0], 200)
+        for page in self.drawn():
+            self.assertNotIn("word_", page)
+        group = self.drawn()[0]
+        for key in words.keys() - {"word_free_day", "word_others"}:
+            self.assertIn(words[key], group, key)
+
+    def drawn(self):
+        """All sheets of the groups, of the teachers, and the general sheet."""
+        with tempfile.TemporaryDirectory() as folder:
+            pages = [subprocess.run(
+                [pdf.find_browser(), "--headless", f"--user-data-dir={folder}", "--disable-gpu", "--no-first-run",
+                 "--dump-dom", f"http://127.0.0.1:{self.server.server_port}/sheets.html#{sheets}"],
+                capture_output=True, encoding="utf-8", timeout=60).stdout
+                for sheets in ("groups-0-all", "teachers-0-all", "office-0-one")]
+        # Only the sheets: the page around them has its own words.
+        return [page.split('<div id="paper">')[1].split("<script")[0] for page in pages]
 
     def test_day_with_other_times(self):
         # The second half of the day becomes a period of the afternoon.

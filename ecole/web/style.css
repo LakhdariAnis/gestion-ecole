@@ -266,6 +266,8 @@ dialog:has(.choices) { width: 760px; max-width: 95vw; }
 .school header { display: flex; align-items: center; margin-bottom: 12px; }
 .school h1 { flex: 1; }
 .school main { display: grid; gap: 12px; }
+.school [hidden] { display: none; }
+.school .wide { grid-column: span 4; }
 .school fieldset { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin: 0; padding: 4px 16px 12px; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
 .school legend { padding: 0 8px; color: var(--accent); font-weight: 600; }
 .school label { display: grid; gap: 2px; }

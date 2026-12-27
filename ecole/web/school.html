@@ -10,9 +10,10 @@
 <body class="school">
 <header>
 <h1>معلومات المؤسسة</h1>
+<nav class="tabs"><a href="#info">المعلومات</a><a href="#words">كلمات الورقة</a></nav>
 <button class="button reset" data-reset="school">العودة إلى القيم الأصلية</button>
 </header>
-<main>
+<main id="info">
 <fieldset>
 <legend>المؤسسة</legend>
 <label>مديرية التربية لولاية<input data-key="directorate" maxlength="80" autocomplete="off"></label>
@@ -39,6 +40,28 @@
 <fieldset>
 <legend>إنشاء التوقيت</legend>
 <label>أطول مدة للبحث عن توقيت<select data-key="solver_seconds"></select></label>
+</fieldset>
+</main>
+<main id="words" hidden>
+<fieldset>
+<legend>الكلمات المطبوعة على الأوراق. إذا مسحت كلمة، ترجع الكلمة الأصلية.</legend>
+<label>عنوان الورقة<input data-key="word_timetable" maxlength="40" autocomplete="off"></label>
+<label>المديرية<input data-key="word_directorate" maxlength="40" autocomplete="off"></label>
+<label>المقاطعة<input data-key="word_district" maxlength="40" autocomplete="off"></label>
+<label>المؤسسة<input data-key="word_school" maxlength="40" autocomplete="off"></label>
+<label>الموسم<input data-key="word_year" maxlength="40" autocomplete="off"></label>
+<label>المستوى<input data-key="word_level" maxlength="40" autocomplete="off"></label>
+<label>الأستاذ<input data-key="word_teacher" maxlength="40" autocomplete="off"></label>
+<label>الصباح<input data-key="word_morning" maxlength="40" autocomplete="off"></label>
+<label>المساء<input data-key="word_afternoon" maxlength="40" autocomplete="off"></label>
+<label>الاستراحة<input data-key="word_break" maxlength="40" autocomplete="off"></label>
+<label>سطر المواد<input data-key="word_subject" maxlength="40" autocomplete="off"></label>
+<label>سطر عدد الحصص<input data-key="word_count" maxlength="40" autocomplete="off"></label>
+<label>سطر الساعات<input data-key="word_hours" maxlength="40" autocomplete="off"></label>
+<label>المجموع<input data-key="word_total" maxlength="40" autocomplete="off"></label>
+<label>عمود الأيام<input data-key="word_day" maxlength="40" autocomplete="off"></label>
+<label>يوم الراحة<input data-key="word_free_day" maxlength="40" autocomplete="off"></label>
+<label class="wide">جملة الحصص الرمادية<input data-key="word_others" maxlength="80" autocomplete="off"></label>
 </fieldset>
 </main>
 <script src="app.js"></script>

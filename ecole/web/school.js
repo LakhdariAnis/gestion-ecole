@@ -42,4 +42,16 @@ document.getElementById("season").onclick = async () => {
   say("بدأ الموسم الجديد. الخطوة التالية: راجع الأفواج، ثم أنشئ التوقيت.");
 };
 
+// The two tabs are one page: the address says which one is open.
+function openTab() {
+  const open = location.hash === "#words" ? "#words" : "#info";
+  for (const part of document.querySelectorAll("main")) part.hidden = `#${part.id}` !== open;
+  for (const link of document.querySelectorAll(".tabs a")) {
+    if (link.hash === open) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+  }
+}
+addEventListener("hashchange", openTab);
+openTab();
+
 refresh();
