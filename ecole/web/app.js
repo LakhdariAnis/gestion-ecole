@@ -18,7 +18,7 @@ async function api(method, path, body) {
       headers: body && { "Content-Type": isFile ? "application/octet-stream" : "application/json" },
       body: isFile ? body : body && JSON.stringify(body),
     });
-    if (answer.headers.get("Content-Type") === "application/pdf") data = await answer.blob();
+    if (/pdf|spreadsheetml/.test(answer.headers.get("Content-Type"))) data = await answer.blob();
     else data = await answer.json();
   } catch {
     showClosed(true);
