@@ -5,7 +5,7 @@
 #side { flex: none; }
 #side header, #out, #side .tools { display: flex; align-items: center; gap: 8px; }
 #side header { margin-bottom: 10px; }
-#side h1 { flex: 1; }
+#side h1 { flex: 1; white-space: nowrap; }
 #side .types { flex-wrap: nowrap; gap: 0; margin-inline-end: 8px; }
 #side .types .button { min-height: 46px; margin-inline-start: -2px; border-radius: 0; font-weight: 700; }
 #side .types .button:first-child { border-start-start-radius: 10px; border-end-start-radius: 10px; }
@@ -14,7 +14,9 @@
 #side.nothing :is(.tools, #out) { display: none; }
 #side select { min-height: 46px; max-width: 300px; padding: 2px 10px; border: 2px solid var(--line); border-radius: 10px; background: #fff; }
 #choices { font-weight: 700; }
-#side #range { max-width: 440px; }
+#side #range { min-width: 0; } /* a long name of a saved table: the list gets narrower, not the buttons */
+#out { min-width: 0; }
+#side header .button { flex: none; white-space: nowrap; }
 .next-one { flex-direction: row-reverse; } /* its arrow points away from the names */
 #edit { margin-inline-start: auto; }
 .sheets main { flex: 1; min-width: 0; min-height: 0; padding: 12px 0; overflow: auto; border-radius: 12px; background: #d9dadd; }

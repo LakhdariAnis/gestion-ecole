@@ -68,9 +68,9 @@ function sheet() {
   for (const title of ["الوقت", "الفوج", "المادة", "الأستاذ المعوِّض"]) titles.append(element("th", "", title));
   const body = table.createTBody();
   const choices = place("sessions").querySelectorAll("select");
-  sessions.forEach(({ time, group, subject }, at) => {
-    const { value, selectedOptions } = choices[at];
-    const name = value ? selectedOptions[0].text : ""; // empty: he writes it by hand
+  sessions.forEach(({ time, group, subject, free }, at) => {
+    // Empty: he writes it by hand. Not the text of the list: it also says that it is a free day.
+    const name = free.find(({ id }) => String(id) === choices[at].value)?.name ?? "";
     body.insertRow().append(...[time, group, subject, name].map(text => element("td", "", text)));
   });
   const director = element("div", "director", data.school.sign_director);

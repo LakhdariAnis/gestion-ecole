@@ -16,6 +16,7 @@ MOVED = "{name}: {old} ← {new}"
 ADDED = "{name}: حصة جديدة {new}"
 REMOVED = "{name}: حصة محذوفة {old}"
 NEW_SHEET = "ورقة جديدة"
+NO_SHEET = "فوج محذوف"
 OTHER = "تغير شيء آخر في ورقته: اسم أو لون أو وقت."
 NEW_NAME = "اسم جديد: {old} ← {new}"
 NEW_TEACHER = "{group}، {kind}: {old} ← {new}"
@@ -148,8 +149,11 @@ def lines(con, row):
             old = before["groups"].get(key)
             found = _group_lines(old, now["groups"][key]) if old else [NEW_SHEET]
             groups.append({"title": f"{head['name']} {item['name']}", "lines": found or [OTHER]})
+    groups += [{"title": title, "lines": [NO_SHEET]} for title, in con.execute(
+        "SELECT group_title FROM saved_links WHERE saved_id = ? AND group_id IS NULL GROUP BY group_title ORDER BY min(rowid)",
+        [row["id"]])]
     teachers = _teacher_lines(con, row["id"])
     count = sum(len(changed[kind]) for kind in KINDS)
-    if not count and not teachers:
+    if not count and not groups and not teachers:
         return {"sentence": SAME.format(name=row["name"])}
     return {"groups": groups, "teachers": teachers, "sheets": count}

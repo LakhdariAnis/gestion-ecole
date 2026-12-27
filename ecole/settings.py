@@ -10,7 +10,7 @@ from contextlib import closing
 from ecole import api, db
 from ecole.sheets import of_name
 
-MORNING = "الحصص الصعبة في الفترة الأولى من اليوم. إذا كانت مفضلة، لا يخبرك البرنامج بما بقي بعدها."
+MORNING = "الحصص الصعبة في الفترة الأولى من اليوم."
 EDGE = "{subject} في أول الفترة أو آخرها"
 SAME_DAY = "{a} و{b} ليستا في نفس اليوم"
 ALTERNATE = "التناوب بين {a} و{b}: لا تأتي أي منهما في يومين متتاليين"
