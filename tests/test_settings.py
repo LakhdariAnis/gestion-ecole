@@ -121,6 +121,11 @@ class School(Settings):
             self.refuses(409, api.NOT_SECONDS, "PUT", "school/solver_seconds", {"value": wrong})
         self.ok("PUT", "school/solver_seconds", {"value": "120"})
 
+    def test_an_empty_word_puts_the_first_one_back(self):
+        self.ok("PUT", "school/word_total", {"value": "الكل"})
+        self.assertEqual(self.ok("PUT", "school/word_total", {"value": "  "})["value"], "المجموع")
+        self.assertEqual(self.ok("PUT", "school/director", {"value": ""})["value"], "")
+
     def test_new_season(self):
         self.session()
         with self.db:

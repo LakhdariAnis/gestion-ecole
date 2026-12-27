@@ -164,6 +164,8 @@ def answer(method, parts, body=None, sure=False):
 
         values = cleaned(body, columns)
         _refuse_values(table, values, ids)
+        if table == "school" and values.get("value") == "":
+            _first_word(values, ids)
         if table == "kinds" and values.get("homeroom"):  # its group studies every day
             values["free_day"] = values["no_holes"] = "off"
         elif table == "kinds" and "homeroom" in values:
@@ -244,6 +246,15 @@ def _refuse_values(table, values, ids):
         red, green, blue = bytes.fromhex(color[1:])
         if 0.299 * red + 0.587 * green + 0.114 * blue < LIGHT:
             raise Refused(409, TOO_DARK)
+
+
+def _first_word(values, ids):
+    """An empty word of the printed sheet puts the first one back."""
+    key = str(values.get("key", *ids))
+    if key.startswith("word_"):
+        with closing(db.start_values()) as start:
+            row = start.execute("SELECT value FROM school WHERE key = ?", [key]).fetchone()
+        values["value"] = row["value"] if row else ""
 
 
 def _titles(con, rest, ids=()):

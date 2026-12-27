@@ -80,7 +80,12 @@ a.problem { display: block; margin-bottom: 8px; padding: 8px 16px; border-inline
 .empty { border-inline-end: 1px solid #000; }
 .own .session, .own .subjects tr:first-child th { background: #fff; }
 .own :is(.session, .subjects tr th, .subjects td).other { background: #ccc; }
-.note { flex: none; margin-top: -2mm; font-size: 10pt; }
+/* The words he can change may be long: they break inside their place instead of leaving it. */
+.subjects th:first-child, .titles .day, .period b, .break span, .free { min-width: 0; overflow-wrap: anywhere; }
+.break span { max-height: 100%; }
+/* A long word here would make the three rows of subjects high, and the week small. */
+.subjects th.long { width: 30mm; font-size: 7pt; line-height: 1.1; }
+.note { flex: none; overflow-wrap: anywhere; margin-top: -2mm; font-size: 10pt; }
 
 .clock .pieces > * { position: absolute; top: 0; bottom: 0; width: auto; }
 .clock .session { border: 1px solid #000; border-block-width: 0; }

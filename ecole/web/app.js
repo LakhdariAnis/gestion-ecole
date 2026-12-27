@@ -64,10 +64,10 @@ function head(school, title, under, facts) {
     return line;
   }));
   return box("head",
-    column([["مديرية التربية لولاية", school.directorate], ["المقاطعة", school.district], ["المؤسسة", school.name]]),
+    column([[school.word_directorate, school.directorate], [school.word_district, school.district], [school.word_school, school.name]]),
     box("middle", element("p", "", school.header_1), element("p", "", school.header_2),
       element("h2", "", title), element("p", "under", under)),
-    column([["الموسم الدراسي", school.year], ...facts]));
+    column([[school.word_year, school.year], ...facts]));
 }
 
 // The signs of the menu, the titles and the buttons: lines on a field of 24 x 24.

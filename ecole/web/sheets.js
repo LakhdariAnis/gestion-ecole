@@ -4,7 +4,6 @@
 "use strict";
 
 const place = id => document.getElementById(id);
-const PERIODS = ["الفترة الصباحية", "الفترة المسائية"];
 
 let data; // what GET sheets gave: see answer() in ecole/sheets.py
 let list = "groups", at = 0;
@@ -37,11 +36,13 @@ const signatures = () => box("signatures",
 
 function subjects({ table, total }) {
   const made = element("table", "subjects", "");
-  const all = [...table, { name: "المجموع", ...total }];
-  for (const [title, key] of [["المادة", "name"], ["عدد الحصص", "count"], ["الحجم الساعي", "hours"]]) {
+  const { word_total, word_subject, word_count, word_hours } = data.school;
+  const all = [...table, { name: word_total, ...total }];
+  for (const [title, key] of [[word_subject, "name"], [word_count, "count"], [word_hours, "hours"]]) {
     const row = made.insertRow();
     const first = element("th", "", title);
     first.scope = "row";
+    first.classList.toggle("long", title.length > 20);
     row.append(first, ...all.map(subject => {
       const cell = element(key === "name" ? "th" : "td", subject.other ? "other" : "", subject[key]);
       if (key === "name" && subject.color) cell.style.setProperty("--color", light(subject.color));
@@ -60,19 +61,20 @@ function week(sheet) {
     item.style.setProperty("--minutes", minutes);
     return item;
   };
+  const periods = [data.school.word_morning, data.school.word_afternoon];
   const usual = sheet.usual.map((period, index) => {
     const item = wide(box("period"), period.minutes);
-    if (sheet.usual.length === PERIODS.length) item.append(element("b", "", PERIODS[index]), " ");
+    if (sheet.usual.length === periods.length) item.append(element("b", "", periods[index]), " ");
     item.append(period.text);
     return item;
   });
-  made.append(box("line titles", element("b", "day", "اليوم"),
+  made.append(box("line titles", element("b", "day", data.school.word_day),
     box("pieces", ...usual.flatMap((item, index) => index ? [box("gap"), item] : [item]))));
   for (const day of sheet.days) {
     const pieces = box("pieces", ...day.pieces.map(piece => {
       const { type, minutes, name, length, color, other } = piece;
       const item = wide(box(type), minutes);
-      if (type === "break") item.append(element("span", "", "استراحة"));
+      if (type === "break") item.append(element("span", "", data.school.word_break));
       if (type === "session") {
         item.append(element("b", "", name), element("span", "", length));
         item.classList.toggle("other", other);
@@ -102,7 +104,7 @@ function clock({ axis: [from, to], hours_shown, days }) {
     mark.style.right = right(start);
     return mark;
   });
-  made.append(box("line titles", element("b", "day", "اليوم"), box("pieces", ...marks("hour"))));
+  made.append(box("line titles", element("b", "day", data.school.word_day), box("pieces", ...marks("hour"))));
   for (const day of days) {
     const cells = day.cells.map(cell => {
       const { start, minutes, color, time, texts } = cell;
@@ -115,7 +117,7 @@ function clock({ axis: [from, to], hours_shown, days }) {
       mark(item, cell);
       return item;
     });
-    const free = day.free ? [element("b", "free", "يوم راحة")] : [];
+    const free = day.free ? [element("b", "free", data.school.word_free_day)] : [];
     const row = box("line", element("b", "day", day.name), box("pieces", ...(day.free ? [] : marks("mark")), ...cells, ...free));
     row.dataset.day = day.id;
     made.append(row);
@@ -149,7 +151,10 @@ function teachersTable({ name, teachers }) {
 }
 
 const officeHead = title => box("office-head", element("span", "", data.school.name), element("h2", "", title),
-  element("span", "", `الموسم الدراسي: ${data.school.year}`));
+  element("span", "", `${data.school.word_year}: ${data.school.year}`));
+
+// The word after "of", as of_name in ecole/sheets.py.
+const of = word => word.startsWith("ال") ? `لل${word.slice(2)}` : `ل${word}`;
 
 function draw(sheet) {
   if (list === "office") return sheet.teachers ? teachersTable(sheet) : general(sheet);
@@ -157,16 +162,17 @@ function draw(sheet) {
     const title = box("room", element("h2", "", sheet.name), element("p", "", sheet.kind));
     return box("sheet", title, clock(sheet));
   }
+  const { word_timetable, word_teacher, word_level, word_hours, word_others } = data.school;
   if (sheet.axis) {
-    return box("sheet", head(data.school, "التوقيت الأسبوعي للأستاذ(ة)", sheet.name, [["النوع", sheet.kind], ["الحجم الساعي", sheet.hours, sheet.empty && `الوقت الفارغ: ${sheet.empty}`]]),
+    return box("sheet", head(data.school, `${word_timetable} ${of(word_teacher)}`, sheet.name, [["النوع", sheet.kind], [word_hours, sheet.hours, sheet.empty && `الوقت الفارغ: ${sheet.empty}`]]),
       clock(sheet), signatures());
   }
-  const facts = [["المستوى", sheet.level], ["الأستاذ(ة)", sheet.teacher]];
-  if (sheet.own) facts.push(["الحجم الساعي للأستاذ(ة)", sheet.own]);
-  const made = box("sheet", head(data.school, `التوقيت الأسبوعي ${sheet.title}`, sheet.shift, facts), subjects(sheet), week(sheet));
+  const facts = [[word_level, sheet.level], [word_teacher, sheet.teacher]];
+  if (sheet.own) facts.push([`${word_hours} ${of(word_teacher)}`, sheet.own]);
+  const made = box("sheet", head(data.school, `${word_timetable} ${sheet.title}`, sheet.shift, facts), subjects(sheet), week(sheet));
   if (sheet.own) {
     made.classList.add("own");
-    made.append(element("p", "note", "الحصص الرمادية يدرّسها أساتذة آخرون."));
+    made.append(element("p", "note", word_others));
   }
   made.append(signatures());
   return made;
@@ -175,7 +181,7 @@ function draw(sheet) {
 // Long names get smaller letters until they fit, whatever the letters of this PC are.
 const SMALLEST = 7; // points
 function fit(sheet) {
-  for (const item of sheet.querySelectorAll(".session, .period, .day, .subjects th, .subjects td, .facts, .middle, .whole")) {
+  for (const item of sheet.querySelectorAll(".session, .period, .break, .free, .day, .subjects th, .subjects td, .facts, .middle, .whole")) {
     let size = parseFloat(getComputedStyle(item).fontSize) * 0.75;
     const smallest = item.closest(".general") ? 5 : SMALLEST;
     while (size > smallest && (item.scrollHeight > item.clientHeight + 1 || item.scrollWidth > item.clientWidth + 1))
