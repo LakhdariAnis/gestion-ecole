@@ -195,9 +195,81 @@ class Hours(Tiny, Web):
         self.assertEqual(self.one("SELECT count(*) FROM subjects WHERE id = ?", LATIN), 1)
 
 
+class Sets(Tiny, Web):
+    """The lines 11 to 15 are of level 1, 21 and more of level 2. The set 1 has the subject MUSIC and the lines 11, 12, 21."""
+
+    def setUp(self):
+        super().setUp()
+        self.change("INSERT INTO sets (id, name) VALUES (1, 'One'), (2, 'Two')",
+                    f"INSERT INTO members (set_id, subject_id) VALUES (1, {MUSIC})",
+                    "INSERT INTO members (set_id, line_id) VALUES (1, 11), (1, 12), (1, 21), (2, 11)",
+                    "INSERT INTO rules (id, type, mode, set_a, choice, all_levels) VALUES (50, 'part', 'strict', 1, 'first', 0)",
+                    "INSERT INTO rule_levels VALUES (50, 1)")
+
+    def lines_of(self, set):
+        return [row[0] for row in self.db.execute("SELECT line_id FROM members WHERE set_id = ? AND line_id ORDER BY 1", [set])]
+
+    def copies_of(self, level, *lines):
+        """The lines of this level that are as the given ones."""
+        return [row[0] for row in self.db.execute(f"""SELECT c.id FROM lines c JOIN lines n USING (subject_id, label, minutes, count)
+            WHERE c.level_id = ? AND n.id IN ({', '.join(map(str, lines))}) ORDER BY 1""", [level])]
+
+    def test_changed_line_stays(self):
+        self.assertEqual(self.call("PUT", "lines/11", {"label": "Other", "minutes": 40, "count": 2, "subject_id": LATIN})[0], 200)
+        self.assertEqual((self.lines_of(1), self.lines_of(2)), ([11, 12, 21], [11]))
+
+    def test_removed_line_leaves(self):
+        self.assertEqual(self.call("DELETE", "lines/11?sure=1")[0], 200)
+        self.assertEqual((self.lines_of(1), self.lines_of(2)), ([12, 21], []))
+        self.assertEqual(self.one("SELECT count(*) FROM sets"), 2)  # an empty set stays, and its rules
+
+    def test_removed_line_of_the_timetable_leaves(self):
+        self.by_hand()
+        self.db.commit()
+        self.assertEqual(self.call("DELETE", "lines/12?sure=1")[0], 200)
+        self.assertEqual(self.one("SELECT count(*) FROM lines WHERE id = 12 AND level_id IS NULL"), 1)
+        self.assertEqual(self.lines_of(1), [11, 21])
+
+    def test_removed_subject_leaves(self):
+        self.change(f"DELETE FROM lines WHERE subject_id = {MUSIC}",
+                    f"INSERT INTO rules (id, type, mode, subject_a) VALUES (51, 'days', 'strict', {MUSIC})")
+        self.assertEqual(self.call("DELETE", f"subjects/{MUSIC}?sure=1")[0], 200)
+        self.assertEqual(self.one("SELECT count(*) FROM members WHERE subject_id"), 0)
+        self.assertEqual(self.one("SELECT group_concat(id) FROM rules WHERE id >= 50"), "50")
+
+    def test_removed_level(self):
+        self.change("DELETE FROM groups WHERE level_id = 1")
+        self.assertEqual(self.call("DELETE", "levels/1?sure=1")[0], 200)
+        self.assertEqual(self.lines_of(1), [21])
+        # The rule was for this level only: now it is for none, not for all.
+        self.assertEqual(self.one("SELECT all_levels FROM rules WHERE id = 50"), 0)
+        self.assertEqual(self.one("SELECT count(*) FROM rule_levels"), 0)
+
+    def test_new_level_gets_the_members(self):
+        self.assertEqual(self.call("POST", "hours/level", {"name": "Green", "like": 1})[0], 200)
+        new = self.one("SELECT max(id) FROM levels")
+        self.assertEqual(self.lines_of(1), [11, 12, 21, *self.copies_of(new, 11, 12)])
+        self.assertEqual(self.lines_of(2), [11, *self.copies_of(new, 11)])
+        self.assertEqual(self.one("SELECT group_concat(level_id) FROM rule_levels"), f"1,{new}")
+
+    def test_copied_hours_bring_the_members(self):
+        self.assertEqual(self.call("POST", "hours/copy?sure=1", {"source": 1, "target": 2})[0], 200)
+        self.assertEqual(self.lines_of(1), [11, 12, *self.copies_of(2, 11, 12)])
+        self.assertEqual(self.lines_of(2), [11, *self.copies_of(2, 11)])
+
+    def test_day_of_a_rule_is_not_removed(self):
+        self.change(f"INSERT INTO rules (id, type, mode, subject_a) VALUES (51, 'days', 'strict', {CALC})",
+                    "INSERT INTO days (id, name, pos) VALUES (60, 'Extra', 60)", "INSERT INTO rule_days VALUES (51, 60)")
+        status, data = self.call("DELETE", "days/60?sure=1")
+        self.assertEqual(status, 409)
+        self.assertIn("بعض القواعد", data["error"])
+
+
 class Upgrade(Tiny):
     def test_file_of_version_3_keeps_its_timetable(self):
         self.by_hand()
+        self.db.commit()
+        self.drop_rules()
         self.db.commit()
         self.db.execute("PRAGMA foreign_keys = OFF")
         schema = self.one("SELECT sql FROM sqlite_master WHERE name = 'lines'")
