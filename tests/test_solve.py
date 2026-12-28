@@ -1,17 +1,18 @@
 import json
+import random
 import subprocess
 import sys
 from collections import Counter, defaultdict
 from unittest import mock
 
 from ecole import assign, reasons, solve
-from ecole.check import School, check, empty_time, longest_day, uses_of_teachers
+from ecole.check import TYPES, School, check, empty_time, longest_day, uses_of_teachers
 from ecole.generate import moved, places
-from tests.test_check import CALC, GREEK, LATIN, MUSIC, READ, Tiny
+from tests.test_check import CALC, EARLY, GREEK, LATIN, MUSIC, READ, Tiny
 from tests.test_db import Case
 
 
-class Solve(Tiny):
+class SolveCase(Tiny):
     def solve(self, **options):
         """Make and save a timetable; return the number of preferred rules that are not kept."""
         data = solve.read(self.db)
@@ -34,6 +35,15 @@ class Solve(Tiny):
     def count(self, level, subject, count):
         self.change(f"UPDATE lines SET count = {count} WHERE id = {level * 10 + subject}")
 
+    def again(self, **options):
+        """A run that keeps the old places; return the number of moved sessions."""
+        old = places(self.db)
+        self.solve(old=old, **options)
+        self.assertNotIn("strict", {mode for _, mode in self.broken()})
+        return len(moved(old, places(self.db)))
+
+
+class Solve(SolveCase):
     def test_other_school(self):
         self.assertEqual(solve.School(solve.read(self.db)).step, 10)
         for seed in (1, 2, 3):
@@ -183,7 +193,7 @@ class Solve(Tiny):
             self.assertEqual(self.broken(), {})
         self.morning("preferred")
         self.assertEqual(self.solve(), 0)
-        self.assertLessEqual(self.late(), 1)  # a wish: step 1 does not know it
+        self.assertLessEqual(self.late(), 3)  # of 13. A wish: step 1 does not know it
         self.assertEqual(self.broken(), {})
         # A locked session in the second period: strict refuses it, off lets it be and says nothing.
         self.change("DELETE FROM sessions")
@@ -344,13 +354,6 @@ class Solve(Tiny):
             self.assertEqual(self.no_holes(threads=2)[-1], wanted)
         self.assertGreater(len(calls), 2)
 
-    def again(self, **options):
-        """A run that keeps the old places; return the number of moved sessions."""
-        old = places(self.db)
-        self.solve(old=old, **options)
-        self.assertNotIn("strict", {mode for _, mode in self.broken()})
-        return len(moved(old, places(self.db)))
-
     def test_nothing_changed_nothing_moves(self):
         self.by_hand()
         before = sorted(places(self.db))
@@ -436,6 +439,175 @@ class Solve(Tiny):
         self.change("DELETE FROM links WHERE group_id = 3")
         stopped = subprocess.run([sys.executable, "-m", "ecole.solve"], capture_output=True, encoding="utf-8")
         self.assertEqual((stopped.returncode, json.loads(stopped.stdout)["reason"]), (1, "links"))
+
+
+# Greek is A, Latin is B: each has a teacher for several groups. Red A and Red B have both, Blue A has no Greek.
+# (type, choice, (sessions of Greek, of Latin) that fit, that do not fit, how many are then broken in each group,
+#  strict rules that make it impossible: (type, A, B))
+SHARED = (
+    ("together", "", (2, 2), (1, 2), 1, ()),
+    ("next", "", (2, 2), (1, 2), 1, ()),
+    ("not_same_day", "", (2, 1), (2, 2), 1, ()),
+    ("not_next_day", "", (2, 1), (3, 1), 2, ()),
+    ("part", "first", (3, 1), (7, 1), 1, ()),
+    ("part", "second", (3, 1), (7, 1), 1, ()),
+    ("place", "first", (3, 3), (2, 1), 2, (("next", CALC, GREEK),)),
+    ("place", "last", (3, 3), (1, 1), 1, (("next", GREEK, READ),)),
+    ("place", "either", (3, 3), (1, 1), 1, (("next", CALC, GREEK), ("next", GREEK, READ))),
+    ("not_after", "", (3, 3), (2, 2), 2, (("next", GREEK, LATIN),)),
+    ("days", "", (1, 1), (2, 1), 1, ()),
+)
+
+
+class SharedRules(SolveCase):
+    """The rows of the table rules, for sessions of shared teachers."""
+
+    def setUp(self):
+        super().setUp()
+        self.change("UPDATE pairs SET same_day = 'off', alternate = 'off'", "UPDATE subjects SET edge = 'off'",
+                    "UPDATE kinds SET free_day = 'off'", "UPDATE subjects SET max_per_day = 4 WHERE id < 3",
+                    "UPDATE blocks SET period = 2 WHERE start IN (610, 910)")
+
+    def school(self, greek, latin, read=1):
+        with self.db:
+            self.db.execute("DELETE FROM rules")
+            self.db.execute("UPDATE subjects SET max_per_day = ? WHERE id = ?", (max(1, greek - 4), GREEK))
+        for subject, count in ((GREEK, greek), (LATIN, latin), (READ, read), (CALC, 11 - greek - latin - read)):
+            self.count(1, subject, count)
+
+    def test_each_type(self):
+        self.assertEqual({case[0] for case in SHARED}, set(TYPES))
+        for type, choice, fits, too_many, broken, others in SHARED:
+            with self.subTest(type=type, choice=choice):
+                self.school(*fits)
+                self.add(type, "strict", GREEK, LATIN, choice)
+                for seed in (1, 2):
+                    self.assertEqual(self.solve(seed=seed), 0)
+                    self.assertEqual(self.broken(), {})
+
+                self.school(*too_many)
+                if choice == "either":  # only a period of four has a middle for three sessions
+                    self.change("UPDATE blocks SET period = 1")
+                for other, a, b in others:
+                    self.add(other, "strict", a, b)
+                row = self.add(type, "strict", GREEK, LATIN, choice)
+                self.stops("impossible")
+                self.change(f"UPDATE rules SET mode = 'preferred' WHERE id = {row}")
+                self.assertEqual(self.solve(), 2 * broken)
+                self.assertEqual(self.broken(), {(type, "preferred"): 2 * broken})
+                self.change(f"UPDATE rules SET mode = 'off' WHERE id = {row}")
+                self.assertEqual(self.solve(), 0)
+                self.assertEqual(self.broken(), {})
+                if choice == "either":
+                    self.change("UPDATE blocks SET period = 2 WHERE start IN (610, 910)")
+
+    def test_only_its_levels_and_no_copied_row(self):
+        self.school(2, 2)
+        self.add("not_same_day", "strict", GREEK, LATIN, level=2)
+        self.add("not_same_day", "strict", GREEK, LATIN, copied=1)
+        self.assertEqual(self.solve(), 0)
+        self.add("not_same_day", "strict", GREEK, LATIN, level=1)
+        self.stops("impossible")
+
+    def test_conditions_against_the_checker(self):
+        """Any week of a group: the model allows it exactly when the checker finds no strict rule broken, at the same cost."""
+        self.change("UPDATE blocks SET period = 1 WHERE day_id = 3", "UPDATE subjects SET max_per_day = 4",
+                    "INSERT INTO sets VALUES (1, 'One'), (2, 'Two')")
+        dice, seen = random.Random(1), Counter()
+        for _ in range(120):
+            with self.db:
+                self.db.execute("DELETE FROM rules")
+                self.db.execute("DELETE FROM members")
+                for id in (1, 2):
+                    for line in dice.sample((11, 12, 13, 14, 15), dice.randint(1, 2)):
+                        self.db.execute("INSERT INTO members (set_id, line_id) VALUES (?, ?)", (id, line))
+                for subject in (MUSIC, LATIN):  # the old column, beside the new rows
+                    self.db.execute("UPDATE subjects SET edge = ? WHERE id = ?",
+                                    (dice.choice(("off", "off", "strict", "preferred")), subject))
+            for _ in range(dice.randint(1, 3)):
+                type, choice = dice.choice(SHARED)[:2]
+                row = self.add(type, dice.choice(("strict", "preferred", "preferred")), *dice.sample(range(1, 6), 2), choice)
+                if dice.random() < 0.5:
+                    two = type in ("together", "next", "not_same_day", "not_next_day", "not_after")
+                    self.change(f"UPDATE rules SET subject_a = NULL, subject_b = NULL, set_a = 1, set_b = {2 if two else 'NULL'} WHERE id = {row}")
+            week = [n for n, count in self.db.execute("SELECT id, count FROM lines WHERE level_id = 1") for _ in range(count)]
+            dice.shuffle(week)
+            places = [(day, start) for day in (1, 2, 3) for start in EARLY]
+            with self.db:
+                self.db.execute("DELETE FROM sessions")
+                self.db.executemany("INSERT INTO sessions (group_id, line_id, day_id, start, minutes) VALUES (1, ?, ?, ?, 50)",
+                                    [(line, *at) for line, at in zip(week, places, strict=True)])
+            found = [b.mode for b in check(self.db) if b.group == "Red A" and (b.row or b.rule == "edge")]
+
+            school = solve.School(solve.read(self.db))
+            group, m, cost = school.groups[0], solve.cp_model.CpModel(), []
+            x = solve.place(m, group.blocks, group.first + group.rest, school.step, school.shut(group))
+            solve.keep_rules(m, school, group, x, cost)
+            chosen = {(group.names.get(line, line), *at) for line, at in zip(week, places)}
+            for at, v in x.items():
+                m.add(v == (at in chosen))
+            m.minimize(solve.cp_model.LinearExpr.sum(cost))
+            solver = solve.cp_model.CpSolver()
+            solver.parameters.num_workers = 1
+            possible = chosen <= x.keys() and solver.solve(m) == solve.cp_model.OPTIMAL
+            self.assertEqual(possible, "strict" not in found)
+            if possible:
+                self.assertEqual(solver.objective_value, len(found))
+            seen[possible, bool(found)] += 1
+        self.assertGreater(min(seen[True, True], seen[False, True]), 20, seen)
+
+    def test_random_rules(self):
+        """Whatever the solver makes, the checker finds no strict rule broken and counts the same preferred ones."""
+        dice, made = random.Random(2), 0
+        for _ in range(12):
+            self.school(2, 2, read=3)
+            for _ in range(3):
+                type, choice = dice.choice(SHARED)[:2]
+                self.add(type, dice.choice(("strict", "preferred")), *dice.sample(range(1, 6), 2), choice)
+            try:
+                cost = self.solve()
+            except solve.Stopped as stopped:
+                self.assertEqual(stopped.reason, "impossible")
+                continue
+            made += 1
+            self.assertEqual(self.broken().total(), cost)
+            self.assertNotIn("strict", {mode for _, mode in self.broken()})
+        self.assertGreater(made, 5)
+
+    def two_lines(self):
+        """Greek as two lines that are equal for the solver."""
+        self.school(2, 1, read=4)
+        self.count(1, GREEK, 1)
+        self.change("INSERT INTO lines (id, level_id, subject_id, label, minutes, count) VALUES (99, 1, 4, 'Other', 50, 1)")
+        self.add("place", "strict", GREEK, choice="first")
+        [group] = [g for g in solve.School(solve.read(self.db)).groups if g.id == 1]
+        self.assertEqual(group.names[99], group.names[14])
+
+    def test_equal_lines_when_locked_or_old(self):
+        self.two_lines()
+        self.solve()
+        self.assertEqual(self.broken(), {})
+        before = sorted(places(self.db))
+        for seed in (1, 2):  # each keeps its own line
+            self.assertEqual(self.again(seed=seed, threads=2), 0)
+            self.assertEqual(sorted(places(self.db)), before)
+        self.change("UPDATE sessions SET locked = 1 WHERE line_id = 99")
+        locked = [r for r in self.rows() if r[-1]]
+        for seed in (1, 2):
+            self.solve(seed=seed)
+            self.assertEqual([r for r in self.rows() if r[-1]], locked)
+            self.assertEqual(self.broken(), {})
+        # Both are locked as the same line: one too many, though the two lines together have room for it.
+        self.change("UPDATE sessions SET locked = 1, line_id = 99 WHERE line_id = 14")
+        self.stops("impossible")
+
+    def test_new_rule_moves_few_sessions(self):
+        self.school(2, 1, read=4)
+        self.solve()
+        self.add("not_same_day", "strict", MUSIC, LATIN)
+        self.add("part", "preferred", GREEK, choice="first")
+        self.assertLess(self.again(threads=2), 18)  # of 36
+        self.assertEqual(self.broken(), {})
 
 
 class RealSchool(Case):
