@@ -81,6 +81,7 @@ IN_USE = {
                   "لا يمكن حذف هذه المادة لأن لها حصصا في بعض المستويات. احذف هذه الحصص أولا.")],
     "days": [("blocks", "day_id", "لا يمكن حذف هذا اليوم لأن له أوقات دراسة. أوقف الدراسة فيه بدلا من حذفه."),
              ("teachers", "free_day_id", "لا يمكن حذف هذا اليوم لأنه يوم راحة لبعض الأساتذة. غيّر يوم راحتهم أولا."),
+             ("rule_days", "day_id", "لا يمكن حذف هذا اليوم لأن بعض القواعد تستعمله. غيّر هذه القواعد أولا."),
              ("sessions", "day_id", "لا يمكن حذف هذا اليوم لأن فيه حصصا في التوقيت الحالي. أوقف الدراسة فيه بدلا من حذفه.")],
 }
 
@@ -308,6 +309,7 @@ def remove_lines(con, where, ids):
     """The saved timetable keeps its sessions: their lines only leave the level. Returns how many lines are gone."""
     kept = con.execute(f"""UPDATE lines SET level_id = NULL
                            WHERE {where} AND level_id IS NOT NULL AND id IN (SELECT line_id FROM sessions)""", ids)
+    con.execute("DELETE FROM members WHERE line_id IN (SELECT id FROM lines WHERE level_id IS NULL)")
     return kept.rowcount + con.execute(f"DELETE FROM lines WHERE {where} AND level_id IS NOT NULL", ids).rowcount
 
 

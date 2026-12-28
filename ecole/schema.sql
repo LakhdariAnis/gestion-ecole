@@ -1,4 +1,4 @@
--- Schema version 13. Times are minutes from midnight. A mode is 'strict', 'preferred' or 'off'.
+-- Schema version 15. Times are minutes from midnight. A mode is 'strict', 'preferred' or 'off'.
 -- A foreign key without ON DELETE refuses to delete a row that is in use.
 
 -- The texts of the printed sheets, solver_seconds: the longest time of the solver, and morning: the mode of the rule
@@ -221,3 +221,78 @@ CREATE TABLE saved_links (
     group_title TEXT NOT NULL,
     teacher TEXT NOT NULL
 ) STRICT;
+
+-- Sets of sessions and the rules about them: sprint/rules.md says what each type means. Until step 405 the program still
+-- keeps the rules of subjects.edge, pairs, lines.morning and school.morning.
+CREATE TABLE sets (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE CHECK (trim(name) <> '')
+) STRICT;
+
+-- A member is a whole subject, also with the lines it gets later, or one line. A line that leaves its level leaves its sets.
+CREATE TABLE members (
+    id INTEGER PRIMARY KEY,
+    set_id INTEGER NOT NULL REFERENCES sets (id) ON DELETE CASCADE,
+    subject_id INTEGER REFERENCES subjects (id) ON DELETE CASCADE,
+    line_id INTEGER REFERENCES lines (id) ON DELETE CASCADE,
+    UNIQUE (set_id, subject_id),
+    UNIQUE (set_id, line_id),
+    CHECK ((subject_id IS NULL) <> (line_id IS NULL))
+) STRICT;
+
+-- A and B: a set, or a subject alone.
+-- choice: the part of the day ('part') or the place in the period ('place').
+-- all_levels 0: only for the levels in rule_levels; none there (he removed them): the rule does nothing.
+-- copied: made from the old columns, so never count it beside them. Step 405 makes these rows again and removes the column.
+CREATE TABLE rules (
+    id INTEGER PRIMARY KEY,
+    type TEXT NOT NULL CHECK (type IN ('together', 'next', 'not_same_day', 'not_next_day', 'part', 'place', 'not_after', 'days')),
+    mode TEXT NOT NULL CHECK (mode IN ('strict', 'preferred', 'off')),
+    set_a INTEGER REFERENCES sets (id) ON DELETE CASCADE,
+    subject_a INTEGER REFERENCES subjects (id) ON DELETE CASCADE,
+    set_b INTEGER REFERENCES sets (id) ON DELETE CASCADE,
+    subject_b INTEGER REFERENCES subjects (id) ON DELETE CASCADE,
+    choice TEXT NOT NULL DEFAULT '',
+    all_levels INTEGER NOT NULL DEFAULT 1 CHECK (all_levels IN (0, 1)),
+    copied INTEGER NOT NULL DEFAULT 0 CHECK (copied IN (0, 1)),
+    CHECK ((set_a IS NULL) <> (subject_a IS NULL)),
+    CHECK (CASE WHEN type IN ('together', 'next', 'not_same_day', 'not_after') THEN (set_b IS NULL) <> (subject_b IS NULL)
+                WHEN type = 'not_next_day' THEN set_b IS NULL OR subject_b IS NULL
+                ELSE set_b IS NULL AND subject_b IS NULL END),
+    CHECK (CASE type WHEN 'part' THEN choice IN ('first', 'second')
+                     WHEN 'place' THEN choice IN ('first', 'last', 'either') ELSE choice = '' END),
+    CHECK (set_a <> set_b),
+    CHECK (subject_a <> subject_b)
+) STRICT;
+
+CREATE TABLE rule_levels (
+    rule_id INTEGER NOT NULL REFERENCES rules (id) ON DELETE CASCADE,
+    level_id INTEGER NOT NULL REFERENCES levels (id) ON DELETE CASCADE,
+    PRIMARY KEY (rule_id, level_id)
+) STRICT;
+
+-- The days of a rule of the type 'days'.
+CREATE TABLE rule_days (
+    rule_id INTEGER NOT NULL REFERENCES rules (id) ON DELETE CASCADE,
+    day_id INTEGER NOT NULL REFERENCES days (id),
+    PRIMARY KEY (rule_id, day_id)
+) STRICT;
+
+CREATE TRIGGER rule_levels_insert BEFORE INSERT ON rule_levels
+WHEN (SELECT all_levels FROM rules WHERE id = NEW.rule_id)
+BEGIN
+    SELECT RAISE(ABORT, 'the rule is for all levels');
+END;
+
+CREATE TRIGGER rule_days_insert BEFORE INSERT ON rule_days
+WHEN (SELECT type FROM rules WHERE id = NEW.rule_id) <> 'days'
+BEGIN
+    SELECT RAISE(ABORT, 'a rule of this type has no days');
+END;
+
+CREATE TRIGGER rules_update BEFORE UPDATE ON rules
+WHEN NEW.all_levels AND EXISTS (SELECT 1 FROM rule_levels WHERE rule_id = OLD.id)
+  OR NEW.type <> 'days' AND EXISTS (SELECT 1 FROM rule_days WHERE rule_id = OLD.id)
+BEGIN
+    SELECT RAISE(ABORT, 'the rule still has levels or days');
+END;

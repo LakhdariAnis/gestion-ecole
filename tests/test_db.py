@@ -12,6 +12,11 @@ MINUTES = [21 * 60, 21 * 60, 21 * 60, 22 * 60 + 30, 22 * 60 + 30]
 SESSIONS = [29, 30, 29, 32, 30]
 
 
+START = [("part", "preferred", db.HARD, None, "first"),
+         *(("place", "strict", subject, None, "either") for subject in (9, 10, 11)),
+         ("not_same_day", "strict", 10, 11, ""), ("not_next_day", "preferred", 10, 11, "")]
+
+
 class Case(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -28,6 +33,20 @@ class Case(unittest.TestCase):
 
     def one(self, sql, *args):
         return self.db.execute(sql, args).fetchone()[0]
+
+    def drop_rules(self):
+        """The tables of version 15 did not exist before."""
+        for table in ("members", "rule_levels", "rule_days", "rules", "sets"):
+            self.db.execute(f"DROP TABLE {table}")
+
+    def rules(self):
+        """The rows made from the old columns: (type, mode, A, B, choice), a set as its name."""
+        return [tuple(row) for row in self.db.execute("""
+            SELECT r.type, r.mode, coalesce(s.name, r.subject_a), r.subject_b, r.choice FROM rules r
+            LEFT JOIN sets s ON s.id = r.set_a WHERE copied AND all_levels AND set_b IS NULL ORDER BY r.id""")]
+
+    def members(self, column="line_id"):
+        return [row[0] for row in self.db.execute(f"SELECT {column} FROM members WHERE {column} ORDER BY 1")]
 
     def refused(self, sql, *args):
         with self.assertRaises(sqlite3.IntegrityError, msg=sql):
@@ -103,6 +122,7 @@ class File(Case):
         self.assertRaises(db.Newer, db.connect)
 
     def test_file_of_version_1_opens_and_keeps_its_data(self):
+        self.drop_rules()
         self.db.execute("DROP TABLE busy")  # of version 12
         for table in ("saved_sessions", "saved_links", "saved"):  # of version 10
             self.db.execute(f"DROP TABLE {table}")
@@ -133,10 +153,69 @@ class File(Case):
         self.assertEqual(self.one("SELECT count(*) FROM kinds WHERE words <> ''"), 4)
         self.assertEqual(self.one("SELECT group_concat(id) FROM kinds WHERE free_afternoon = 'preferred'"), "1")
         self.assertEqual(self.one("SELECT group_concat(id) FROM kinds WHERE no_holes = 'preferred'"), "2,3,4")
+        self.assertEqual(self.rules(), START)
+        self.assertEqual(self.members(), [])  # version 1 knew no hard sessions
+
+    def test_new_file_has_the_rules_of_today(self):
+        self.assertEqual(self.rules(), START)
+        self.assertEqual(self.members(), [r[0] for r in self.db.execute("SELECT id FROM lines WHERE morning ORDER BY id")])
+        self.assertGreater(len(self.members()), 10)
+
+    def upgraded_from_14(self, *changes):
+        """The school after these changes in version 0.4.0. Nothing else may differ, and there is a copy."""
+        self.drop_rules()
+        for sql in changes:
+            self.db.execute(sql)
+        self.db.commit()
+        self.db.execute("PRAGMA user_version = 14")
+        old = self.dump()
+        self.db.close()
+        self.db = self.open()
+        self.assertEqual(self.one("PRAGMA user_version"), db.VERSION)
+        copy, = (db.path().parent / "copies").iterdir()
+        with closing(sqlite3.connect(copy)) as con:
+            self.assertEqual(list(con.iterdump()), old)
+        self.assertLessEqual(set(old), set(self.dump()))
+        self.assertEqual(self.db.execute("PRAGMA foreign_key_check").fetchall(), [])
+
+    def test_file_of_version_14_has_the_same_tables(self):
+        new = self.dump()
+        self.upgraded_from_14()
+        self.assertEqual(sorted(self.dump()), sorted(new))
+
+    def test_file_of_version_14_with_changed_rules(self):
+        self.upgraded_from_14(
+            "UPDATE school SET value = 'strict' WHERE key = 'morning'",
+            "UPDATE lines SET morning = id IN (3, 5)", "UPDATE lines SET level_id = NULL WHERE id = 5",
+            "UPDATE subjects SET edge = 'off' WHERE id = 9", "UPDATE subjects SET edge = 'preferred' WHERE id = 10",
+            "UPDATE subjects SET edge = 'off', edge_rule = 0 WHERE id = 11", "UPDATE subjects SET edge = 'strict' WHERE id = 3",
+            "UPDATE pairs SET same_day = 'off'",
+            "INSERT INTO pairs (subject_a, subject_b, same_day, alternate) VALUES (6, 7, 'preferred', 'off')")
+        self.assertEqual(self.members(), [3])  # the line 5 is no longer in a level
+        self.assertEqual(self.rules(), [
+            ("part", "strict", db.HARD, None, "first"),
+            ("place", "strict", 3, None, "either"), ("place", "off", 9, None, "either"), ("place", "preferred", 10, None, "either"),
+            ("not_same_day", "off", 10, 11, ""), ("not_same_day", "preferred", 6, 7, ""),
+            ("not_next_day", "preferred", 10, 11, ""), ("not_next_day", "off", 6, 7, "")])
+
+    def test_a_subject_in_two_pairs_alternates_once(self):
+        def alternate():
+            return [rule[1:4] for rule in self.rules() if rule[0] == "not_next_day"]
+
+        # All five levels have the subjects 1, 2, 3; the pair 10, 11 is there from the beginning.
+        self.upgraded_from_14(
+            "INSERT INTO pairs (subject_a, subject_b, alternate) VALUES (1, 2, 'preferred'), (2, 3, 'strict'), (1, 3, 'preferred')")
+        self.assertEqual(alternate(), [("strict", 2, 3), ("preferred", 10, 11), ("preferred", 1, None)])
+
+    def test_a_subject_in_two_pairs_of_other_levels_loses_no_rule(self):
+        self.upgraded_from_14("DELETE FROM pairs", "DELETE FROM lines WHERE subject_id = 2 AND level_id <> 1",
+                              "INSERT INTO pairs (subject_a, subject_b, alternate) VALUES (1, 2, 'strict'), (1, 3, 'strict')")
+        self.assertEqual([rule[1:4] for rule in self.rules() if rule[0] == "not_next_day"], [("strict", 1, 2), ("strict", 1, 3)])
 
     def test_file_of_version_8_opens_and_keeps_its_data(self):
         self.db.execute("INSERT INTO kinds (name, homeroom) VALUES ('One group', 1), ('Several groups', 0)")
         new = self.dump()
+        self.drop_rules()
         self.db.execute("DROP TABLE busy")  # of version 12
         for table in ("saved_sessions", "saved_links", "saved"):  # of version 10
             self.db.execute(f"DROP TABLE {table}")
@@ -158,6 +237,7 @@ class File(Case):
                 f"SELECT m.name, p.* FROM sqlite_master m, pragma_{pragma}(m.name) p"))
 
         new = columns()
+        self.drop_rules()
         self.db.execute("DROP TABLE busy")  # of version 12
         for table in ("saved_sessions", "saved_links", "saved"):  # of version 10
             self.db.execute(f"DROP TABLE {table}")
@@ -174,6 +254,7 @@ class File(Case):
 
     def test_file_of_version_11_opens_and_keeps_its_data(self):
         new = self.dump()
+        self.drop_rules()
         self.db.execute("DROP TABLE busy")
         self.db.commit()
         self.db.execute("PRAGMA user_version = 11")
@@ -188,6 +269,7 @@ class File(Case):
 
     def test_file_of_version_12_opens_and_keeps_its_data(self):
         new = self.dump()
+        self.drop_rules()
         self.db.execute("DELETE FROM school WHERE key = 'morning'")
         self.db.commit()
         self.db.execute("PRAGMA user_version = 12")
@@ -202,6 +284,7 @@ class File(Case):
 
     def test_file_of_version_13_opens_and_keeps_its_data(self):
         new = self.dump()
+        self.drop_rules()
         self.db.execute("DELETE FROM school WHERE key LIKE 'word_%'")
         self.db.commit()
         self.db.execute("PRAGMA user_version = 13")
@@ -252,6 +335,63 @@ class Checks(Case):
 
     def test_a_pair_exists_once(self):
         self.refused("INSERT INTO pairs (subject_a, subject_b) SELECT subject_b, subject_a FROM pairs")
+
+    def test_rules(self):
+        def add(type="place", mode="strict", a=1, b=None, choice="", **more):
+            row = {"type": type, "mode": mode, "subject_a": a, "subject_b": b, "choice": choice} | more
+            return f"INSERT INTO rules ({', '.join(row)}) VALUES ({', '.join('?' * len(row))})", *row.values()
+
+        def taken(sql, *args):
+            self.db.execute(sql, args)
+
+        self.db.execute("INSERT INTO sets (id, name) VALUES (7, 'Set')")
+        for type in ("together", "next", "not_same_day", "not_after"):
+            taken(*add(type, b=2))
+            self.refused(*add(type))  # without B
+            self.refused(*add(type, b=2, set_b=7))
+            self.refused(*add(type, b=1))  # about itself
+            self.refused(*add(type, b=2, choice="first"))
+        for type, choices in (("part", ("first", "second")), ("place", ("first", "last", "either")), ("days", ("",)), ("not_next_day", ("",))):
+            for choice in choices:
+                taken(*add(type, choice=choice))
+            self.refused(*add(type, choice="middle"))
+            if type != "not_next_day":
+                self.refused(*add(type, choice=choices[0], b=2))
+        self.refused(*add("part"))  # without a choice
+        self.refused(*add("part", choice="last"))
+        self.refused(*add("days", mode="maybe"))
+        self.refused(*add("sometimes"))
+        self.refused(*add("days", a=None))
+        self.refused(*add("days", set_a=7))
+        self.refused(*add("days", a=99))
+        self.refused(*add("next", a=None, set_a=7, set_b=7))
+
+    def test_days_and_levels_of_a_rule(self):
+        add = "INSERT INTO rules (id, type, mode, subject_a, choice, all_levels) VALUES (?, ?, 'strict', 1, ?, ?)"
+        self.db.executemany(add, [(101, "days", "", 1), (102, "place", "last", 0)])
+        self.db.execute("INSERT INTO rule_days VALUES (101, 5)")
+        self.db.execute("INSERT INTO rule_levels VALUES (102, 1)")
+        self.refused("INSERT INTO rule_days VALUES (102, 5)")  # this type has no days
+        self.refused("INSERT INTO rule_levels VALUES (101, 1)")  # for all levels
+        self.refused("UPDATE rules SET type = 'not_next_day' WHERE id = 101")
+        self.refused("UPDATE rules SET all_levels = 1 WHERE id = 102")
+        self.db.execute("UPDATE rules SET mode = 'off'")
+        self.refused("DELETE FROM days WHERE id = 5")
+
+    def test_members(self):
+        self.db.execute("INSERT INTO sets (id, name) VALUES (7, 'Set')")
+        self.refused("INSERT INTO sets (name) VALUES ('Set')")
+        self.refused("INSERT INTO sets (name) VALUES (' ')")
+        self.db.execute("INSERT INTO members (set_id, subject_id) VALUES (7, 1)")
+        self.db.execute("INSERT INTO members (set_id, line_id) VALUES (7, 1)")
+        self.refused("INSERT INTO members (set_id, subject_id) VALUES (7, 1)")
+        self.refused("INSERT INTO members (set_id, line_id) VALUES (7, 1)")
+        self.refused("INSERT INTO members (set_id, subject_id, line_id) VALUES (7, 2, 2)")
+        self.refused("INSERT INTO members (set_id) VALUES (7)")
+        self.db.execute("INSERT INTO rules (type, mode, set_a) VALUES ('days', 'strict', 7)")
+        self.db.execute("DELETE FROM sets WHERE id = 7")
+        self.assertEqual(self.one("SELECT count(*) FROM rules WHERE type = 'days'"), 0)
+        self.assertEqual(self.one("SELECT count(*) FROM members WHERE set_id = 7"), 0)
 
     def test_link_needs_a_teacher_of_that_kind(self):
         sport, french = (r["id"] for r in self.db.execute("SELECT id FROM kinds WHERE NOT homeroom ORDER BY id LIMIT 2"))

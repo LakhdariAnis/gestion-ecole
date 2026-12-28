@@ -93,7 +93,7 @@ def _shift(name, total, time, used):
 
 
 def _add_level(con, body, sure):
-    """A new level, last, as a copy of another one: its lines, its times and its switch. Returns its id."""
+    """A new level, last, as a copy of another one: its lines, its times, its switch and its rules. Returns its id."""
     values = api.cleaned(body, ("name", "like"))
     like = values.get("like")
     if like is not None:
@@ -102,6 +102,7 @@ def _add_level(con, body, sure):
                           coalesce((SELECT has_timetable FROM levels WHERE id = ?), 1) FROM levels RETURNING id""",
                        [values.get("name"), like]).fetchone()
     _copy_lines(con, like, new)
+    con.execute("INSERT INTO rule_levels SELECT rule_id, ? FROM rule_levels WHERE level_id = ?", [new, like])
     con.execute("""INSERT INTO blocks (level_id, shift_id, day_id, period, start, end)
                    SELECT ?, shift_id, day_id, period, start, end FROM blocks WHERE level_id = ? ORDER BY id""", [new, like])
     return new
@@ -122,9 +123,12 @@ def _copy(con, body, sure):
 
 
 def _copy_lines(con, source, target):
-    con.execute("""INSERT INTO lines (level_id, subject_id, label, minutes, count, morning)
-                   SELECT ?, subject_id, label, minutes, count, morning FROM lines WHERE level_id = ? ORDER BY id""",
-                [target, source])
+    """The copies are in the same sets of sessions."""
+    for id, *line in con.execute("""SELECT id, subject_id, label, minutes, count, morning FROM lines
+                                    WHERE level_id = ? ORDER BY id""", [source]).fetchall():
+        new, = con.execute("""INSERT INTO lines (level_id, subject_id, label, minutes, count, morning)
+                              VALUES (?, ?, ?, ?, ?, ?) RETURNING id""", [target, *line]).fetchone()
+        con.execute("INSERT INTO members (set_id, line_id) SELECT set_id, ? FROM members WHERE line_id = ? ORDER BY id", [new, id])
 
 
 def order(con, table, body):

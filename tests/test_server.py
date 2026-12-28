@@ -105,7 +105,7 @@ class Data(Web):
             self.assertEqual(self.one(f"SELECT count(*) FROM {table}"), before)
 
     def test_every_use_in_the_schema_has_a_sentence(self):
-        uses = {(key["table"], table, key["from"]) for table in (*api.TABLES, "sessions")
+        uses = {(key["table"], table, key["from"]) for table in (*api.TABLES, "sessions", "rule_days")
                 for key in self.db.execute(f"PRAGMA foreign_key_list({table})") if key["on_delete"] != "CASCADE"}
         # A link needs a teacher of its type, so the sentence about the teachers comes first.
         uses -= {("kinds", "links", "kind_id"), ("teachers", "links", "kind_id")}

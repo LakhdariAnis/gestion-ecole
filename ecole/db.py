@@ -10,8 +10,9 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-VERSION = 14
+VERSION = 15
 MAIN = {"school", "groups", "lines", "sessions"}  # tables that a file of every version has
+HARD = "الحصص الصعبة"  # the set of the lines with `morning`
 KEPT = 30  # copies, and the newest one of each month
 COPY = re.compile(r"ecole-(\d{4}-\d\d)-\d\d-\d{6}-([a-z0-9-]+)\.db")
 
@@ -146,6 +147,7 @@ def _create(db):
         for table, rows in json.loads((HERE / "seed.json").read_text(encoding="utf-8")).items():
             for row in rows:
                 _insert(db, table, row)
+        _copy_rules(db)
         db.execute(f"PRAGMA user_version = {VERSION}")
     db.execute("COMMIT")
 
@@ -242,7 +244,97 @@ def _upgrade(db, first=copy):
             if row["key"].startswith("word_"):
                 db.execute("INSERT OR IGNORE INTO school VALUES (?, ?)", [row["key"], row["value"]])
         db.execute("PRAGMA user_version = 14")
+    if _version(db) == 14:
+        db.execute("""CREATE TABLE sets (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE CHECK (trim(name) <> '')
+) STRICT""")
+        db.execute("""CREATE TABLE members (
+    id INTEGER PRIMARY KEY,
+    set_id INTEGER NOT NULL REFERENCES sets (id) ON DELETE CASCADE,
+    subject_id INTEGER REFERENCES subjects (id) ON DELETE CASCADE,
+    line_id INTEGER REFERENCES lines (id) ON DELETE CASCADE,
+    UNIQUE (set_id, subject_id),
+    UNIQUE (set_id, line_id),
+    CHECK ((subject_id IS NULL) <> (line_id IS NULL))
+) STRICT""")
+        db.execute("""CREATE TABLE rules (
+    id INTEGER PRIMARY KEY,
+    type TEXT NOT NULL CHECK (type IN ('together', 'next', 'not_same_day', 'not_next_day', 'part', 'place', 'not_after', 'days')),
+    mode TEXT NOT NULL CHECK (mode IN ('strict', 'preferred', 'off')),
+    set_a INTEGER REFERENCES sets (id) ON DELETE CASCADE,
+    subject_a INTEGER REFERENCES subjects (id) ON DELETE CASCADE,
+    set_b INTEGER REFERENCES sets (id) ON DELETE CASCADE,
+    subject_b INTEGER REFERENCES subjects (id) ON DELETE CASCADE,
+    choice TEXT NOT NULL DEFAULT '',
+    all_levels INTEGER NOT NULL DEFAULT 1 CHECK (all_levels IN (0, 1)),
+    copied INTEGER NOT NULL DEFAULT 0 CHECK (copied IN (0, 1)),
+    CHECK ((set_a IS NULL) <> (subject_a IS NULL)),
+    CHECK (CASE WHEN type IN ('together', 'next', 'not_same_day', 'not_after') THEN (set_b IS NULL) <> (subject_b IS NULL)
+                WHEN type = 'not_next_day' THEN set_b IS NULL OR subject_b IS NULL
+                ELSE set_b IS NULL AND subject_b IS NULL END),
+    CHECK (CASE type WHEN 'part' THEN choice IN ('first', 'second')
+                     WHEN 'place' THEN choice IN ('first', 'last', 'either') ELSE choice = '' END),
+    CHECK (set_a <> set_b),
+    CHECK (subject_a <> subject_b)
+) STRICT""")
+        db.execute("""CREATE TABLE rule_levels (
+    rule_id INTEGER NOT NULL REFERENCES rules (id) ON DELETE CASCADE,
+    level_id INTEGER NOT NULL REFERENCES levels (id) ON DELETE CASCADE,
+    PRIMARY KEY (rule_id, level_id)
+) STRICT""")
+        db.execute("""CREATE TABLE rule_days (
+    rule_id INTEGER NOT NULL REFERENCES rules (id) ON DELETE CASCADE,
+    day_id INTEGER NOT NULL REFERENCES days (id),
+    PRIMARY KEY (rule_id, day_id)
+) STRICT""")
+        db.execute("""CREATE TRIGGER rule_levels_insert BEFORE INSERT ON rule_levels
+WHEN (SELECT all_levels FROM rules WHERE id = NEW.rule_id)
+BEGIN
+    SELECT RAISE(ABORT, 'the rule is for all levels');
+END""")
+        db.execute("""CREATE TRIGGER rule_days_insert BEFORE INSERT ON rule_days
+WHEN (SELECT type FROM rules WHERE id = NEW.rule_id) <> 'days'
+BEGIN
+    SELECT RAISE(ABORT, 'a rule of this type has no days');
+END""")
+        db.execute("""CREATE TRIGGER rules_update BEFORE UPDATE ON rules
+WHEN NEW.all_levels AND EXISTS (SELECT 1 FROM rule_levels WHERE rule_id = OLD.id)
+  OR NEW.type <> 'days' AND EXISTS (SELECT 1 FROM rule_days WHERE rule_id = OLD.id)
+BEGIN
+    SELECT RAISE(ABORT, 'the rule still has levels or days');
+END""")
+        _copy_rules(db)
+        db.execute("PRAGMA user_version = 15")
     db.execute("COMMIT")
+
+
+def _copy_rules(db):
+    """The rules of subjects.edge, pairs, lines.morning and school.morning as rows of the table rules, off or not."""
+    add = "INSERT INTO rules (type, mode, set_a, subject_a, subject_b, choice, copied) VALUES (?, ?, ?, ?, ?, ?, 1)"
+    hard, = db.execute("INSERT INTO sets (name) VALUES (?) RETURNING id", [HARD]).fetchone()
+    db.execute("INSERT INTO members (set_id, line_id) SELECT ?, id FROM lines WHERE morning AND level_id ORDER BY id", [hard])
+    mode = db.execute("SELECT value FROM school WHERE key = 'morning'").fetchone()
+    db.execute(add, ["part", mode[0] if mode else "preferred", hard, None, None, "first"])
+    for id, edge in db.execute("SELECT id, edge FROM subjects WHERE edge_rule OR edge <> 'off' ORDER BY id").fetchall():
+        db.execute(add, ["place", edge, None, id, None, "either"])
+    pairs = db.execute("SELECT subject_a, subject_b, same_day, alternate FROM pairs ORDER BY id").fetchall()
+    for a, b, mode, _ in pairs:
+        db.execute(add, ["not_same_day", mode, None, a, b, ""])
+    # Until now a subject in several pairs counted once, with its strictest mode: the first rule has it, the others do not.
+    # Except when they are about levels where the first one does nothing.
+    levels, kept = {}, {}
+    for level, subject in db.execute("SELECT level_id, subject_id FROM lines WHERE level_id"):
+        levels.setdefault(subject, set()).add(level)
+    for a, b, _, mode in sorted(pairs, key=lambda pair: ("strict", "preferred", "off").index(pair[3])):
+        left = [a, b]
+        if mode != "off":
+            here = levels.get(a, set()) & levels.get(b, set())
+            left = [s for s in left if s not in kept or not here <= kept[s]]
+            for s in left:
+                kept.setdefault(s, set()).update(here)
+        if left:
+            db.execute(add, ["not_next_day", mode, None, left[0], left[1] if left[1:] else None, ""])
 
 
 def _insert(db, table, row):
