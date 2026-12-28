@@ -13,8 +13,8 @@ import traceback
 from collections import Counter
 from contextlib import closing
 
-from ecole import api, copies, db, reasons
-from ecole.check import check, empty_time
+from ecole import api, copies, db, reasons, wording
+from ecole.check import check, empty_time, kept, kept_by_teachers
 
 INPUT = ("days", "kinds", "subjects", "levels", "lines", "blocks", "groups", "teachers", "links", "busy",
          "sets", "members", "rules", "rule_levels", "rule_days")
@@ -44,19 +44,13 @@ RULES = {
     "free_afternoon": "{teacher}: بدون مساء فارغ في الأسبوع.",
     "busy": "{teacher}: له حصة مع {group} يوم {day} على {time}، وهو وقت لا يعمل فيه.",
     "chosen_day": "{teacher}: له حصص يوم {day}، وهو يوم الراحة الذي اخترته.",
-    # The rows of the table rules. detail: the session or the set, other: the other set.
-    "together": "{group}: {detail} يوم {day} على {time}، وليس قبلها في نفس اليوم حصة «{other}» خاصة بها.",
-    "next": "{group}: {detail} يوم {day} على {time}، وليست مباشرة بعد «{other}».",
-    "not_same_day": "{group}: «{detail}» و«{other}» في نفس اليوم ({day}).",
+    # The rows of the table rules: only the place, their own sentence follows.
+    "not_same_day": "{group}: يوم {day}.",
     "not_next_day": "{group}: «{detail}» يوم {day} وفي اليوم الذي قبله.",
-    "part_first": "{group}: {detail} يوم {day} على {time}، وليست في الفترة الأولى.",
-    "part_second": "{group}: {detail} يوم {day} على {time}، وهي في الفترة الأولى.",
-    "place_first": "{group}: {detail} يوم {day} على {time}، وليست في أول الفترة.",
-    "place_last": "{group}: {detail} يوم {day} على {time}، وليست في آخر الفترة.",
-    "place_either": "{group}: {detail} يوم {day} على {time}، وليست في أول الفترة أو آخرها.",
-    "not_after": "{group}: {detail} يوم {day} على {time}، وهي بعد «{other}» في نفس الفترة.",
-    "days": "{group}: {detail} يوم {day} على {time}، وهو ليس من الأيام المختارة لها.",
+    "row": "{group}: {detail} يوم {day} على {time}.",
 }
+AND_RULE = " القاعدة: {rule}."
+KEPT_OF = "محترمة {n} من {all}"
 
 
 class Stopped(Exception):
@@ -321,7 +315,8 @@ class Generator:
                 now = places(con)
                 free = con.execute("SELECT 1 FROM sessions WHERE NOT locked").fetchone() is not None
                 changes = _changes(con, self.base, now) if self.base and self.saved == now else None
-            is_right = groups > 0 and all(b.mode == "preferred" for b in broken)
+                is_right = groups > 0 and all(b.mode == "preferred" for b in broken)
+                wishes = _wishes(con, broken) if is_right else []
             found = [r for r in self.found if same and r not in checks]
             return {
                 "running": False,
@@ -329,7 +324,7 @@ class Generator:
                 "made": MADE.format(groups=api.counted(groups, "groups", groups == 2)) if is_right else None,
                 "exists": free,  # there is a timetable to change or to replace
                 "moved": changes if is_right else None,
-                "wishes": [sentence(b) for b in broken] if is_right else [],
+                "wishes": wishes,
                 "empty": _empty(empty) if is_right and empty else None,
                 "old": None if is_right or not groups else
                        api.rules_broken(broken) if api.only_school_rules(broken) else OLD,
@@ -357,14 +352,38 @@ def _empty(teachers):
         f"{name} ({api.hours(minutes)})" for name, minutes in left)) if left else NO_EMPTY
 
 
+def _wishes(con, broken):
+    """One line for each preferred rule, those that are not always kept first: its sentence, how often it is kept, and
+    where it is not."""
+    of_rows, by_teachers, found = kept(con, broken), kept_by_teachers(con, broken), []
+
+    def add(rule, counts, some):
+        if counts[1]:
+            found.append({"sentence": rule, "kept": KEPT_OF.format(n=counts[0], all=counts[1]), "places": [place(b) for b in some]})
+
+    for r in api.rules(con):
+        if r["mode"] == "preferred":
+            add(r["sentence"], of_rows.get(r["id"], (0, 0)), [b for b in broken if b.row == r["id"]])
+    kinds = {k["id"]: k["name"] for k in con.execute("SELECT id, name FROM kinds")}
+    for (rule, kind), counts in by_teachers.items():
+        add(wording.of_kind(rule, kinds[kind]) if kind else wording.BUSY, counts,
+            [b for b in broken if (b.rule, b.kind, b.mode) == (rule, kind, "preferred")])
+    return sorted(found, key=lambda wish: not wish["places"])
+
+
 def sentence(broken):
     """What the checker found, for the director."""
+    return place(broken) + (AND_RULE.format(rule=broken.text) if broken.text else "")
+
+
+def place(broken):
+    """The same, for who knows the rule."""
     rule = "chosen_day" if broken.rule == "free_day" and broken.day else broken.rule
-    if rule in ("part", "place"):
-        rule = f"{rule}_{broken.other}"
+    if broken.row and rule not in RULES:
+        rule = "row"
     return RULES[rule].format(group=broken.group, teacher=broken.teacher, day=broken.day,
                               time="" if broken.start is None else reasons.clock(broken.start),
-                              detail=broken.detail.replace(" + ", " و"), other=broken.other)
+                              detail=broken.detail.replace(" + ", " و"))
 
 
 def _shown(reason):

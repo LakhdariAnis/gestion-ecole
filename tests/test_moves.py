@@ -62,7 +62,7 @@ class Moves(Tiny, Web):
         calc = self.id(1, 1, 550)
         late = self.places(calc)[1, 610]
         self.assertEqual((late["grade"], late["force"]), ("no", True))
-        self.assertIn(generate.RULES["part_first"].format(group="Red A", detail="Calc", day="Uno", time="10:10"),
+        self.assertIn("Red A: Calc يوم Uno على 10:10. القاعدة: «الحصص الصعبة»: كل حصة في الفترة الأولى من اليوم.",
                       late["reasons"])
 
     def test_longer_day_is_a_warning(self):
@@ -75,7 +75,7 @@ class Moves(Tiny, Web):
     def test_strict_rule_is_forced_after_a_question(self):
         music = self.id(1, 3, 660)
         place = self.places(music)[3, 610]
-        sentence = "Red A: Music يوم Tre على 10:10، وليست في أول الفترة أو آخرها."
+        sentence = "Red A: Music يوم Tre على 10:10. القاعدة: «Music»: كل حصة في أول الفترة أو آخرها."
         self.assertEqual((place["grade"], place["force"], place["reasons"]), ("no", True, [sentence]))
         self.asks(moves.FORCE.format(reasons=sentence), "POST", "moves", self.body(music, 3, 610))
         sheets = self.call("GET", "sheets")[1]
@@ -89,7 +89,7 @@ class Moves(Tiny, Web):
     def test_a_row_of_the_rules(self):
         self.change("INSERT INTO rules (type, mode, subject_a, subject_b) VALUES ('next', 'strict', 2, 3)")
         music = self.id(1, 3, 660)  # directly after Read
-        sentence = "Red A: Music يوم Tre على 8:20، وليست مباشرة بعد «Read»."
+        sentence = "Red A: Music يوم Tre على 8:20. القاعدة: «Music»: كل حصة مباشرة بعد حصة من «Read» في نفس الفترة."
         place = self.places(music)[3, 500]
         self.assertEqual((place["grade"], place["force"], place["reasons"]), ("no", True, [sentence]))
         self.asks(moves.FORCE.format(reasons=sentence), "POST", "moves", self.body(music, 3, 500))

@@ -364,7 +364,7 @@ class Rows(Tiny):
                     "INSERT INTO members (set_id, subject_id, line_id) VALUES (1, 1, NULL), (1, NULL, 12), (2, 2, NULL), (2, 3, NULL)",
                     "INSERT INTO rules (type, mode, set_a, set_b) VALUES ('not_same_day', 'preferred', 1, 2)")
         self.week(1, ("CRGG", "RGMG", "CCGG"))
-        self.assertEqual([(b.day, b.start, b.detail, b.other) for b in self.found()], [("Due", 610, "One", "Two")])
-        self.assertEqual(sentence(self.found()[0]), "Red A: «One» و«Two» في نفس اليوم (Due).")
+        self.assertEqual([(b.day, b.start, b.detail) for b in self.found()], [("Due", 610, "One")])
+        self.assertEqual(sentence(self.found()[0]), "Red A: يوم Due. القاعدة: «One» و«Two»: لا تجتمع حصصهما في نفس اليوم.")
         self.week(3, ("CRGG", "GGGG", "GGGG"))  # line 12 is of the other level
         self.assertEqual([(b.day, b.start) for b in self.found()], [("Uno", 550)])
