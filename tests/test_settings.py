@@ -94,6 +94,125 @@ class Rules(Settings):
         self.assertEqual(len(self.rules()), 12)
 
 
+class Sets(Settings):
+    def sets(self):
+        return {row["name"]: row for row in self.ok("GET", "settings/sets")["rows"]}
+
+    def lines(self, subject, minutes, label=""):
+        return [row["id"] for row in self.db.execute(
+            "SELECT id FROM lines WHERE subject_id = ? AND minutes = ? AND label = ? ORDER BY id", [subject, minutes, label])]
+
+    def save(self, name, subjects=(), lines=(), **more):
+        return self.ok("POST", "settings/set", {"name": name, "subjects": [*subjects], "lines": [*lines], **more})["id"]
+
+    def rule(self, **values):
+        with self.db:
+            self.db.execute(f"INSERT INTO rules ({', '.join(values)}) VALUES ({', '.join('?' * len(values))})", [*values.values()])
+
+    def test_a_session_is_chosen_once_for_all_levels(self):
+        maths = next(s for s in self.ok("GET", "settings/sets")["subjects"] if s["id"] == 2)
+        self.assertEqual([s["name"] for s in maths["sessions"]], ["60 دقيقة", "30 دقيقة", "ألعاب رياضياتية 30 دقيقة"])
+        self.assertEqual(sorted(maths["sessions"][0]["lines"]), self.lines(2, 60))
+        self.assertEqual(len(self.lines(2, 60)), 5)
+
+    def test_make_and_change(self):
+        lesson = self.save(" درس  الرياضيات ", lines=self.lines(2, 60))
+        waking = self.save("مواد الإيقاظ", [SCIENCE, 6, 7])
+        found = self.sets()
+        self.assertEqual((found["درس الرياضيات"]["id"], found["درس الرياضيات"]["contents"]), (lesson, "الرياضيات: 60 دقيقة"))
+        self.assertEqual(found["مواد الإيقاظ"]["contents"], "التربية العلمية والتكنولوجية، التاريخ، الجغرافيا")
+        self.assertEqual((found["مواد الإيقاظ"]["rules"], found["مواد الإيقاظ"]["fixed"]), ("", False))
+        self.rule(type="together", mode="strict", set_a=lesson, set_b=waking)
+        self.assertEqual(self.save("الإيقاظ", [6], self.lines(2, 60) + self.lines(6, 30), id=waking), waking)
+        row = self.sets()["الإيقاظ"]
+        self.assertEqual(row["contents"], "التاريخ\nالرياضيات: 60 دقيقة")
+        self.assertEqual((row["subjects"], sorted(row["lines"])), ([6], self.lines(2, 60)))  # history is there once
+        self.assertEqual(row["rules"], "«الإيقاظ»: قبل كل حصة حصة خاصة بها من «درس الرياضيات» في نفس اليوم")
+        self.assertEqual(self.sets()["درس الرياضيات"]["rules"], row["rules"])
+
+    def test_all_sessions_are_the_subject(self):
+        self.save("x", lines=self.lines(6, 30) + self.lines(6, 45))
+        self.assertEqual((self.sets()["x"]["subjects"], self.sets()["x"]["lines"]), ([6], []))
+
+    def test_some_levels_only(self):
+        """The box of the page hours can choose a session in one level."""
+        first, *_ = lines = self.lines(3, 30)
+        self.save("x", lines=[first])
+        self.assertEqual(self.sets()["x"]["contents"], "التربية الإسلامية: 30 دقيقة (السنة الأولى)")
+        self.assertEqual(self.sets()["x"]["lines"], [first])
+        self.assertGreater(len(lines), 1)
+
+    def test_an_empty_set(self):
+        self.save("x")
+        self.assertEqual((self.sets()["x"]["contents"], self.sets()["x"]["subjects"]), ("", []))
+
+    def test_wrong_values(self):
+        id = self.save("x", [1])
+        removed = self.session()
+        with self.db:
+            self.db.execute("UPDATE lines SET level_id = NULL WHERE id = ?", [removed])
+        before = list(self.db.iterdump())
+        good = {"name": "y", "subjects": [1], "lines": []}
+        empty, taken = "الاسم فارغ. اكتب الاسم ثم احفظ من جديد.", "هذا الاسم موجود من قبل. اكتب اسما آخر."
+        for change, status, sentence in (
+                ({"name": "  "}, 409, empty), ({"name": None}, 409, empty), ({"name": "x"}, 409, taken), ({"name": ["y"]}, 400, api.INCOMPLETE),
+                ({"id": id, "name": db.HARD}, 409, taken), ({"id": 99}, 404, api.GONE), ({"id": [id]}, 400, api.INCOMPLETE),
+                ({"subjects": [99]}, 409, api.STALE), ({"lines": [9999]}, 409, api.STALE), ({"lines": [removed]}, 409, api.STALE),
+                ({"subjects": None}, 400, api.INCOMPLETE), ({"subjects": 1}, 400, api.INCOMPLETE), ({"lines": ["1"]}, 400, api.INCOMPLETE),
+                ({"lines": [True]}, 400, api.INCOMPLETE), ({"lines": [[1]]}, 400, api.INCOMPLETE), ({"other": 1}, 400, api.INCOMPLETE)):
+            with self.subTest(change):
+                self.refuses(status, sentence, "POST", "settings/set", good | change)
+        for body in (None, [], {}, "x", {"name": "y"}):
+            self.assertEqual(self.call("POST", "settings/set", body)[0], 400)
+        self.assertEqual(self.call("DELETE", "sets/99")[0], 404)
+        self.assertEqual(list(self.db.iterdump()), before)
+
+    def test_delete_names_the_rules(self):
+        free, used, both = self.save("a", [1]), self.save("b", [2]), self.save("c", [3])
+        self.asks("حذف مجموعة الحصص «a»؟ الحصص نفسها تبقى في المستويات.", "DELETE", f"sets/{free}")
+        self.rule(type="place", mode="strict", set_a=used, choice="last")
+        self.asks("حذف مجموعة الحصص «b»؟ الحصص نفسها تبقى في المستويات. تحذف معها القاعدة التي تستعملها:\n"
+                  "«b»: كل حصة في آخر الفترة", "DELETE", f"sets/{used}")
+        self.rule(type="place", mode="off", set_a=both, choice="first")
+        self.rule(type="not_after", mode="strict", subject_a=1, set_b=both)
+        self.asks("حذف مجموعة الحصص «c»؟ الحصص نفسها تبقى في المستويات. تحذف معها القواعد التي تستعملها:\n"
+                  "«c»: كل حصة في أول الفترة\n«c»: لا تأتي أي حصة بعد «اللغة العربية» في نفس الفترة", "DELETE", f"sets/{both}")
+        self.assertEqual([*self.sets()], [db.HARD])
+        self.assertEqual(len(self.rules()), 13)
+
+    def test_the_hard_sessions_keep_their_name(self):
+        row = self.sets()[db.HARD]
+        self.assertTrue(row["fixed"])
+        body = {"id": row["id"], "name": "x", "subjects": [], "lines": []}
+        self.refuses(409, api.KEEP_HARD, "POST", "settings/set", body)
+        self.refuses(409, api.KEEP_HARD, "PUT", f"sets/{row['id']}", {"name": "x"})
+        self.refuses(409, api.KEEP_HARD, "DELETE", f"sets/{row['id']}")
+        before = self.school()
+        self.save(db.HARD, row["subjects"], row["lines"], id=row["id"])
+        self.assertEqual(self.school(), before)
+        self.save(db.HARD, [SPORT], id=row["id"])
+        hard = {line["subject_id"] for line in self.ok("GET", "hours")["rows"] if line["hard"]}
+        self.assertEqual(hard, {SPORT})
+
+    def test_a_line_added_later(self):
+        self.save("x", lines=self.lines(6, 30))
+        self.save("some", lines=self.lines(6, 30)[:1])
+        new = self.ok("POST", "lines", {"level_id": 1, "subject_id": 6, "label": "", "minutes": 30, "count": 1})["id"]
+        other = self.ok("POST", "lines", {"level_id": 1, "subject_id": 6, "label": "", "minutes": 60, "count": 1})["id"]
+        self.assertIn(new, self.sets()["x"]["lines"])
+        self.assertNotIn(new, self.sets()["some"]["lines"])
+        self.assertNotIn(other, self.sets()["x"]["lines"])
+        maths = {"level_id": 1, "subject_id": 2, "label": "", "minutes": 60, "count": 1}
+        self.ok("POST", "lines", maths | {"hard": 0})  # what he says himself comes first
+        self.assertEqual(self.one("SELECT count(*) FROM members WHERE line_id = (SELECT max(id) FROM lines)"), 0)
+
+    def test_the_beginning_has_none_of_his(self):
+        before = self.school()
+        self.save("x", [1])
+        self.reset("rules")
+        self.assertEqual(self.school(), before)
+
+
 class Kinds(Settings):
     def test_add_and_remove(self):
         kind = self.ok("POST", "kinds", {"name": "أستاذ الموسيقى", "homeroom": 0})

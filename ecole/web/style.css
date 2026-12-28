@@ -409,3 +409,19 @@ dialog.exchange { width: 900px; max-width: 95vw; padding: 16px 24px; font-size: 
 .busy fieldset { margin: 12px 0 0; padding: 4px 12px; border: 2px solid var(--line); border-radius: 8px; }
 .busy label { display: flex; align-items: center; gap: 8px; padding: 3px 0; }
 .busy input { width: 24px; height: 24px; margin: 0; accent-color: var(--accent); }
+
+/* The sets of sessions, and the window of one. Complete at 1366x768: only the subjects scroll. */
+dialog > p { white-space: pre-line; } /* the rules that go too, one on each line */
+.sets td:nth-child(n+2):not(.do) { white-space: pre-line; }
+.sets td:nth-child(2).none { background: #fff6dc; color: var(--ink); }
+.sets .do .button { gap: 6px; padding-inline: 10px; }
+dialog:has(.set) { width: 860px; max-width: 95vw; padding-block: 16px; }
+.set ul { max-height: 50vh; margin: 0; padding: 0; overflow: auto; border: 2px solid var(--line); border-radius: 8px; list-style: none; }
+.set li { display: flex; flex-wrap: wrap; align-items: center; padding-inline: 12px; }
+.set li + li { border-top: 1px solid var(--line); }
+.set li label { display: flex; flex: 1; align-items: center; gap: 10px; min-height: 42px; cursor: pointer; }
+.set li input { flex: none; width: 24px; height: 24px; min-height: 0; margin: 0; accent-color: var(--accent); }
+.set li .none { font-size: 16px; }
+.set li .button { min-height: 36px; margin-block: 3px; padding: 0 14px; font-size: 16px; font-weight: 400; }
+.sessions { display: grid; grid-template-columns: 1fr 1fr; gap: 0 16px; width: 100%; padding: 0 34px 8px; }
+.sessions[hidden] { display: none; }

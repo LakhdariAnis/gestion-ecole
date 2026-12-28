@@ -1,4 +1,4 @@
-"""The pages القواعد، أنواع الأساتذة and معلومات المؤسسة; a new school year; back to the starting values of a page.
+"""The pages القواعد، أنواع الأساتذة، مجموعات الحصص and معلومات المؤسسة; a new school year; back to the starting values of a page.
 
 A mode, a type and a text of the school are saved as rows by ecole/api.py.
 """
@@ -17,7 +17,7 @@ BUSY = "البرنامج ينشئ التوقيت الآن. انتظر حتى ي�
 RESET = {
     "hours": "إعادة المستويات والمواد وكل الحصص إلى القيم الأصلية؟ تضيع تغييراتك في صفحتي المستويات والمواد.",
     "times": "إعادة الأوقات والأيام والدوام إلى القيم الأصلية؟ تضيع تغييراتك في صفحتي أوقات الدراسة والأيام والدوام.",
-    "rules": "إعادة القواعد وأنواع الأساتذة إلى القيم الأصلية؟ تضيع تغييراتك في صفحتي القواعد وأنواع الأساتذة.",
+    "rules": "إعادة القواعد وأنواع الأساتذة إلى القيم الأصلية؟ تضيع تغييراتك في هاتين الصفحتين، وتحذف مجموعات الحصص التي أضفتها.",
     "school": "إعادة معلومات المؤسسة إلى القيم الأصلية؟ تضيع النصوص التي كتبتها. الموسم الدراسي يبقى كما هو.",
 }
 WHAT_STAYS = " ما أضفته أنت يحذف، إلا إذا كان مستعملا. الأساتذة والأفواج والتوقيت الحالي لا يحذف منها شيء."
@@ -29,8 +29,7 @@ def answer(method, parts, body=None, sure=False):
             return PAGES[parts[0]](con)
         if method != "POST" or len(parts) != 1 or parts[0] not in ACTIONS:
             raise api.Refused(404, api.UNKNOWN)
-        api.run(ACTIONS[parts[0]], con, body, sure)
-        return {}
+        return api.run(ACTIONS[parts[0]], con, body, sure) or {}
 
 
 def _rows(con, sql):
@@ -65,6 +64,75 @@ def kinds(con):
         row["subjects"] = "، ".join(s["name"] for s in con.execute(
             "SELECT name FROM subjects WHERE kind_id = ? ORDER BY id", [row["id"]]))
     return {"rows": rows}
+
+
+def _sessions(con):
+    """{subject: [{label, minutes, lines: {id of a line: its level}}]}: a session is the same in all levels."""
+    found = {}
+    for n in con.execute("""SELECT n.*, l.name AS level FROM lines n JOIN levels l ON l.id = n.level_id
+                            ORDER BY l.pos, l.id, n.id"""):
+        some = found.setdefault(n["subject_id"], {})
+        session = some.setdefault((n["label"], n["minutes"]), {"label": n["label"], "minutes": n["minutes"], "lines": {}})
+        session["lines"][n["id"]] = n["level"]
+    return {subject: [*some.values()] for subject, some in found.items()}
+
+
+def sets(con):
+    """rows: id, name, fixed (whether the name stays), subjects: the whole ones, lines: of the other subjects,
+             contents and rules: texts, a line for each part
+    subjects: id, name, sessions: [{name, lines}]"""
+    sessions = _sessions(con)
+    subjects = [s | {"sessions": sessions.get(s["id"], [])} for s in _rows(con, "SELECT id, name FROM subjects ORDER BY id")]
+    for subject in subjects:
+        for session in subject["sessions"]:
+            session["name"] = f"{session['label']} {session['minutes']} دقيقة".strip()
+    rules, rows = api.rules(con), _rows(con, "SELECT id, name FROM sets ORDER BY id")
+    for row in rows:
+        members = con.execute("SELECT subject_id, line_id FROM members WHERE set_id = ?", [row["id"]]).fetchall()
+        whole, lines = ({m[column] for m in members} - {None} for column in ("subject_id", "line_id"))
+        whole |= {s["id"] for s in subjects if s["sessions"] and all(lines >= n["lines"].keys() for n in s["sessions"])}
+        parts = ["، ".join(s["name"] for s in subjects if s["id"] in whole)]
+        row |= {"fixed": row["name"] == db.HARD, "subjects": sorted(whole), "lines": []}
+        for subject in subjects:
+            chosen = []
+            for session in subject["sessions"] if subject["id"] not in whole else ():
+                here = {id: level for id, level in session["lines"].items() if id in lines}
+                row["lines"] += here
+                if here:  # the box of the page hours can choose it in some levels only
+                    some = f" ({'، '.join(dict.fromkeys(here.values()))})" if len(here) < len(session["lines"]) else ""
+                    chosen.append(session["name"] + some)
+            if chosen:
+                parts.append(f"{subject['name']}: {'، '.join(chosen)}")
+        row["contents"] = "\n".join(filter(None, parts))
+        row["rules"] = "\n".join(r["sentence"] for r in rules if row["id"] in (r["set_a"], r["set_b"]))
+    return {"rows": rows, "subjects": [{"id": s["id"], "name": s["name"], "sessions": [
+        {"name": n["name"], "lines": [*n["lines"]]} for n in s["sessions"]]} for s in subjects]}
+
+
+def _save_set(con, body, sure):
+    """A new set, or with an id another name and other members for this one. subjects, lines: ids, as sets() gives them."""
+    api.cleaned_keys(body, ("id", "name", "subjects", "lines"))
+    values = api.cleaned({key: body.get(key) for key in ("id", "name")}, ("id", "name"))
+    chosen = [body.get(key) for key in ("subjects", "lines")]
+    if not all(isinstance(ids, list) and all(type(id) is int for id in ids) for ids in chosen):
+        raise api.Refused(400, api.INCOMPLETE)
+    subjects, lines = map(set, chosen)
+    here = {row["id"] for row in con.execute("SELECT id FROM subjects")}
+    subject_of = {row["id"]: row["subject_id"] for row in con.execute("SELECT id, subject_id FROM lines WHERE level_id IS NOT NULL")}
+    if not (subjects <= here and lines <= subject_of.keys()):
+        raise api.Refused(409, api.STALE)
+    id, name = values["id"], values["name"]
+    if id is None:
+        id, = con.execute("INSERT INTO sets (name) VALUES (?) RETURNING id", [name]).fetchone()
+    else:
+        api.keep_hard(con, id, name)
+        if not con.execute("UPDATE sets SET name = ? WHERE id = ?", [name, id]).rowcount:
+            raise api.Refused(404, api.GONE)
+        con.execute("DELETE FROM members WHERE set_id = ?", [id])
+    con.executemany("INSERT INTO members (set_id, subject_id) VALUES (?, ?)", [(id, s) for s in sorted(subjects)])
+    con.executemany("INSERT INTO members (set_id, line_id) VALUES (?, ?)",
+                    [(id, n) for n in sorted(lines) if subject_of[n] not in subjects])
+    return {"id": id}
 
 
 def _season(con, body, sure):
@@ -197,6 +265,7 @@ def _reset_rules(con, start):
                                                          ("set_a", sets), ("set_b", sets)) if r[side]}
         if all(here.values()):  # else he removed the subject
             _insert(con, "rules", r | here | {"id": None})
+    _remove_added(con, "sets", sets)
 
 
 def _reset_school(con, start):
@@ -204,5 +273,5 @@ def _reset_school(con, start):
                     [tuple(row) for row in start.execute("SELECT key, value FROM school WHERE key <> 'year'")])
 
 
-PAGES = {"rules": rules, "kinds": kinds}
-ACTIONS = {"season": _season, "reset": _reset}
+PAGES = {"rules": rules, "kinds": kinds, "sets": sets}
+ACTIONS = {"season": _season, "reset": _reset, "set": _save_set}

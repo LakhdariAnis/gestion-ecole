@@ -24,8 +24,9 @@ const plain = text => text.replace(/[\u064B-\u0652\u0640]/g, "").replace(/[أإ�
 // propose(row, rows): a name for a new row
 // nextNames(rows, count): new rows are saved at once with these names, several at a time
 // onMove(ids): buttons that change the order of the rows. It saves the ids in their new order
+// onAdd(): what the add button does, in the place of a new row in the list. showNew([row]) then shows what it saved
 // place: where the list is. Gives back choose(id, rows): show the rows of this type
-function showList({ table, rows, addText, columns, filter, hasSearch, propose, nextNames, start, onMove, action,
+function showList({ table, rows, addText, columns, filter, hasSearch, propose, nextNames, start, onMove, action, onAdd,
                     source = "list/" + table, onData, pick = data => data.rows, place = document.querySelector("main") }) {
   const nameField = columns.find(({ field, options }) => field && !options).field;
   let chosen = null; // the id of the type on show, null: all
@@ -342,7 +343,7 @@ function showList({ table, rows, addText, columns, filter, hasSearch, propose, n
     addButton.focus();
   }
 
-  addButton.onclick = async () => {
+  addButton.onclick = onAdd ?? (async () => {
     if (nextNames) {
       const wanted = Number(count.value);
       if (!Number.isInteger(wanted) || wanted < 1 || wanted > MOST_AT_ONCE)
@@ -370,7 +371,7 @@ function showList({ table, rows, addText, columns, filter, hasSearch, propose, n
     const box = body.rows[0].querySelector("input");
     box.focus();
     box.select();
-  };
+  });
 
   async function moveLine(id, by) {
     await inTurn(async () => {
@@ -410,6 +411,7 @@ function showList({ table, rows, addText, columns, filter, hasSearch, propose, n
   drawAll();
 
   return {
+    showNew,
     refresh: () => inTurn(async () => {
       await reload();
       updateAll();

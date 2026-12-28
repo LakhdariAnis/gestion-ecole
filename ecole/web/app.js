@@ -112,7 +112,7 @@ const MENU = [
   "التوقيت",
   ["links", "توزيع الأساتذة والحجرات"], ["generate", "إنشاء التوقيت"], ["sheets", "عرض وطباعة"], ["absent", "أستاذ غائب"],
   "",
-  ["settings", "الإعدادات", "hours", "subjects", "times", "days", "rules", "kinds", "school", "copies"],
+  ["settings", "الإعدادات", "hours", "subjects", "times", "days", "rules", "kinds", "sets", "school", "copies"],
   ["guide", "دليل الاستعمال"],
 ];
 const LOGO = `<svg viewBox="0 0 48 48" aria-hidden="true"><rect x="1" y="4" width="46" height="42" rx="10" fill="#fff"/>
@@ -144,7 +144,7 @@ function drawMenu() {
   }
   document.body.prepend(menu);
   const title = document.querySelector("header h1");
-  if (title) sign(title, { import: "teachers", subjects: "hours", days: "times", kinds: "rules" }[here] ?? here);
+  if (title) sign(title, { import: "teachers", subjects: "hours", days: "times", kinds: "rules", sets: "rules" }[here] ?? here);
   // Not load(): when the file of the school is broken, copies.html would open itself for ever.
   fetch("/api/school").then(answer => answer.ok ? answer.json() : []).then(rows => {
     const { name = "", year = "" } = Object.fromEntries(rows.map(({ key, value }) => [key, value]));
