@@ -56,15 +56,34 @@
     {"id": 11, "name": "اللغة الإنجليزية", "short": "إنجليزية", "color": "#f2a4a4", "kind_id": 4, "max_per_day": 1}
   ],
   "sets": [
-    {"id": 1, "name": "الحصص الصعبة"}
+    {"id": 1, "name": "الحصص الصعبة"},
+    {"id": 2, "name": "درس الرياضيات"},
+    {"id": 3, "name": "تطبيقات الرياضيات"},
+    {"id": 4, "name": "ألعاب رياضياتية"},
+    {"id": 5, "name": "مواد الإيقاظ"},
+    {"id": 6, "name": "الرياضيات والتراكيب اللغوية"}
+  ],
+  "members": [
+    {"set_id": 5, "subject_id": [4, 5, 6, 7, 8]}
   ],
   "rules": [
     {"id": 1, "type": "part", "mode": "preferred", "set_a": 1, "choice": "first"},
-    {"id": 2, "type": "place", "mode": "strict", "subject_a": 9, "choice": "either"},
+    {"id": 2, "type": "place", "mode": "strict", "subject_a": 9, "choice": "either", "inspector": 1},
     {"id": 3, "type": "place", "mode": "strict", "subject_a": 10, "choice": "either"},
     {"id": 4, "type": "place", "mode": "strict", "subject_a": 11, "choice": "either"},
     {"id": 5, "type": "not_same_day", "mode": "strict", "subject_a": 10, "subject_b": 11},
-    {"id": 6, "type": "not_next_day", "mode": "preferred", "subject_a": 10, "subject_b": 11}
+    {"id": 6, "type": "not_next_day", "mode": "preferred", "subject_a": 10, "subject_b": 11},
+    {"id": 7, "type": "part", "mode": "preferred", "set_a": 2, "choice": "first", "inspector": 1},
+    {"id": 8, "type": "part", "mode": "preferred", "set_a": 3, "choice": "second", "inspector": 1},
+    {"id": 9, "type": "together", "mode": "strict", "set_a": 2, "set_b": 3, "inspector": 1},
+    {"id": 10, "type": "place", "mode": "preferred", "set_a": 5, "choice": "last", "inspector": 1},
+    {"id": 11, "type": "not_after", "mode": "preferred", "subject_a": 8, "set_b": 6, "inspector": 1},
+    {"id": 12, "type": "place", "mode": "preferred", "subject_a": 3, "choice": "first", "inspector": 1},
+    {"id": 13, "type": "part", "mode": "preferred", "subject_a": 3, "choice": "first", "inspector": 1},
+    {"id": 14, "type": "days", "mode": "preferred", "set_a": 4, "inspector": 1}
+  ],
+  "rule_days": [
+    {"rule_id": 14, "day_id": 5}
   ],
   "levels": [
     {"id": 6, "name": "التحضيري", "pos": 1, "has_timetable": 0},
@@ -96,26 +115,26 @@
     {"level_id": 2, "subject_id": 1, "label": "محفوظات", "minutes": 30, "count": 2},
     {"level_id": 3, "subject_id": 1, "label": "قراءة أداء وفهم", "minutes": 60, "count": 1, "set_id": 1},
     {"level_id": 3, "subject_id": 1, "label": "إنتاج شفوي", "minutes": 60, "count": 1},
-    {"level_id": 3, "subject_id": 1, "label": "قراءة وقواعد نحوية", "minutes": 60, "count": 1, "set_id": 1},
-    {"level_id": 3, "subject_id": 1, "label": "قراءة وصرف / إملاء", "minutes": 60, "count": 1, "set_id": 1},
+    {"level_id": 3, "subject_id": 1, "label": "قراءة وقواعد نحوية", "minutes": 60, "count": 1, "set_id": [1, 6]},
+    {"level_id": 3, "subject_id": 1, "label": "قراءة وصرف / إملاء", "minutes": 60, "count": 1, "set_id": [1, 6]},
     {"level_id": 3, "subject_id": 1, "label": "مطالعة", "minutes": 60, "count": 1},
     {"level_id": 3, "subject_id": 1, "label": "إنتاج كتابي", "minutes": 60, "count": 1},
     {"level_id": 3, "subject_id": 1, "label": "فهم المنطوق", "minutes": 30, "count": 1},
     {"level_id": 3, "subject_id": 1, "label": "تعبير شفوي", "minutes": 30, "count": 1},
     {"level_id": 3, "subject_id": 1, "label": "محفوظات", "minutes": 30, "count": 1},
     {"level_id": [4, 5], "subject_id": 1, "label": "قراءة أداء وفهم", "minutes": 60, "count": 1, "set_id": 1},
-    {"level_id": [4, 5], "subject_id": 1, "label": "قراءة وظاهرة نحوية", "minutes": 60, "count": 1, "set_id": 1},
-    {"level_id": [4, 5], "subject_id": 1, "label": "قراءة وظاهرة صرفية / إملائية", "minutes": 60, "count": 1, "set_id": 1},
+    {"level_id": [4, 5], "subject_id": 1, "label": "قراءة وظاهرة نحوية", "minutes": 60, "count": 1, "set_id": [1, 6]},
+    {"level_id": [4, 5], "subject_id": 1, "label": "قراءة وظاهرة صرفية / إملائية", "minutes": 60, "count": 1, "set_id": [1, 6]},
     {"level_id": [4, 5], "subject_id": 1, "label": "إنتاج كتابي", "minutes": 60, "count": 1},
     {"level_id": [4, 5], "subject_id": 1, "label": "فهم المنطوق", "minutes": 30, "count": 1},
     {"level_id": [4, 5], "subject_id": 1, "label": "تعبير شفوي", "minutes": 30, "count": 1},
     {"level_id": [4, 5], "subject_id": 1, "label": "إنتاج شفوي", "minutes": 30, "count": 1},
     {"level_id": [4, 5], "subject_id": 1, "label": "محفوظات", "minutes": 30, "count": 1},
     {"level_id": [4, 5], "subject_id": 1, "label": "مطالعة", "minutes": 30, "count": 1},
-    {"level_id": [1, 2, 3, 4, 5], "subject_id": 2, "label": "", "minutes": 60, "count": 3, "set_id": 1},
-    {"level_id": [1, 2, 3], "subject_id": 2, "label": "", "minutes": 30, "count": 3, "set_id": 1},
-    {"level_id": [1, 2, 3], "subject_id": 2, "label": "ألعاب رياضياتية", "minutes": 30, "count": 1},
-    {"level_id": [4, 5], "subject_id": 2, "label": "", "minutes": 30, "count": 3, "set_id": 1},
+    {"level_id": [1, 2, 3, 4, 5], "subject_id": 2, "label": "", "minutes": 60, "count": 3, "set_id": [1, 2, 6]},
+    {"level_id": [1, 2, 3], "subject_id": 2, "label": "", "minutes": 30, "count": 3, "set_id": [3, 6]},
+    {"level_id": [1, 2, 3], "subject_id": 2, "label": "ألعاب رياضياتية", "minutes": 30, "count": 1, "set_id": 4},
+    {"level_id": [4, 5], "subject_id": 2, "label": "", "minutes": 30, "count": 3, "set_id": [3, 6]},
     {"level_id": [1, 2, 3, 5], "subject_id": 3, "label": "", "minutes": 30, "count": 3},
     {"level_id": 4, "subject_id": 3, "label": "", "minutes": 30, "count": 4},
     {"level_id": [3, 4], "subject_id": 4, "label": "", "minutes": 30, "count": 2},
