@@ -1,8 +1,7 @@
--- Schema version 15. Times are minutes from midnight. A mode is 'strict', 'preferred' or 'off'.
+-- Schema version 16. Times are minutes from midnight. A mode is 'strict', 'preferred' or 'off'.
 -- A foreign key without ON DELETE refuses to delete a row that is in use.
 
--- The texts of the printed sheets, solver_seconds: the longest time of the solver, and morning: the mode of the rule
--- "hard sessions in the first period".
+-- The texts of the printed sheets, and solver_seconds: the longest time of the solver.
 CREATE TABLE school (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -30,8 +29,6 @@ CREATE TABLE kinds (
     words TEXT NOT NULL DEFAULT ''
 ) STRICT;
 
--- edge: only as the first or the last session of a period.
--- edge_rule: the page of the rules shows it, also when it is off.
 -- short: empty means: use the name.
 -- max_per_day: most sessions of the subject on one day of a group, whatever their labels.
 CREATE TABLE subjects (
@@ -40,22 +37,8 @@ CREATE TABLE subjects (
     short TEXT NOT NULL,
     color TEXT NOT NULL CHECK (color GLOB '#[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f]'),
     kind_id INTEGER NOT NULL REFERENCES kinds (id),
-    edge TEXT NOT NULL DEFAULT 'off' CHECK (edge IN ('strict', 'preferred', 'off')),
-    max_per_day INTEGER NOT NULL DEFAULT 1 CHECK (max_per_day > 0),
-    edge_rule INTEGER NOT NULL DEFAULT 0 CHECK (edge_rule IN (0, 1))
+    max_per_day INTEGER NOT NULL DEFAULT 1 CHECK (max_per_day > 0)
 ) STRICT;
-
--- same_day: the two subjects are never on the same day.
--- alternate: neither of them on two study days in a row.
-CREATE TABLE pairs (
-    id INTEGER PRIMARY KEY,
-    subject_a INTEGER NOT NULL REFERENCES subjects (id) ON DELETE CASCADE,
-    subject_b INTEGER NOT NULL REFERENCES subjects (id) ON DELETE CASCADE,
-    same_day TEXT NOT NULL DEFAULT 'off' CHECK (same_day IN ('strict', 'preferred', 'off')),
-    alternate TEXT NOT NULL DEFAULT 'off' CHECK (alternate IN ('strict', 'preferred', 'off')),
-    CHECK (subject_a <> subject_b)
-) STRICT;
-CREATE UNIQUE INDEX pairs_once ON pairs (min(subject_a, subject_b), max(subject_a, subject_b));
 
 CREATE TABLE levels (
     id INTEGER PRIMARY KEY,
@@ -65,7 +48,6 @@ CREATE TABLE levels (
 ) STRICT;
 
 -- The weekly sessions of a level. An empty label means: show the name of the subject.
--- morning: a hard session, in the first period of the day, as strictly as school.morning says.
 -- level_id empty: he removed the line, but the saved timetable still has sessions of it. Gone with the next timetable.
 CREATE TABLE lines (
     id INTEGER PRIMARY KEY,
@@ -73,8 +55,7 @@ CREATE TABLE lines (
     subject_id INTEGER NOT NULL REFERENCES subjects (id),
     label TEXT NOT NULL DEFAULT '',
     minutes INTEGER NOT NULL CHECK (minutes > 0),
-    count INTEGER NOT NULL CHECK (count > 0),
-    morning INTEGER NOT NULL DEFAULT 0 CHECK (morning IN (0, 1))
+    count INTEGER NOT NULL CHECK (count > 0)
 ) STRICT;
 
 CREATE TABLE shifts (
@@ -222,8 +203,7 @@ CREATE TABLE saved_links (
     teacher TEXT NOT NULL
 ) STRICT;
 
--- Sets of sessions and the rules about them: sprint/rules.md says what each type means. Until step 405 the program still
--- keeps the rules of subjects.edge, pairs, lines.morning and school.morning.
+-- Sets of sessions and the rules about them: sprint/rules.md says what each type means.
 CREATE TABLE sets (
     id INTEGER PRIMARY KEY,
     name TEXT NOT NULL UNIQUE CHECK (trim(name) <> '')
@@ -243,7 +223,6 @@ CREATE TABLE members (
 -- A and B: a set, or a subject alone.
 -- choice: the part of the day ('part') or the place in the period ('place').
 -- all_levels 0: only for the levels in rule_levels; none there (he removed them): the rule does nothing.
--- copied: made from the old columns, so never count it beside them. Step 405 makes these rows again and removes the column.
 CREATE TABLE rules (
     id INTEGER PRIMARY KEY,
     type TEXT NOT NULL CHECK (type IN ('together', 'next', 'not_same_day', 'not_next_day', 'part', 'place', 'not_after', 'days')),
@@ -254,7 +233,6 @@ CREATE TABLE rules (
     subject_b INTEGER REFERENCES subjects (id) ON DELETE CASCADE,
     choice TEXT NOT NULL DEFAULT '',
     all_levels INTEGER NOT NULL DEFAULT 1 CHECK (all_levels IN (0, 1)),
-    copied INTEGER NOT NULL DEFAULT 0 CHECK (copied IN (0, 1)),
     CHECK ((set_a IS NULL) <> (subject_a IS NULL)),
     CHECK (CASE WHEN type IN ('together', 'next', 'not_same_day', 'not_after') THEN (set_b IS NULL) <> (subject_b IS NULL)
                 WHEN type = 'not_next_day' THEN set_b IS NULL OR subject_b IS NULL

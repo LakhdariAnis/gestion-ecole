@@ -290,7 +290,7 @@ class RealSchool(Calls):
             JOIN teachers t ON t.id = a.teacher_id JOIN days d ON d.id = a.day_id""")}
 
     def test_five_repairs_of_sport_teachers(self):
-        sport = self.one("SELECT kind_id FROM subjects WHERE edge <> 'off' ORDER BY id")
+        sport = self.one("SELECT kind_id FROM subjects WHERE id = 9")
         clashes = [body for homeroom, whole in self.pairs() if not homeroom for body in self.one_for_one(whole)
                    if self.one("SELECT kind_id FROM teachers WHERE id = ?", body["teachers"][0]) == sport
                    and self.post("/look", body)["grade"] == "clash"]

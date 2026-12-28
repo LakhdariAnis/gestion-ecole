@@ -10,9 +10,9 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-VERSION = 15
+VERSION = 16
 MAIN = {"school", "groups", "lines", "sessions"}  # tables that a file of every version has
-HARD = "الحصص الصعبة"  # the set of the lines with `morning`
+HARD = "الحصص الصعبة"  # the set behind the box «في الفترة الأولى» of the page hours
 KEPT = 30  # copies, and the newest one of each month
 COPY = re.compile(r"ecole-(\d{4}-\d\d)-\d\d-\d{6}-([a-z0-9-]+)\.db")
 
@@ -146,8 +146,11 @@ def _create(db):
         db.executescript((HERE / "schema.sql").read_text(encoding="utf-8"))
         for table, rows in json.loads((HERE / "seed.json").read_text(encoding="utf-8")).items():
             for row in rows:
+                in_set = row.pop("set_id", None)  # of a line: the set that it is in
+                last = db.execute(f"SELECT coalesce(max(rowid), 0) FROM {table}").fetchone()[0]
                 _insert(db, table, row)
-        _copy_rules(db)
+                if in_set:
+                    db.execute("INSERT INTO members (set_id, line_id) SELECT ?, id FROM lines WHERE id > ?", [in_set, last])
         db.execute(f"PRAGMA user_version = {VERSION}")
     db.execute("COMMIT")
 
@@ -304,15 +307,25 @@ WHEN NEW.all_levels AND EXISTS (SELECT 1 FROM rule_levels WHERE rule_id = OLD.id
 BEGIN
     SELECT RAISE(ABORT, 'the rule still has levels or days');
 END""")
-        _copy_rules(db)
         db.execute("PRAGMA user_version = 15")
+    if _version(db) == 15:
+        _copy_rules(db)
+        db.execute("DROP TABLE pairs")
+        for table, column in (("subjects", "edge"), ("subjects", "edge_rule"), ("lines", "morning"), ("rules", "copied")):
+            db.execute(f"ALTER TABLE {table} DROP COLUMN {column}")
+        db.execute("DELETE FROM school WHERE key = 'morning'")
+        db.execute("PRAGMA user_version = 16")
     db.execute("COMMIT")
 
 
 def _copy_rules(db):
-    """The rules of subjects.edge, pairs, lines.morning and school.morning as rows of the table rules, off or not."""
+    """The rules of subjects.edge, pairs, lines.morning and school.morning as rows of the table rules, off or not.
+    A file of version 15 has such rows already, from before his last changes: they are made again."""
+    db.execute("DELETE FROM rules WHERE copied")
     add = "INSERT INTO rules (type, mode, set_a, subject_a, subject_b, choice, copied) VALUES (?, ?, ?, ?, ?, ?, 1)"
-    hard, = db.execute("INSERT INTO sets (name) VALUES (?) RETURNING id", [HARD]).fetchone()
+    db.execute("INSERT OR IGNORE INTO sets (name) VALUES (?)", [HARD])
+    hard, = db.execute("SELECT id FROM sets WHERE name = ?", [HARD]).fetchone()
+    db.execute("DELETE FROM members WHERE set_id = ?", [hard])
     db.execute("INSERT INTO members (set_id, line_id) SELECT ?, id FROM lines WHERE morning AND level_id ORDER BY id", [hard])
     mode = db.execute("SELECT value FROM school WHERE key = 'morning'").fetchone()
     db.execute(add, ["part", mode[0] if mode else "preferred", hard, None, None, "first"])

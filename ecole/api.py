@@ -8,7 +8,7 @@ from ecole import db
 from ecole.check import SCHOOL_RULES, School, check, free_afternoons, uses_of_teachers
 
 # The tables a page may read and change. The timetable is not here: it changes only under the rules of the solver.
-TABLES = ("school", "days", "kinds", "subjects", "pairs", "levels", "lines", "shifts", "blocks", "rooms",
+TABLES = ("school", "days", "kinds", "subjects", "rules", "levels", "lines", "shifts", "blocks", "rooms",
           "groups", "teachers", "links", "busy")
 
 UNKNOWN = "هذا الطلب غير معروف. ارجع إلى الصفحة الرئيسية ثم حاول من جديد."
@@ -28,7 +28,7 @@ CHANGE_KIND = "تغيير نوع {name}؟"
 REMOVE_LINE = "حذف حصة «{name}» من {level}؟"
 AND_ITS_LINES = " تحذف معه حصصه وأوقاته."
 AND_ITS_TIMES = " تحذف معه أوقاته."
-REMOVE_PAIR = "حذف القاعدتين بين {a} و{b}؟"
+REMOVE_RULE = "حذف القاعدة: {rule}؟"
 AND_ITS_RULES = " تحذف معها قاعدتها مع: {names}."
 STAYS = " التوقيت الحالي يبقى كما هو حتى تنشئ توقيتا جديدا."
 DAY_OFF = "إيقاف الدراسة يوم {name}؟ تبقى أوقاته محفوظة، وترجع إذا أرجعته يوم دراسة."
@@ -53,6 +53,20 @@ SECONDS = range(10, 3601)
 NOT_SECONDS = f"المدة يجب أن تكون من {SECONDS[0]} إلى {SECONDS[-1]} ثانية."
 LAST_HOMEROOM = "يجب أن يبقى نوع واحد على الأقل لكل أستاذ منه فوج واحد، لأنه يدرّس كل ما ليس له أستاذ خاص."
 
+# The rules of the table rules as he reads them. Only those that the pages can make until step 408.
+RULES = {
+    ("part", "first"): "{a} في الفترة الأولى من اليوم",
+    ("place", "either"): "{a} في أول الفترة أو آخرها",
+    ("not_same_day", ""): "{a} و{b} ليستا في نفس اليوم",
+    ("not_next_day", ""): "التناوب بين {a} و{b}: لا تأتي أي منهما في يومين متتاليين",
+}
+ALONE = "{a}: لا تأتي في يومين متتاليين"
+SAME_RULE = "توجد هذه القاعدة من قبل. غيّر القاعدة الموجودة."
+
+# Whether a line n is in the set of the hard sessions.
+IS_HARD = f"""EXISTS (SELECT 1 FROM members m JOIN sets s ON s.id = m.set_id
+    WHERE s.name = '{db.HARD}' AND (m.line_id = n.id OR m.subject_id = n.subject_id))"""
+
 STEP = 5  # minutes
 NOT_A_STEP = "المدة يجب أن تكون من مضاعفات 5 دقائق، مثل 30 أو 45 أو 60."
 TOO_DARK = "هذا اللون غامق، والكتابة فوقه لا تقرأ جيدا. اختر لونا فاتحا."
@@ -63,7 +77,6 @@ SUBJECT_IN_TIMETABLE = "لا يمكن حذف هذه المادة لأنها في
 REFUSED = (
     (r"trim\(name\)|NOT NULL.*\.name$", "الاسم فارغ. اكتب الاسم ثم احفظ من جديد."),
     (r"UNIQUE.*\.name$", "هذا الاسم موجود من قبل. اكتب اسما آخر."),
-    (r"pairs_once", "توجد قاعدة لهاتين المادتين من قبل. غيّر القاعدة الموجودة."),
     (r"subject_a <> subject_b", "اخترت المادة نفسها مرتين. اختر مادتين مختلفتين."),
     (r"blocks overlap", "هذا الوقت يتداخل مع وقت آخر في اليوم نفسه. غيّر البداية أو النهاية."),
     (r"start < end", "وقت النهاية قبل وقت البداية. غيّر أحدهما."),
@@ -163,7 +176,10 @@ def answer(method, parts, body=None, sure=False):
                 raise Question(question)
             return done
 
-        values = cleaned(body, columns)
+        values = cleaned(body, [*columns, "hard"] if table == "lines" else columns)
+        hard = values.pop("hard", None) if table == "lines" else None
+        if hard not in (None, 0, 1):
+            raise Refused(400, INCOMPLETE)
         _refuse_values(table, values, ids)
         if table == "school" and values.get("value") == "":
             _first_word(values, ids)
@@ -172,6 +188,8 @@ def answer(method, parts, body=None, sure=False):
         elif table == "kinds" and "homeroom" in values:
             values["free_afternoon"] = "off"
             values.setdefault("no_holes", "preferred")
+        if table == "rules" and method == "POST":
+            _refuse_same_rule(con, values)
         if table == "teachers":
             if not sure:
                 _ask_same_name(con, ids, values)
@@ -187,11 +205,11 @@ def answer(method, parts, body=None, sure=False):
         else:
             # A page may send back a whole row: its keys only say which row it is.
             values = {name: value for name, value in values.items() if name not in keys}
-            if not values:
+            if not values and hard is None:
                 raise Refused(400, INCOMPLETE)
             if table == "teachers":
                 _change_kind(con, ids, values, sure)
-            sql = f'UPDATE "{table}" SET {", ".join(f'"{name}" = ?' for name in values)} WHERE {where} RETURNING *'
+            sql = f'UPDATE "{table}" SET {", ".join(f'"{name}" = ?' for name in values) or "id = id"} WHERE {where} RETURNING *'
         try:
             rows = con.execute(sql, [*values.values(), *ids]).fetchall()
         except sqlite3.IntegrityError as error:
@@ -202,7 +220,53 @@ def answer(method, parts, body=None, sure=False):
             raise Refused(404, GONE)
         if table == "kinds":
             _keep_homeroom(con)
+        if hard is not None:
+            set_hard(con, rows[0]["id"], hard)
         return dict(rows[0])
+
+
+def set_hard(con, line, hard):
+    """Put a line into the set of the hard sessions, or take it out."""
+    if hard == con.execute(f"SELECT {IS_HARD} FROM lines n WHERE id = ?", [line]).fetchone()[0]:
+        return
+    con.execute("INSERT OR IGNORE INTO sets (name) VALUES (?)", [db.HARD])
+    of, = con.execute("SELECT id FROM sets WHERE name = ?", [db.HARD]).fetchone()
+    if hard:
+        con.execute("INSERT INTO members (set_id, line_id) VALUES (?, ?)", [of, line])
+        return
+    # When the whole subject is in the set, its other lines stay there.
+    subject, = con.execute("SELECT subject_id FROM lines WHERE id = ?", [line]).fetchone()
+    if con.execute("DELETE FROM members WHERE set_id = ? AND subject_id = ?", [of, subject]).rowcount:
+        con.execute("INSERT OR IGNORE INTO members (set_id, line_id) SELECT ?, id FROM lines WHERE subject_id = ? AND level_id",
+                    [of, subject])
+    con.execute("DELETE FROM members WHERE set_id = ? AND line_id = ?", [of, line])
+
+
+def rules(con):
+    """The rows of the table rules, with a and b: the names of its sets or subjects, and the sentence for him.
+    sentence None: the pages cannot make such a rule yet."""
+    found = _rows(con, """SELECT r.*, coalesce(x.name, a.name) AS a, coalesce(y.name, b.name) AS b FROM rules r
+                          LEFT JOIN sets x ON x.id = r.set_a LEFT JOIN subjects a ON a.id = r.subject_a
+                          LEFT JOIN sets y ON y.id = r.set_b LEFT JOIN subjects b ON b.id = r.subject_b ORDER BY r.id""")
+    for r in found:
+        r["sentence"] = rule_sentence(r["type"], r["choice"], r["a"], r["b"])
+    return found
+
+
+def rule_sentence(type, choice, a, b):
+    text = ALONE if type == "not_next_day" and not b else RULES.get((type, choice))
+    return text and text.format(a=a, b=b)
+
+
+def _refuse_same_rule(con, values):
+    """The same type about the same subjects, for all levels."""
+    a, b = values.get("subject_a"), values.get("subject_b")
+    turned = values.get("type") in ("not_same_day", "not_next_day")  # A and B can change places
+    if con.execute("""SELECT 1 FROM rules WHERE type = ? AND choice = ? AND all_levels AND set_a IS ? AND set_b IS ?
+                      AND (subject_a IS ? AND subject_b IS ? OR ? AND subject_a IS ? AND subject_b IS ?)""",
+                   [values.get("type"), values.get("choice", ""), values.get("set_a"), values.get("set_b"),
+                    a, b, turned, b, a]).fetchone():
+        raise Refused(409, SAME_RULE)
 
 
 def run(action, con, body, sure):
@@ -238,8 +302,6 @@ def _refuse_values(table, values, ids):
             raise Refused(409, NO_SCHOOL_NAME)
         if key == "solver_seconds" and not (re.fullmatch("[0-9]{1,9}", str(value)) and int(value) in SECONDS):
             raise Refused(409, NOT_SECONDS)
-        if key == "morning" and value not in ("strict", "preferred", "off"):
-            raise Refused(400, INCOMPLETE)
     minutes, color = values.get("minutes"), str(values.get("color"))
     if table == "lines" and isinstance(minutes, int) and minutes % STEP:
         raise Refused(409, NOT_A_STEP)
@@ -280,23 +342,23 @@ def _question(con, table, ids):
                                   FROM lines n JOIN subjects s ON s.id = n.subject_id JOIN levels l ON l.id = n.level_id
                                   WHERE n.id = ?""", ids):
             return REMOVE_LINE.format(**row) + STAYS * in_timetable(con, "id = ?", ids)
-    elif table == "pairs":
-        for row in con.execute("""SELECT a.name AS a, b.name AS b FROM pairs p JOIN subjects a ON a.id = p.subject_a
-                                  JOIN subjects b ON b.id = p.subject_b WHERE p.id = ?""", ids):
-            return REMOVE_PAIR.format(**row)
+    elif table == "rules":
+        for rule in rules(con):
+            if str(rule["id"]) == ids[0]:
+                return REMOVE_RULE.format(rule=rule["sentence"] or rule["a"])
     elif table in (*FREED, "levels", "subjects", "shifts", "days", "kinds"):
         for row in con.execute(f'SELECT name FROM "{table}" WHERE id = ?', ids):
             lost = {"levels": AND_ITS_LINES, "shifts": AND_ITS_TIMES, "days": "", "kinds": ""}.get(table)
             if lost is None:
-                lost = _lost(con, table, ids) if table in FREED else _rules(con, ids)
+                lost = _lost(con, table, ids) if table in FREED else _lost_rules(con, ids)
             return REMOVE.format(name=row["name"]) + lost
     return None
 
 
-def _rules(con, ids):
-    names = [row[0] for row in con.execute("""SELECT s.name FROM pairs p
-        JOIN subjects s ON s.id IN (p.subject_a, p.subject_b) AND s.id <> ?1
-        WHERE p.subject_a = ?1 OR p.subject_b = ?1 ORDER BY s.id""", ids)]
+def _lost_rules(con, ids):
+    """The rules about this subject and another one, or a set."""
+    names = dict.fromkeys(name for rule in rules(con) if rule["b"] for side, name in (("a", rule["b"]), ("b", rule["a"]))
+                          if str(rule[f"subject_{side}"]) == str(ids[0]))
     return AND_ITS_RULES.format(names="، ".join(names)) if names else ""
 
 

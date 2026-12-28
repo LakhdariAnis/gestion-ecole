@@ -1,4 +1,4 @@
-from ecole import db
+from ecole import api, db
 from ecole.check import TYPES, School, check, empty_minutes, empty_time, kept, longest_day
 from ecole.generate import sentence
 from tests.test_db import Case
@@ -6,17 +6,20 @@ from tests.test_db import Case
 # A small school that shares nothing with the starting values: 3 study days with other names, 50-minute sessions,
 # a break after two of them, one level with two languages and one with one.
 CALC, READ, MUSIC, GREEK, LATIN = 1, 2, 3, 4, 5
+PLACE, SAME_DAY, NEXT_DAY = 1, 2, 3  # the ids of its rules
 TINY = {
     "days": [{"id": 1, "name": "Uno", "pos": 1}, {"id": 2, "name": "Due", "pos": 2}, {"id": 3, "name": "Tre", "pos": 3},
              {"id": 4, "name": "Festa", "pos": 0, "active": 0}],
     "kinds": [{"id": 1, "name": "Home", "homeroom": 1, "free_day": "off"}]
              + [{"id": k, "name": f"Kind {k}", "homeroom": 0, "free_day": "strict"} for k in (3, 4, 5)],
     "subjects": [
-        {"id": id, "name": name, "short": name, "color": "#ffffff", "kind_id": kind, "edge": edge, "max_per_day": most}
-        for id, name, kind, edge, most in (
-            (CALC, "Calc", 1, "off", 2), (READ, "Read", 1, "off", 2), (MUSIC, "Music", 3, "strict", 1),
-            (GREEK, "Greek", 4, "off", 1), (LATIN, "Latin", 5, "off", 1))],
-    "pairs": [{"id": 1, "subject_a": GREEK, "subject_b": LATIN, "same_day": "strict", "alternate": "strict"}],
+        {"id": id, "name": name, "short": name, "color": "#ffffff", "kind_id": kind, "max_per_day": most}
+        for id, name, kind, most in (
+            (CALC, "Calc", 1, 2), (READ, "Read", 1, 2), (MUSIC, "Music", 3, 1),
+            (GREEK, "Greek", 4, 1), (LATIN, "Latin", 5, 1))],
+    "rules": [{"id": PLACE, "type": "place", "mode": "strict", "subject_a": MUSIC, "choice": "either"},
+              {"id": SAME_DAY, "type": "not_same_day", "mode": "strict", "subject_a": GREEK, "subject_b": LATIN},
+              {"id": NEXT_DAY, "type": "not_next_day", "mode": "strict", "subject_a": GREEK, "subject_b": LATIN}],
     "levels": [{"id": 1, "name": "Red", "pos": 1}, {"id": 2, "name": "Blue", "pos": 2}],
     "lines": [
         {"id": level * 10 + subject, "level_id": level, "subject_id": subject, "minutes": 50, "count": count}
@@ -46,7 +49,7 @@ class Tiny(Case):
         super().setUp()
         self.db.execute("PRAGMA foreign_keys = OFF")
         with self.db:
-            for table in ("school", "sessions", "members", "rules", "sets", *TINY):
+            for table in ("school", "sessions", "members", "sets", *TINY):
                 # The words of the printed sheets stay: every school has them.
                 self.db.execute(f"DELETE FROM {table}" + " WHERE key NOT LIKE 'word_%'" * (table == "school"))
             for table, rows in TINY.items():
@@ -60,6 +63,14 @@ class Tiny(Case):
             for sql in statements:
                 self.assertGreater(self.db.execute(sql).rowcount, 0, sql)
 
+    def hard(self, mode, *lines):
+        """These lines are the hard sessions: in the first period of the day. Returns the id of the rule."""
+        with self.db:
+            for line in lines:
+                api.set_hard(self.db, line, 1)
+            return self.db.execute("""INSERT INTO rules (type, mode, set_a, choice) SELECT 'part', ?, id, 'first' FROM sets
+                                      WHERE name = ? RETURNING id""", (mode, db.HARD)).fetchone()[0]
+
     def by_hand(self):
         with self.db:
             for group, level, times, week in ((1, 1, EARLY, RED), (2, 1, LATE, RED), (3, 2, EARLY, BLUE)):
@@ -68,12 +79,12 @@ class Tiny(Case):
                         self.db.execute("""INSERT INTO sessions (group_id, line_id, day_id, start, minutes)
                                            VALUES (?, ?, ?, ?, 50)""", (group, level * 10 + subject, day, start))
 
-    def add(self, type, mode, a, b=None, choice="", level=None, copied=0):
+    def add(self, type, mode, a, b=None, choice="", level=None):
         with self.db:
-            row = self.db.execute("""INSERT INTO rules (type, mode, subject_a, subject_b, choice, all_levels, copied)
-                                     VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id""", (
+            row = self.db.execute("""INSERT INTO rules (type, mode, subject_a, subject_b, choice, all_levels)
+                                     VALUES (?, ?, ?, ?, ?, ?) RETURNING id""", (
                 type, mode, a, b if type in ("together", "next", "not_same_day", "not_next_day", "not_after") else None,
-                choice, level is None, copied)).fetchone()[0]
+                choice, level is None)).fetchone()[0]
             if level:
                 self.db.execute("INSERT INTO rule_levels VALUES (?, ?)", (row, level))
             if type == "days":
@@ -165,28 +176,28 @@ class Check(Tiny):
                 self.assertTrue(all(b.mode == mode for b in check(self.db)))
                 self.broken(*(expected if mode != "off" else ()))
 
-    def test_edge(self):
+    def test_place(self):
         self.swap(1, 3, 610, 3, 660)
-        self.modes("subjects", "edge", "id = 3", ("edge", "Red A", "Teacher 30", "Tre", 610))
+        self.modes("rules", "mode", f"id = {PLACE}", ("place", "Red A", "Teacher 30", "Tre", 610))
 
-    def test_edge_is_the_period_not_the_break(self):
+    def test_the_end_is_the_period_not_the_break(self):
         self.swap(1, 3, 550, 3, 660)
-        self.broken(("edge", "Red A", "Teacher 30", "Tre", 550))
+        self.broken(("place", "Red A", "Teacher 30", "Tre", 550))
         self.change("UPDATE blocks SET period = 2 WHERE start = 610")
         self.broken()
 
     def test_same_day(self):
-        self.change("UPDATE pairs SET alternate = 'off'")
+        self.change(f"DELETE FROM rules WHERE id = {NEXT_DAY}")
         self.swap(1, 2, 500, 3, 550)  # Latin to day 3
-        self.modes("pairs", "same_day", "id = 1", ("same_day", "Red A", "Teacher 50", "Tre", 550))
+        self.modes("rules", "mode", f"id = {SAME_DAY}", ("not_same_day", "Red A", "Teacher 50", "Tre", 550))
 
-    def test_alternate(self):
-        self.change("UPDATE pairs SET same_day = 'off'", "UPDATE kinds SET free_day = 'off' WHERE id = 4")
+    def test_not_next_day(self):
+        self.change(f"DELETE FROM rules WHERE id = {SAME_DAY}", "UPDATE kinds SET free_day = 'off' WHERE id = 4")
         self.swap(1, 1, 500, 2, 610)  # Greek on days 2 and 3
-        self.modes("pairs", "alternate", "id = 1", ("alternate", "Red A", "Teacher 40", "Tre", 500))
+        self.modes("rules", "mode", f"id = {NEXT_DAY}", ("not_next_day", "Red A", "Teacher 40", "Tre", 500))
 
     def test_free_day(self):
-        self.change("UPDATE pairs SET same_day = 'off', alternate = 'off'")
+        self.change(f"DELETE FROM rules WHERE id <> {PLACE}")
         self.swap(1, 1, 500, 2, 610)  # Greek teacher: days 2 and 3 here, 1 and 3 in the other group
         self.modes("kinds", "free_day", "id = 4", ("free_day", "", "Teacher 40", "", 0))
 
@@ -264,12 +275,12 @@ class Rows(Tiny):
     def setUp(self):
         super().setUp()
         self.change("UPDATE blocks SET period = 2 WHERE start IN (610, 910) AND day_id < 3")
-        self.change("UPDATE subjects SET edge = 'off'")
+        self.change("DELETE FROM rules")
 
-    def rule(self, type, mode="strict", a=CALC, b=READ, choice="", level=None, copied=0):
+    def rule(self, type, mode="strict", a=CALC, b=READ, choice="", level=None):
         with self.db:
             self.db.execute("DELETE FROM rules")
-            self.add(type, mode, a, b, choice, level, copied)
+            self.add(type, mode, a, b, choice, level)
 
     def week(self, group, days):
         level, times = {1: (1, EARLY), 2: (1, LATE), 3: (2, EARLY)}[group]
@@ -320,13 +331,6 @@ class Rows(Tiny):
                 self.change("DELETE FROM rule_levels")  # he removed the level
                 self.assertEqual(self.found(), [])
 
-    def test_a_copied_row_is_not_counted_beside_its_old_column(self):
-        self.change("UPDATE subjects SET edge = 'strict' WHERE id = 1")
-        self.rule("place", choice="either", copied=1)
-        self.week(1, ("GGGG", "GGGG", "GCGG"))
-        self.assertEqual([(b.rule, b.row) for b in check(self.db) if b.rule in ("edge", "place")], [("edge", None)])
-        self.assertEqual(kept(self.db, check(self.db)), {})
-
     def test_a_level_without_b(self):
         self.change("DELETE FROM lines WHERE id = 22")
         self.rule("not_same_day")
@@ -337,25 +341,21 @@ class Rows(Tiny):
         self.assertEqual([(b.day, b.start) for b in self.found()], [("Due", 500)])
 
     def test_side_by_side_at_an_end(self):
-        def says(week, calc, music, old=False):
+        def says(week, calc, music):
             """The broken rules: Calc last, Music first or last."""
             with self.db:
                 self.db.execute("DELETE FROM rules")
-                self.db.execute("UPDATE subjects SET edge = ? WHERE id = ?", (music if old else "off", MUSIC))
             self.add("place", calc, CALC, choice="last")
-            if not old:
-                self.add("place", music, MUSIC, choice="either")
+            self.add("place", music, MUSIC, choice="either")
             self.week(1, ("GGGG", "GGGG", week))
-            return [b.detail for b in check(self.db) if b.rule in ("place", "edge")]
+            return [b.detail for b in check(self.db) if b.rule == "place"]
 
-        for old in (False, True):  # until step 405 the rule of Music may be the old column
-            with self.subTest(old=old):
-                self.assertEqual(says("GGCM", "preferred", "strict", old), [])
-                self.assertEqual(says("MGGC", "preferred", "strict", old), [])
-                self.assertEqual(says("GGMC", "preferred", "strict", old), ["Music"])  # strict never leans on preferred
-                self.assertEqual(says("GCGM", "preferred", "strict", old), ["Calc"])
-                self.assertEqual(says("GGCM", "strict", "preferred", old), ["Calc"])
-                self.assertEqual(says("GGCM", "preferred", "off", old), ["Calc"])
+        self.assertEqual(says("GGCM", "preferred", "strict"), [])
+        self.assertEqual(says("MGGC", "preferred", "strict"), [])
+        self.assertEqual(says("GGMC", "preferred", "strict"), ["Music"])  # strict never leans on preferred
+        self.assertEqual(says("GCGM", "preferred", "strict"), ["Calc"])
+        self.assertEqual(says("GGCM", "strict", "preferred"), ["Calc"])
+        self.assertEqual(says("GGCM", "preferred", "off"), ["Calc"])
         self.assertEqual(says("GGMC", "strict", "strict"), [])
 
     def test_sets(self):

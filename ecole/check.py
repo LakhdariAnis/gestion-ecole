@@ -39,8 +39,8 @@ class Rule(NamedTuple):
 
 
 # Rules that the school chooses. All others say that the timetable does not fit the school at all.
-SCHOOL_RULES = {"edge", "max_per_day", "same_day", "alternate", "free_day", "free_afternoon", "busy", "morning",
-                "together", "next", "not_same_day", "not_next_day", "part", "place", "not_after", "days"}
+SCHOOL_RULES = {"max_per_day", "free_day", "free_afternoon", "busy", "next", "not_same_day", "not_next_day",
+                "part", "place", "not_after", "days"}
 TWO = {"together", "next", "not_same_day", "not_after"}  # types that do nothing without a session of B
 
 
@@ -55,7 +55,6 @@ class School:
         self.names = {d["id"]: d["name"] for d in rows("SELECT * FROM days")}
         self.subjects = {s["id"]: s for s in rows("SELECT * FROM subjects")}
         self.lines = {n["id"]: n for n in rows("SELECT * FROM lines")}
-        self.pairs = rows("SELECT * FROM pairs")
         self.links = {(k["group_id"], k["kind_id"]): k["teacher_id"] for k in rows("SELECT * FROM links")}
         self.groups = {g["id"]: g for g in rows("""
             SELECT g.*, l.has_timetable, l.name || ' ' || g.name AS title
@@ -63,8 +62,6 @@ class School:
         self.teachers = {t["id"]: t for t in rows("""
             SELECT t.*, k.homeroom, k.free_day, k.free_afternoon, k.no_holes FROM teachers t JOIN kinds k ON k.id = t.kind_id ORDER BY t.id""")}
         self.rooms = rows("SELECT * FROM rooms ORDER BY id")
-        mode = con.execute("SELECT value FROM school WHERE key = 'morning'").fetchone()
-        self.morning = mode[0] if mode else "preferred"  # only 'strict' is checked: a wish would fill the page
         self.busy = defaultdict(list)  # teacher -> the times when the teacher cannot work
         for b in rows("SELECT * FROM busy ORDER BY id"):
             self.busy[b["teacher_id"]].append(b)
@@ -103,8 +100,7 @@ class School:
         for r in rows("SELECT * FROM rule_days"):
             days[r["rule_id"]].add(r["day_id"])
         names = {s["id"]: s["name"] for s in rows("SELECT * FROM sets")}
-        # A copied row says the same as an old column, which is checked below.
-        table = rows("SELECT * FROM rules WHERE mode <> 'off' AND NOT copied ORDER BY id")
+        table = rows("SELECT * FROM rules WHERE mode <> 'off' ORDER BY id")
 
         def side(rule, end, lines):
             """The name of A or B, and its lines among these."""
@@ -117,9 +113,7 @@ class School:
         found = {}
         for level in {g["level_id"] for g in self.groups.values()}:
             lines, here = [n for n in self.lines.values() if n["level_id"] == level], []
-            # The sessions with a place at an end, by the mode of their rule. Those of subjects.edge have one too.
-            ends = {(end, mode): {n["id"] for n in lines if self.subjects[n["subject_id"]]["edge"] == mode}
-                    for end in ("first", "last") for mode in ("strict", "preferred")}
+            ends = defaultdict(set)  # (end, mode) -> the sessions with a place at this end, by the mode of their rule
             for r in table:
                 if not r["all_levels"] and level not in levels[r["id"]]:
                     continue
@@ -200,44 +194,6 @@ def check_group(school, group, mine):
         if len(some) > subject["max_per_day"]:
             found.append(Broken("max_per_day", "strict", title, name_of(subject), names[day],
                                 some[subject["max_per_day"]]["start"], subject["name"]))
-        if subject["edge"] != "off":
-            for s in some:
-                if not _at_edge(s, mine, blocks.get(day, ())):
-                    found.append(Broken("edge", subject["edge"], title, name_of(subject), names[day],
-                                        s["start"], subject["name"]))
-
-    if school.morning == "strict":
-        for s in mine:
-            line = lines[s["line_id"]]
-            some = blocks.get(s["day_id"], ())
-            period = next((b["period"] for b in some if b["start"] <= s["start"] < b["end"]), None)
-            if line["morning"] and period is not None and period != min(b["period"] for b in some):
-                subject = subjects[line["subject_id"]]
-                found.append(Broken("morning", "strict", title, name_of(subject), names[s["day_id"]], s["start"],
-                                    line["label"] or subject["name"]))
-
-    # A pair speaks about a group only when it has both subjects.
-    has = {n["subject_id"] for n in lines.values() if n["level_id"] == group["level_id"]}
-    alternate = {}
-    for pair in school.pairs:
-        a, b = pair["subject_a"], pair["subject_b"]
-        if not {a, b} <= has:
-            continue
-        if pair["same_day"] != "off":
-            for day in blocks:
-                if by_day.get((a, day)) and by_day.get((b, day)):
-                    late = max(by_day[a, day][0], by_day[b, day][0], key=lambda s: s["start"])
-                    found.append(Broken("same_day", pair["same_day"], title,
-                                        name_of(subjects[lines[late["line_id"]]["subject_id"]]), names[day],
-                                        late["start"], f"{subjects[a]['name']} + {subjects[b]['name']}"))
-        for subject in (a, b):
-            if pair["alternate"] != "off" and alternate.get(subject) != "strict":
-                alternate[subject] = pair["alternate"]
-    for subject, mode in alternate.items():
-        for day, following in itertools.pairwise(d for d in school.days if d in blocks):
-            if by_day.get((subject, day)) and by_day.get((subject, following)):
-                found.append(Broken("alternate", mode, title, name_of(subjects[subject]), names[following],
-                                    by_day[subject, following][0]["start"], subjects[subject]["name"]))
 
     rules = school.rules[group["level_id"]]
     week = _week(school, group, mine) if rules else ()
@@ -441,15 +397,6 @@ def _counts(title, level, mine, lines, subjects, names):
         wanted = lines[s["line_id"]]["minutes"]
         if s["minutes"] != wanted:
             yield Broken("length", "strict", title, "", names[s["day_id"]], s["start"], f"{s['minutes']} / {wanted}")
-
-
-def _at_edge(session, mine, blocks):
-    """Whether no other session of the group is before it, or none after it, in its period."""
-    period = next((b["period"] for b in blocks if b["start"] <= session["start"] < b["end"]), None)
-    start = min((b["start"] for b in blocks if b["period"] == period), default=0)
-    end = max((b["end"] for b in blocks if b["period"] == period), default=0)
-    others = [s["start"] for s in mine if s["day_id"] == session["day_id"] and start <= s["start"] < end]
-    return bool(others) and session["start"] in (min(others), max(others))
 
 
 def _twice(rule, uses, names, teacher="", detail=""):

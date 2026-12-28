@@ -35,7 +35,8 @@ def answer(method, parts, body=None, sure=False):
 def page(con):
     """levels: id, name, has_timetable, total, lines (how many), fits, slow (a sentence, or None),
                shifts: [{name, time, text, of_time (text, for ecole/times.py), fits, used (whether a group has this shift)}]
-    rows: the lines of all levels, those of one subject together. subject: only in the first of them
+    rows: the lines of all levels, those of one subject together. subject: only in the first of them.
+          hard: whether it is in the set of the hard sessions
     subjects: id, name, color"""
     def rows(sql):
         return [dict(row) for row in con.execute(sql)]
@@ -43,7 +44,7 @@ def page(con):
     levels = rows("SELECT id, name, has_timetable FROM levels ORDER BY pos, id")
     shifts = rows("SELECT id, name FROM shifts ORDER BY pos, id")
     subjects = rows("SELECT id, name, color FROM subjects ORDER BY id")
-    lines = rows("""SELECT id, level_id, subject_id, label, minutes, count, morning FROM lines
+    lines = rows(f"""SELECT id, level_id, subject_id, label, minutes, count, {api.IS_HARD} AS hard FROM lines n
                     WHERE level_id IS NOT NULL ORDER BY level_id, subject_id, id""")
     used = {tuple(row) for row in con.execute("SELECT DISTINCT level_id, shift_id FROM groups")}
     times = {(row["level_id"], row["shift_id"]): row["minutes"] for row in con.execute("""
@@ -124,10 +125,10 @@ def _copy(con, body, sure):
 
 def _copy_lines(con, source, target):
     """The copies are in the same sets of sessions."""
-    for id, *line in con.execute("""SELECT id, subject_id, label, minutes, count, morning FROM lines
+    for id, *line in con.execute("""SELECT id, subject_id, label, minutes, count FROM lines
                                     WHERE level_id = ? ORDER BY id""", [source]).fetchall():
-        new, = con.execute("""INSERT INTO lines (level_id, subject_id, label, minutes, count, morning)
-                              VALUES (?, ?, ?, ?, ?, ?) RETURNING id""", [target, *line]).fetchone()
+        new, = con.execute("""INSERT INTO lines (level_id, subject_id, label, minutes, count)
+                              VALUES (?, ?, ?, ?, ?) RETURNING id""", [target, *line]).fetchone()
         con.execute("INSERT INTO members (set_id, line_id) SELECT set_id, ? FROM members WHERE line_id = ? ORDER BY id", [new, id])
 
 

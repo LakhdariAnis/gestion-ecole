@@ -7,7 +7,7 @@ from unittest import mock
 
 from ecole import api, assign, db, generate, moves, settings
 from ecole.check import School, check, empty_time
-from tests.test_check import Tiny
+from tests.test_check import PLACE, Tiny
 from tests.test_db import Case
 from tests.test_server import Web
 
@@ -57,12 +57,12 @@ class Moves(Tiny, Web):
         self.assertEqual(self.places(music)[3, 660]["grade"], "good")  # back: less
 
     def test_hard_session_stays_in_the_first_period(self):
-        self.change("UPDATE blocks SET period = 2 WHERE start = 610", "UPDATE lines SET morning = 1 WHERE id = 11",
-                    "INSERT INTO school VALUES ('morning', 'strict')")
+        self.change("UPDATE blocks SET period = 2 WHERE start = 610", "DELETE FROM rules")
+        self.hard("strict", 11)
         calc = self.id(1, 1, 550)
         late = self.places(calc)[1, 610]
         self.assertEqual((late["grade"], late["force"]), ("no", True))
-        self.assertIn(generate.RULES["morning"].format(group="Red A", detail="Calc", day="Uno", time="10:10"),
+        self.assertIn(generate.RULES["part_first"].format(group="Red A", detail="Calc", day="Uno", time="10:10"),
                       late["reasons"])
 
     def test_longer_day_is_a_warning(self):
@@ -82,8 +82,8 @@ class Moves(Tiny, Web):
         self.assertEqual((sheets["problem"], sheets["undo"]), (None, True))
         self.assertEqual(sheets["broken"], [{"sentence": sentence, "strict": True, "session": music, "teacher": None}])
         self.assertEqual(self.call("GET", "generate")[1]["old"], api.RULES_BROKEN.format(places="موضع واحد"))
-        self.assertEqual([(b.rule, b.mode) for b in check(self.db)], [("edge", "strict")])
-        self.change("UPDATE subjects SET edge = 'preferred' WHERE id = 3")
+        self.assertEqual([(b.rule, b.mode) for b in check(self.db)], [("place", "strict")])
+        self.change(f"UPDATE rules SET mode = 'preferred' WHERE id = {PLACE}")
         self.assertEqual(self.places(music)[3, 660]["grade"], "good")
 
     def test_a_row_of_the_rules(self):
@@ -97,15 +97,15 @@ class Moves(Tiny, Web):
         self.assertIn({"sentence": sentence, "strict": True, "session": music, "teacher": None}, sheets["broken"])
         self.assertEqual(sheets["problem"], None)
         self.assertEqual(self.call("POST", "moves/undo", {})[0], 200)
-        self.change("UPDATE rules SET mode = 'preferred'")
+        self.change("UPDATE rules SET mode = 'preferred' WHERE type = 'next'")
         place = self.places(music)[3, 500]
         self.assertEqual((place["grade"], place["force"], place["reasons"]), ("warning", False, [sentence]))
-        self.change("UPDATE rules SET mode = 'off'")
+        self.change("UPDATE rules SET mode = 'off' WHERE type = 'next'")
         self.assertEqual(self.places(music)[3, 500]["grade"], "good")
 
     def test_busy_time_is_forced_after_a_question(self):
         music = self.id(1, 3, 660)
-        self.change("UPDATE subjects SET edge = 'off' WHERE id = 3",
+        self.change(f"DELETE FROM rules WHERE id = {PLACE}",
                     "INSERT INTO busy (teacher_id, day_id, start, end) VALUES (30, 3, 610, 660)")
         place = self.places(music)[3, 610]
         sentence = "Teacher 30: له حصة مع Red A يوم Tre على 10:10، وهو وقت لا يعمل فيه."
@@ -114,7 +114,7 @@ class Moves(Tiny, Web):
         self.assertEqual([(b.rule, b.mode) for b in check(self.db)], [("busy", "strict")])
 
     def test_preferred_rule_is_a_warning(self):
-        self.change("UPDATE subjects SET edge = 'preferred' WHERE id = 3")
+        self.change(f"UPDATE rules SET mode = 'preferred' WHERE id = {PLACE}")
         music = self.id(1, 3, 660)
         self.assertEqual(self.places(music)[3, 610]["grade"], "warning")
         self.assertEqual(self.call("POST", "moves", self.body(music, 3, 610)), (200, {}))

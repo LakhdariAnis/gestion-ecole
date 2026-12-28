@@ -8,7 +8,7 @@ from unittest import mock
 from ecole import assign, reasons, solve
 from ecole.check import TYPES, School, check, empty_time, longest_day, uses_of_teachers
 from ecole.generate import moved, places
-from tests.test_check import CALC, EARLY, GREEK, LATIN, MUSIC, READ, Tiny
+from tests.test_check import CALC, EARLY, GREEK, LATIN, MUSIC, NEXT_DAY, PLACE, READ, SAME_DAY, Tiny
 from tests.test_db import Case
 
 
@@ -72,37 +72,20 @@ class Solve(SolveCase):
         self.assertEqual(self.solve(), 0)
         self.assertEqual(self.broken(), {})
 
-    def test_edge(self):
-        self.change("UPDATE kinds SET free_day = 'off'", "UPDATE subjects SET max_per_day = 3 WHERE id = 3")
-        self.count(1, MUSIC, 7)
-        self.count(1, CALC, 1)
-        self.count(1, READ, 1)
-        self.modes("subjects", "edge", f"id = {MUSIC}", "edge")
-
-    def test_edge_of_a_homeroom_subject(self):
-        self.change("UPDATE subjects SET max_per_day = 3 WHERE id = 1")
-        self.count(2, CALC, 7)
-        self.count(2, READ, 3)
-        self.modes("subjects", "edge", f"id = {CALC}", "edge")
-
     def test_same_day(self):
-        self.change("UPDATE pairs SET alternate = 'off'")
+        self.change(f"DELETE FROM rules WHERE id = {NEXT_DAY}")
         self.count(1, LATIN, 2)
         self.count(1, CALC, 3)
-        self.modes("pairs", "same_day", "id = 1", "same_day")
+        self.modes("rules", "mode", f"id = {SAME_DAY}", "not_same_day")
 
-    def test_same_day_of_a_homeroom_and_a_shared_subject(self):
-        self.change(f"INSERT INTO pairs (subject_a, subject_b) VALUES ({CALC}, {MUSIC})")
-        self.modes("pairs", "same_day", f"subject_b = {MUSIC}", "same_day")
-
-    def test_alternate(self):
-        self.change("UPDATE pairs SET same_day = 'off'", "UPDATE kinds SET free_day = 'off'")
+    def test_not_next_day(self):
+        self.change(f"DELETE FROM rules WHERE id = {SAME_DAY}", "UPDATE kinds SET free_day = 'off'")
         self.count(1, GREEK, 3)
         self.count(1, CALC, 3)
-        self.modes("pairs", "alternate", "id = 1", "alternate")
+        self.modes("rules", "mode", f"id = {NEXT_DAY}", "not_next_day")
 
     def test_free_day(self):
-        self.change("UPDATE pairs SET same_day = 'off', alternate = 'off'")
+        self.change(f"DELETE FROM rules WHERE id <> {PLACE}")
         self.count(1, GREEK, 3)
         self.count(1, CALC, 3)
         self.modes("kinds", "free_day", "id = 4", "free_day")
@@ -166,34 +149,26 @@ class Solve(SolveCase):
         self.busy(1, 1, 550, 600)
         self.assertIn("Red A", self.stops("locked"))
 
-    def test_hard_sessions_in_the_morning(self):
-        self.change("UPDATE blocks SET period = 2 WHERE start IN (610, 910)", "UPDATE subjects SET max_per_day = 4",
-                    "UPDATE lines SET morning = 1 WHERE id = 22")
-        self.solve()
-        self.assertEqual(self.one("SELECT count(*) FROM sessions WHERE line_id = 22 AND start >= 610"), 0)
-
     def morning(self, mode):
-        self.change(f"INSERT OR REPLACE INTO school VALUES ('morning', '{mode}')")
+        self.change(f"UPDATE rules SET mode = '{mode}' WHERE type = 'part'")
 
     def hard_school(self):
         # The second block of each day is a second period. Calc of both levels is hard: 4 and 5 sessions, 6 places.
-        self.change("UPDATE blocks SET period = 2 WHERE start IN (610, 910)", "UPDATE subjects SET max_per_day = 4",
-                    "UPDATE lines SET morning = 1 WHERE subject_id = 1")
+        self.change("UPDATE blocks SET period = 2 WHERE start IN (610, 910)", "UPDATE subjects SET max_per_day = 4")
+        self.hard("strict", 11, 21)
 
     def late(self):
-        return self.one("""SELECT count(*) FROM sessions JOIN lines n ON n.id = line_id
-                           WHERE morning AND start IN (610, 660, 910, 960)""")
+        return self.one("SELECT count(*) FROM sessions JOIN members USING (line_id) WHERE start IN (610, 660, 910, 960)")
 
     def test_hard_sessions_strict_preferred_off(self):
         self.hard_school()
-        self.morning("strict")
         for seed in (1, 2, 3):
             self.assertEqual(self.solve(seed=seed), 0)
             self.assertEqual(self.late(), 0)
             self.assertEqual(self.broken(), {})
         self.morning("preferred")
         self.assertEqual(self.solve(), 0)
-        self.assertLessEqual(self.late(), 3)  # of 13. A wish: step 1 does not know it
+        self.assertEqual(self.late(), 0)
         self.assertEqual(self.broken(), {})
         # A locked session in the second period: strict refuses it, off lets it be and says nothing.
         self.change("DELETE FROM sessions")
@@ -207,10 +182,10 @@ class Solve(SolveCase):
 
     def test_too_many_hard_sessions(self):
         self.hard_school()
-        self.change("UPDATE lines SET morning = 1 WHERE subject_id = 2")  # 8 hard sessions, 6 places
+        self.change("INSERT INTO members (set_id, subject_id) SELECT id, 2 FROM sets")  # 8 hard sessions of Red, 10 of Blue, 6 places
         self.morning("preferred")
-        self.assertEqual(self.solve(), 0)
-        self.assertEqual(self.broken(), {})
+        self.assertEqual(self.solve(), 2 * 2 + 4)
+        self.assertEqual(self.broken(), {("part", "preferred"): 8})
         self.assertEqual([r for r in reasons.find(self.db) if r.level == "stop"], [])
         self.morning("strict")
         found = [r.sentence for r in reasons.find(self.db) if r.level == "stop"]
@@ -267,7 +242,8 @@ class Solve(SolveCase):
 
     def test_best_full_timetable_when_time_is_up(self):
         """A search that is cut while it looks for a better one gives the full one it has."""
-        self.change("UPDATE pairs SET alternate = 'preferred', same_day = 'off'", "UPDATE kinds SET free_day = 'off'")
+        self.change(f"DELETE FROM rules WHERE id = {SAME_DAY}",
+                    f"UPDATE rules SET mode = 'preferred' WHERE id = {NEXT_DAY}", "UPDATE kinds SET free_day = 'off'")
         self.count(1, GREEK, 3)
         self.count(1, CALC, 3)
         real, searches = solve.Run.search, []
@@ -278,8 +254,8 @@ class Solve(SolveCase):
 
         with mock.patch.object(solve.Run, "search", cut):
             cost = self.solve()
-        self.assertEqual(len(searches), 3)  # the rules, then the days
-        self.assertEqual(self.broken(), {("alternate", "preferred"): cost})
+        self.assertEqual(len(searches), 3)  # the early start, the rules, then the days
+        self.assertEqual(self.broken(), {("not_next_day", "preferred"): cost})
 
     def no_holes(self, **options):
         """Make a timetable with the rule; return what was reported: [(rules, minutes of empty time)]."""
@@ -306,7 +282,7 @@ class Solve(SolveCase):
         self.change("INSERT INTO rooms (id, name) VALUES (3, 'Room 3')", "UPDATE groups SET shift_id = 1, room_id = id")
         # Music has three groups, two days, and only the times 500 and 660: one day has both, with 110 minutes between.
         self.assertEqual(self.no_holes(threads=2)[-1], (0, 110))
-        self.change(f"UPDATE subjects SET edge = 'off' WHERE id = {MUSIC}")
+        self.change(f"DELETE FROM rules WHERE id = {PLACE}")
         self.assertEqual(self.no_holes(threads=2)[-1], (0, 0))
 
     def days(self, teacher):
@@ -332,7 +308,8 @@ class Solve(SolveCase):
         self.no_holes(threads=2)  # compares the empty time of both
 
     def test_rules_come_before_holes(self):
-        self.change("UPDATE pairs SET alternate = 'preferred', same_day = 'off'", "UPDATE kinds SET free_day = 'off'")
+        self.change(f"DELETE FROM rules WHERE id = {SAME_DAY}",
+                    f"UPDATE rules SET mode = 'preferred' WHERE id = {NEXT_DAY}", "UPDATE kinds SET free_day = 'off'")
         self.count(1, GREEK, 3)
         self.count(1, CALC, 3)
         cost = self.solve()
@@ -380,12 +357,10 @@ class Solve(SolveCase):
         self.assertEqual(self.again(threads=2), n)
 
     def test_rules_come_before_old_places(self):
-        self.change("UPDATE pairs SET alternate = 'off', same_day = 'off'")
+        self.change("UPDATE rules SET mode = 'off'")
         self.by_hand()
-        self.change("UPDATE subjects SET edge = 'off'")
         self.solve()
-        self.change(f"UPDATE subjects SET edge = 'preferred' WHERE id = {MUSIC}",
-                    "UPDATE pairs SET alternate = 'preferred', same_day = 'preferred'")
+        self.change("UPDATE rules SET mode = 'preferred'")
         self.again(threads=2)
         self.assertEqual(self.broken(), {})
 
@@ -442,6 +417,7 @@ class Solve(SolveCase):
 
 
 # Greek is A, Latin is B: each has a teacher for several groups. Red A and Red B have both, Blue A has no Greek.
+# Calc and Read are the others. OTHERS below puts other subjects in their places.
 # (type, choice, (sessions of Greek, of Latin) that fit, that do not fit, how many are then broken in each group,
 #  strict rules that make it impossible: (type, A, B))
 SHARED = (
@@ -457,40 +433,46 @@ SHARED = (
     ("not_after", "", (3, 3), (2, 2), 2, (("next", GREEK, LATIN),)),
     ("days", "", (1, 1), (2, 1), 1, ()),
 )
+# Who is Greek, Latin, Calc and Read in SHARED. Calc and Read have the teacher of the group.
+OTHERS = {"both of the teacher of the group": (CALC, READ, GREEK, LATIN), "only A": (CALC, LATIN, GREEK, READ),
+          "only B": (GREEK, CALC, READ, LATIN)}
 
 
-class SharedRules(SolveCase):
-    """The rows of the table rules, for sessions of shared teachers."""
+class RuleRows(SolveCase):
+    """The rules of the sessions, one by one and together."""
 
     def setUp(self):
         super().setUp()
-        self.change("UPDATE pairs SET same_day = 'off', alternate = 'off'", "UPDATE subjects SET edge = 'off'",
-                    "UPDATE kinds SET free_day = 'off'", "UPDATE subjects SET max_per_day = 4 WHERE id < 3",
+        self.change("DELETE FROM rules", "UPDATE kinds SET free_day = 'off'", "UPDATE subjects SET max_per_day = 4 WHERE id < 3",
                     "UPDATE blocks SET period = 2 WHERE start IN (610, 910)")
 
-    def school(self, greek, latin, read=1):
+    def school(self, n_a, n_b, n_read=1, who=(GREEK, LATIN, CALC, READ)):
+        a, b, calc, read = who
         with self.db:
             self.db.execute("DELETE FROM rules")
-            self.db.execute("UPDATE subjects SET max_per_day = ? WHERE id = ?", (max(1, greek - 4), GREEK))
-        for subject, count in ((GREEK, greek), (LATIN, latin), (READ, read), (CALC, 11 - greek - latin - read)):
+            self.db.execute("UPDATE subjects SET max_per_day = ? WHERE id = ?", (max(1, n_a - 4), a))
+        for subject, count in ((a, n_a), (b, n_b), (read, n_read), (calc, 11 - n_a - n_b - n_read)):
             self.count(1, subject, count)
 
-    def test_each_type(self):
+    def each_type(self, who):
+        """Strict that fits, strict that cannot fit, preferred, off."""
         self.assertEqual({case[0] for case in SHARED}, set(TYPES))
+        a, b = who[:2]
+        of = dict(zip((GREEK, LATIN, CALC, READ), who))
         for type, choice, fits, too_many, broken, others in SHARED:
             with self.subTest(type=type, choice=choice):
-                self.school(*fits)
-                self.add(type, "strict", GREEK, LATIN, choice)
+                self.school(*fits, who=who)
+                self.add(type, "strict", a, b, choice)
                 for seed in (1, 2):
                     self.assertEqual(self.solve(seed=seed), 0)
                     self.assertEqual(self.broken(), {})
 
-                self.school(*too_many)
+                self.school(*too_many, who=who)
                 if choice == "either":  # only a period of four has a middle for three sessions
                     self.change("UPDATE blocks SET period = 1")
-                for other, a, b in others:
-                    self.add(other, "strict", a, b)
-                row = self.add(type, "strict", GREEK, LATIN, choice)
+                for other, first, second in others:
+                    self.add(other, "strict", of[first], of[second])
+                row = self.add(type, "strict", a, b, choice)
                 self.stops("impossible")
                 self.change(f"UPDATE rules SET mode = 'preferred' WHERE id = {row}")
                 self.assertEqual(self.solve(), 2 * broken)
@@ -501,13 +483,50 @@ class SharedRules(SolveCase):
                 if choice == "either":
                     self.change("UPDATE blocks SET period = 2 WHERE start IN (610, 910)")
 
-    def test_only_its_levels_and_no_copied_row(self):
+    def test_each_type_with_shared_teachers(self):
+        self.each_type((GREEK, LATIN, CALC, READ))
+
+    def with_the_teacher_of_the_group(self, name):
+        # Blue has too many sessions of Calc and Read for one a day.
+        who = OTHERS[name]
+        self.change("UPDATE levels SET has_timetable = 0 WHERE id = 2",
+                    f"UPDATE subjects SET max_per_day = iif(id = {who[1]}, 1, 4)")
+        self.each_type(who)
+
+    def test_each_type_with_both_of_the_teacher_of_the_group(self):
+        self.with_the_teacher_of_the_group("both of the teacher of the group")
+
+    def test_each_type_with_only_a_of_the_teacher_of_the_group(self):
+        self.with_the_teacher_of_the_group("only A")
+
+    def test_each_type_with_only_b_of_the_teacher_of_the_group(self):
+        self.with_the_teacher_of_the_group("only B")
+
+    def test_only_its_levels(self):
         self.school(2, 2)
         self.add("not_same_day", "strict", GREEK, LATIN, level=2)
-        self.add("not_same_day", "strict", GREEK, LATIN, copied=1)
         self.assertEqual(self.solve(), 0)
         self.add("not_same_day", "strict", GREEK, LATIN, level=1)
         self.stops("impossible")
+
+    def test_the_early_start_keeps_the_rules(self):
+        """The first full timetable has all rules of the teacher of the group already."""
+        self.school(2, 1)
+        self.add("together", "strict", CALC, READ)
+        self.add("place", "preferred", READ, choice="last")
+        self.add("part", "preferred", CALC, choice="first")
+        rules, sessions, _ = solve.Run(solve.read(self.db))._begin()
+        solve.save(self.db, solve.read(self.db), sessions)
+        self.assertNotIn("strict", {mode for _, mode in self.broken()})
+        self.assertEqual(self.broken().total(), rules[0])
+
+    def test_without_the_early_start(self):
+        """What it does not find, the search after it does."""
+        self.school(2, 2)
+        self.add("next", "strict", CALC, GREEK)
+        with mock.patch.object(solve.Run, "_begin", return_value=None):
+            self.assertEqual(self.solve(), 0)
+        self.assertEqual(self.broken(), {})
 
     def test_conditions_against_the_checker(self):
         """Any week of a group: the model allows it exactly when the checker finds no strict rule broken, at the same cost."""
@@ -521,9 +540,8 @@ class SharedRules(SolveCase):
                 for id in (1, 2):
                     for line in dice.sample((11, 12, 13, 14, 15), dice.randint(1, 2)):
                         self.db.execute("INSERT INTO members (set_id, line_id) VALUES (?, ?)", (id, line))
-                for subject in (MUSIC, LATIN):  # the old column, beside the new rows
-                    self.db.execute("UPDATE subjects SET edge = ? WHERE id = ?",
-                                    (dice.choice(("off", "off", "strict", "preferred")), subject))
+            for subject in (MUSIC, LATIN):  # who can stand beside others at an end
+                self.add("place", dice.choice(("off", "off", "strict", "preferred")), subject, choice="either")
             for _ in range(dice.randint(1, 3)):
                 type, choice = dice.choice(SHARED)[:2]
                 row = self.add(type, dice.choice(("strict", "preferred", "preferred")), *dice.sample(range(1, 6), 2), choice)
@@ -537,13 +555,12 @@ class SharedRules(SolveCase):
                 self.db.execute("DELETE FROM sessions")
                 self.db.executemany("INSERT INTO sessions (group_id, line_id, day_id, start, minutes) VALUES (1, ?, ?, ?, 50)",
                                     [(line, *at) for line, at in zip(week, places, strict=True)])
-            found = [b.mode for b in check(self.db) if b.group == "Red A" and (b.row or b.rule == "edge")]
+            found = [b.mode for b in check(self.db) if b.group == "Red A" and b.row]
 
-            school = solve.School(solve.read(self.db))
-            group, m, cost = school.groups[0], solve.cp_model.CpModel(), []
-            x = solve.place(m, group.blocks, group.first + group.rest, school.step, school.shut(group))
-            solve.keep_rules(m, school, group, x, cost)
-            chosen = {(group.names.get(line, line), *at) for line, at in zip(week, places)}
+            school, cost = solve.School(solve.read(self.db), early=dice.random() < 0.5), []
+            group = school.groups[0]
+            m, x = solve.group_model(school, group, cost=cost)
+            chosen = {(group.key(line), *at) for line, at in zip(week, places)}
             for at, v in x.items():
                 m.add(v == (at in chosen))
             m.minimize(solve.cp_model.LinearExpr.sum(cost))
@@ -556,27 +573,58 @@ class SharedRules(SolveCase):
             seen[possible, bool(found)] += 1
         self.assertGreater(min(seen[True, True], seen[False, True]), 20, seen)
 
-    def test_random_rules(self):
+    def random_school(self, dice):
+        """Other hours, periods, shifts and rules, about sets and for some levels."""
+        with self.db:
+            for table in ("rules", "members", "sets"):
+                self.db.execute(f"DELETE FROM {table}")
+            for level, subjects in ((1, (MUSIC, GREEK, LATIN)), (2, (MUSIC, LATIN))):
+                shared = [dice.randint(1, 3) for _ in subjects]
+                calc = dice.randint(2, 12 - sum(shared) - 2) if sum(shared) < 9 else 1
+                for subject, count in ((CALC, calc), (READ, 12 - sum(shared) - calc), *zip(subjects, shared)):
+                    self.db.execute("UPDATE lines SET count = ? WHERE id = ?", (count, level * 10 + subject))
+            for shift, start in ((1, 610), (2, 910)):
+                for day in (1, 2, 3):
+                    self.db.execute("UPDATE blocks SET period = ? WHERE start = ? AND shift_id = ? AND day_id = ?",
+                                    (dice.randint(1, 2), start, shift, day))
+            for group in (1, 2, 3):
+                self.db.execute("UPDATE groups SET shift_id = ? WHERE id = ?", (dice.randint(1, 2), group))
+            self.db.execute("UPDATE groups SET room_id = id")
+            for id in (1, 2, 3):
+                self.db.execute("INSERT INTO sets VALUES (?, ?)", (id, f"Set {id}"))
+                for subject in dice.sample(range(1, 6), 2):
+                    # A whole subject, or its line in one level.
+                    column, value = dice.choice((("subject_id", subject), ("line_id", 10 + subject)))
+                    self.db.execute(f"INSERT INTO members (set_id, {column}) VALUES (?, ?)", (id, value))
+        for _ in range(dice.randint(2, 6)):
+            type, choice = dice.choice(SHARED)[:2]
+            row = self.add(type, dice.choice(("strict", "preferred", "preferred")), *dice.sample(range(1, 6), 2), choice,
+                           level=dice.choice((None, None, 1, 2)))
+            if dice.random() < 0.4:
+                a, b = dice.sample((1, 2, 3), 2)
+                self.change(f"""UPDATE rules SET set_a = {a}, set_b = iif(subject_b IS NULL, NULL, {b}),
+                                subject_a = NULL, subject_b = NULL WHERE id = {row}""")
+
+    def test_twenty_random_schools(self):
         """Whatever the solver makes, the checker finds no strict rule broken and counts the same preferred ones."""
-        dice, made = random.Random(2), 0
-        for _ in range(12):
-            self.school(2, 2, read=3)
-            for _ in range(3):
-                type, choice = dice.choice(SHARED)[:2]
-                self.add(type, dice.choice(("strict", "preferred")), *dice.sample(range(1, 6), 2), choice)
+        self.change("INSERT INTO rooms (id, name) VALUES (3, 'Room 3')", "UPDATE subjects SET max_per_day = 2")
+        dice, made, lost = random.Random(2), 0, 0
+        while made < 20:
+            self.random_school(dice)
             try:
-                cost = self.solve()
+                cost = self.solve(seconds=5)
             except solve.Stopped as stopped:
                 self.assertEqual(stopped.reason, "impossible")
                 continue
             made += 1
-            self.assertEqual(self.broken().total(), cost)
+            lost += cost
             self.assertNotIn("strict", {mode for _, mode in self.broken()})
-        self.assertGreater(made, 5)
+            self.assertEqual(self.broken().total(), cost)
+        self.assertGreater(lost, 20)
 
     def two_lines(self):
         """Greek as two lines that are equal for the solver."""
-        self.school(2, 1, read=4)
+        self.school(2, 1, n_read=4)
         self.count(1, GREEK, 1)
         self.change("INSERT INTO lines (id, level_id, subject_id, label, minutes, count) VALUES (99, 1, 4, 'Other', 50, 1)")
         self.add("place", "strict", GREEK, choice="first")
@@ -602,7 +650,7 @@ class SharedRules(SolveCase):
         self.stops("impossible")
 
     def test_new_rule_moves_few_sessions(self):
-        self.school(2, 1, read=4)
+        self.school(2, 1, n_read=4)
         self.solve()
         self.add("not_same_day", "strict", MUSIC, LATIN)
         self.add("part", "preferred", GREEK, choice="first")

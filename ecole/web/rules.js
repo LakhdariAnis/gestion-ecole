@@ -9,7 +9,7 @@ let page; // what GET settings/rules gave: see rules() in ecole/settings.py
 async function refresh(next) {
   page = next ?? await load("settings/rules");
   place("rules").replaceChildren(...page.rules.map(line));
-  fill(place("subject"), page.subjects.filter(subject => !subject.has_edge));
+  fill(place("subject"), page.subjects.filter(subject => !subject.has_place));
   fill(place("a"), page.subjects);
   fill(place("b"), page.subjects);
 }
@@ -38,8 +38,7 @@ function line(rule) {
   }
   made.append(element("span", "sentence", rule.sentence), choices);
   const end = element("span", "end", "");
-  // The two rules of a pair are removed together: one button, at the first.
-  if (rule.table === "subjects" || rule.field === "same_day") {
+  if (rule.removable) {
     const button = element("button", "button remove", "حذف");
     button.setAttribute("aria-label", `حذف: ${rule.sentence}`);
     button.onclick = () => drop(rule);
@@ -50,12 +49,7 @@ function line(rule) {
 }
 
 async function drop(rule) {
-  if (rule.table === "pairs") {
-    if (!await remove("pairs", rule.id)) return;
-  } else {
-    if (!await ask(`حذف القاعدة: ${rule.sentence}؟`)) return;
-    await save("subjects", { edge: "off", edge_rule: 0 }, rule.id);
-  }
+  if (!await remove(rule.table, rule.id)) return;
   await refresh();
   say("تم الحذف");
 }
@@ -75,16 +69,16 @@ async function add(form, isReady, job) {
   say("تمت الإضافة");
 }
 
-place("edge").onsubmit = event => {
+place("place").onsubmit = event => {
   event.preventDefault();
-  const id = place("subject").value;
-  return add(event.target, id, () => save("subjects", { edge: "strict", edge_rule: 1 }, id));
+  const id = Number(place("subject").value);
+  return add(event.target, id, () => save("rules", { type: "place", mode: "strict", subject_a: id, choice: "either" }));
 };
 
 place("pair").onsubmit = event => {
   event.preventDefault();
   const [a, b] = [Number(place("a").value), Number(place("b").value)];
-  return add(event.target, a && b, () => save("pairs", { subject_a: a, subject_b: b, [place("field").value]: "strict" }));
+  return add(event.target, a && b, () => save("rules", { type: place("type").value, mode: "strict", subject_a: a, subject_b: b }));
 };
 
 refresh();
