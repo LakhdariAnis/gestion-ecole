@@ -78,7 +78,7 @@ async function change(set) {
   };
   form.append(problem, label, element("p", "", "ما فيها: ضع علامة أمام كل مادة تريدها."), list);
 
-  while (await ask(set.id ? "تغيير مجموعة حصص" : "إضافة مجموعة حصص", "حفظ", "إلغاء", form)) {
+  while (await ask(set.id ? "تعديل مجموعة حصص" : "إضافة مجموعة حصص", "حفظ", "إلغاء", form)) {
     const rest = lines.filter(({ whole }) => !whole.box.checked).flatMap(({ boxes }) => boxes);
     try {
       return await api("POST", "settings/set", {
@@ -108,7 +108,7 @@ load("settings/sets").then(data => {
       if (saved) await list.showNew([saved]);
     },
     action() {
-      const button = sign(element("button", "button", "تغيير"), "edit");
+      const button = sign(element("button", "button", "تعديل"), "edit");
       button.onclick = async () => {
         const saved = await change(button.closest("tr").row); // not the row of the beginning: it may have changed
         if (!saved) return;
@@ -119,7 +119,7 @@ load("settings/sets").then(data => {
     },
     columns: [
       { title: "الاسم", field: "name" },
-      { title: "ما فيها", text: row => row.contents, none: "فارغة، فلا تعمل قواعدها. اضغط على «تغيير» واختر موادها." },
+      { title: "ما فيها", text: row => row.contents, none: "فارغة، فلا تعمل قواعدها. اضغط على «تعديل» واختر موادها." },
       { title: "القواعد التي تستعملها", text: row => row.rules, none: "لا توجد" },
     ],
   });

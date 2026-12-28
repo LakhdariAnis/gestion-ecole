@@ -42,11 +42,10 @@ function line({ level, sentence, page }) {
   return item;
 }
 
-// One line for a preferred rule. It opens the places where the rule is not kept.
+// One line for a preferred rule that is not always kept. It opens the places.
 function wish({ sentence, kept, places }) {
-  const line = element(places.length ? "summary" : "p", places.length ? "warning" : "fine", sentence + " ");
+  const line = element("summary", "warning", sentence + " ");
   line.append(element("b", "", kept));
-  if (!places.length) return line;
   const all = element("ul", "", "");
   all.append(...places.map(text => element("li", "", text)));
   const box = document.createElement("details");
@@ -60,7 +59,15 @@ function showReady({ made, exists, moved, wishes, empty, old, locked, found, che
   place("made").textContent = made ?? "";
   const items = [...found, ...checks].map(line);
   if (old) items.push(element("p", "warning", old));
-  items.push(...wishes.map(wish));
+  items.push(...wishes.filter(({ places }) => places.length).map(wish));
+  const always = wishes.filter(({ places }) => !places.length);
+  if (always.length) {
+    const line = element("details", "", "");
+    const all = element("ul", "", "");
+    all.append(...always.map(({ sentence }) => element("li", "", sentence)));
+    line.append(element("summary", "fine", `القواعد المفضلة المحترمة في كل التوقيت: ${always.length}`), all);
+    items.push(line);
+  }
   if (empty) items.push(element("p", "plain", empty));
   if (!made && !items.length) items.push(element("p", "fine", "كل المعلومات جاهزة. اضغط على الزر."));
   if (locked) items.unshift(element("p", "plain", locked));

@@ -1,5 +1,5 @@
 // Try the pages in a real browser without a window, as the director would, on a slow PC. It fails when something is wrong.
-//   PLAYWRIGHT=<folder of playwright> node tools/try_pages.mjs [year] [day] [bad] [long] [closed] [disk] [power] [exchange] [saved] [wishes] [absent] [change] [cut] [gone] [full] [rules] [kept] [old]
+//   PLAYWRIGHT=<folder of playwright> node tools/try_pages.mjs [year] [day] [bad] [long] [closed] [disk] [power] [exchange] [saved] [wishes] [absent] [change] [cut] [gone] [full] [rules] [kept] [whole] [old]
 // year: the way of a new school year. day: a teacher leaves. bad: a school that cannot work, two clicks.
 // exchange: two teachers change their groups.
 // saved: timetables saved under names, and opened again.
@@ -8,6 +8,7 @@
 // change: Sprint 3 as a whole: save, move, exchange, compare, print what changed, go back; then an absent teacher, a busy time, a hard session.
 // cut: closed in the middle of an exchange with repair. gone: a saved table whose teacher and level are gone. full: the disk is full while a table is saved.
 // rules: a rule of each type is added, changed, switched and removed, with the mouse and with the keys. kept: a timetable with a new rule.
+// whole: Sprint 4 as a whole: a school file of version 0.4.0, the rules of the inspector, a set, a rule, a timetable, a move against a rule, an exchange, print.
 // old: a school file of version 0.3.0 with a timetable.
 // long: very long names. closed: the program is closed while a page is open. disk: the disk is full. power: the power goes while a timetable is made.
 // CHROMIUM=<program>: another browser than the one of playwright.
@@ -75,6 +76,15 @@ class Program {
     const ended = new Promise(resolve => this.process.once("exit", resolve));
     this.process.kill(signal);
     await ended;
+  }
+
+  // Closed, and opened again with this school file.
+  async takeOver(school) {
+    await this.kill();
+    const file = join(this.data, "ecole.db");
+    for (const name of ["", "-wal", "-shm"]) rmSync(file + name, { force: true });
+    copyFileSync(school, file);
+    await this.start();
   }
 
   // Until not one byte more goes on the small disk. Gives back a function that makes room again.
@@ -171,7 +181,7 @@ async function open(program, { video = false } = {}) {
       log("     next:", next);
       return next;
     },
-    messages: async () => (await page.locator("#messages li").allTextContents()).map(text => text.trim()),
+    messages: async () => (await page.locator("#messages > li").allTextContents()).map(text => text.trim()),
     shift: async (group, shift) => {
       await page.locator("#groups tr").filter({ has: page.locator("th", { hasText: group }) }).locator("select").first().selectOption({ label: shift });
       await t.said("تم الحفظ");
@@ -1415,7 +1425,7 @@ Object.assign(WAYS, {
 });
 
 // Sprint 3 as a whole: what the director does with a timetable that he likes, and what can go wrong with it.
-const V030 = "c90ba84"; // the program of version 0.3.0
+const V030 = "c90ba84", V040 = "d669b8e"; // the program of version 0.3.0 and 0.4.0
 const EVERYTHING = "[...document.querySelectorAll('#paper .session')].map(item => item.textContent + item.closest('.line').dataset.day).join()";
 
 // A school with a finished timetable, as the others make it, and an invented name for the pictures.
@@ -1429,6 +1439,12 @@ async function finished(t, seconds = 60) {
   await t.home();
   await t.go("إنشاء التوقيت");
   t.check("a timetable is made", await t.make());
+  return windows(t);
+}
+
+// The windows of the saved tables and of an exchange, and what they change.
+function windows(t) {
+  const { program, page } = t;
   const all = () => JSON.stringify([program.sql(TIMETABLE), program.sql("SELECT group_id, kind_id, teacher_id FROM links ORDER BY 1, 2")]);
   const of = like => program.sql(`SELECT t.id FROM teachers t JOIN kinds k ON k.id = t.kind_id
     JOIN links l ON l.teacher_id = t.id JOIN sessions s ON s.group_id = l.group_id WHERE k.name LIKE '%${like}%' GROUP BY t.id ORDER BY t.id`).map(([id]) => String(id));
@@ -1500,6 +1516,28 @@ function ruleWindow(t) {
       await result.waitFor();
     },
   };
+}
+
+// A folder with the program of an older version and its school file, with a timetable.
+function schoolOf(version) {
+  const before = mkdtempSync(join(tmpdir(), "ecole-before-"));
+  execFileSync("sh", ["-c", 'git archive "$1" ecole | tar -x -C "$2"', "sh", version, before], { cwd: ROOT });
+  // Everything he can have in it: his own names, a free day, a locked session, a move that he can take back.
+  const make = `if True:
+    from ecole import assign, db, moves, solve
+    con = db.connect()
+    with con:
+        con.execute("UPDATE school SET value = 'مدرسة التجربة' WHERE key = 'name'")
+        con.execute("UPDATE school SET value = '25' WHERE key = 'solver_seconds'")
+        con.execute("UPDATE teachers SET name = 'اسم خاص ' || id")
+        con.execute("UPDATE kinds SET free_afternoon = 'off'")
+    assign.assign(con, save=True)
+    data = solve.read(con)
+    sessions, _ = solve.Run(data, 25, 2).timetable()
+    solve.save(con, data, sessions)
+    with con: con.execute("UPDATE sessions SET locked = 1 WHERE id % 20 = 0")`;
+  execFileSync(PYTHON, ["-c", make], { cwd: before, env: { ...process.env, ECOLE_DATA: before } });
+  return before;
 }
 
 // حفظ PDF of what is chosen in the list, and how many pages it has.
@@ -1808,25 +1846,119 @@ Object.assign(WAYS, {
     return t;
   },
 
+  // He opens his school of version 0.4.0 with the new program, and gives it rules.
+  async whole(program) {
+    const before = schoolOf(V040);
+    await program.takeOver(join(before, "ecole.db"));
+    rmSync(before, { recursive: true });
+    invent(program);
+    program.python("from ecole import db; c = db.connect(); c.execute('UPDATE sessions SET locked = 0'); c.commit()"); // the way "old" has them
+    const t = await open(program, { video: true }), { page } = t;
+    const { all, exchange } = windows(t), { window_, result, rows, write, yes, add } = ruleWindow(t);
+    t.check("ready at once", (await page.locator("#next").textContent()).startsWith("التوقيت جاهز"));
+    const first = all();
+
+    await t.go("الإعدادات");
+    await t.go("القواعد");
+    const n = rows().length;
+    await page.locator("#inspector").click();
+    await t.yes();
+    await t.said("تمت الإضافة");
+    t.check("the rules of the inspector are there, the timetable is as before", rows().length === n + 8 && all() === first);
+
+    await t.go("مجموعات الحصص");
+    await page.getByRole("button", { name: "إضافة مجموعة" }).click();
+    await window_.locator("input").first().fill("مواد الحفظ");
+    for (const name of ["التاريخ", "الجغرافيا"]) await window_.locator("li label", { hasText: name }).first().click();
+    await t.shot("set");
+    await yes();
+    await page.locator("tbody tr", { hasText: "التاريخ، الجغرافيا" }).first().waitFor();
+    await t.fits("the sets");
+    await t.shot("sets");
+
+    await t.go("القواعد");
+    t.log("VIDEO from");
+    await t.pause(900);
+    await add(7);
+    await t.pause(700);
+    await write(["مواد الحفظ"], ["الأربعاء", "الخميس"], "الأربعاء، الخميس");
+    t.log("     ", (await result.innerText()).replace(/\n+/g, " / "));
+    await t.pause(1500);
+    await t.shot("rule");
+    await yes();
+    await t.said("تمت الإضافة");
+    await t.pause(900);
+    await t.shot("rules");
+    await t.home();
+    await t.go("إنشاء التوقيت");
+    await page.locator("#new").check();
+    await t.pause(700);
+    t.log("VIDEO wait");
+    t.check("a timetable with all these rules", await t.make());
+    t.log("VIDEO on");
+    await t.pause(1500);
+    t.check("the checker finds nothing", !program.wrong().length, program.wrong()[0]);
+    t.check("the set is on its two days", program.sql(`SELECT DISTINCT d.name FROM sessions s JOIN days d ON d.id = s.day_id JOIN lines n ON n.id = s.line_id
+      JOIN subjects j ON j.id = n.subject_id WHERE j.name IN ('التاريخ', 'الجغرافيا')`).every(([day]) => /الأربعاء|الخميس/.test(day)));
+
+    await t.go("عرض وطباعة");
+    const [[group]] = program.sql(`SELECT count(*) FROM groups g JOIN levels l ON l.id = g.level_id WHERE l.has_timetable
+      AND l.pos < (SELECT min(l.pos) FROM lines n JOIN levels l ON l.id = n.level_id JOIN subjects j ON j.id = n.subject_id WHERE j.name = 'التاريخ')`);
+    await page.locator("#choices").selectOption({ index: group });
+    await t.shot("sheet");
+    await t.pause(2500);
+    t.log("VIDEO to");
+
+    // against a strict rule: he reads which one, and may do it after a question. Then back.
+    const made = all();
+    await page.locator("#edit").click();
+    const picks = page.locator(`${NAMES} .pick`), told = page.locator("#line");
+    let against = "";
+    for (let at = 0; !against && at < await picks.count(); at++) {
+      await picks.nth(at).click();
+      await page.waitForFunction(() => !document.querySelector("#line").textContent.startsWith("انتظر"));
+      const key = await page.evaluate(() => [...placeOf].find(([, place]) => place.force && place.reasons.join().includes("القاعدة:"))?.[0].dataset.key);
+      if (!key) { await page.keyboard.press("Escape"); continue; }
+      const place = page.locator(`#paper [data-key="${key}"]`);
+      await place.hover();
+      against = await told.textContent();
+      await t.shot("against");
+      await place.click();
+    }
+    t.log("     ", against);
+    await t.yes();
+    await page.locator("#line", { hasText: "تم نقل" }).waitFor();
+    t.check("the move names the rule, and is done after a question", against.includes("القاعدة:") && program.wrong().length > 0 && all() !== made);
+    t.log("     ", (await page.locator("#state").innerText()).replace(/\n+/g, " / "));
+    await t.shot("broken");
+    await page.locator("#undo").click();
+    await page.locator("#line", { hasText: "تم التراجع" }).waitFor();
+    t.check("back again, nothing is broken", all() === made && !program.wrong().length);
+
+    await page.locator("[data-list=teachers]").click();
+    await exchange.clash();
+    await t.shot("clash");
+    const start = Date.now();
+    await exchange.main.click();
+    await exchange.ready();
+    t.log("     ", await exchange.result.first().textContent(), `${((Date.now() - start) / 1000).toFixed(1)} s`);
+    await exchange.main.click();
+    await exchange.window_.waitFor({ state: "detached" });
+    t.check("the exchange with its repair is saved, the checker finds nothing", all() !== made && !program.wrong().length, program.wrong()[0]);
+
+    await page.locator("#edit").click();
+    for (const list of ["groups", "teachers"]) {
+      await page.locator(`[data-list=${list}]`).click();
+      await page.locator("#range").selectOption("all");
+      const from = Date.now(), made = await pages(t, `all-${list}`);
+      t.check(`a page for each of the ${list}`, made === await page.locator("#choices option").count(), `${made} pages in ${((Date.now() - from) / 1000).toFixed(1)} s`);
+    }
+    return t;
+  },
+
   // A school file of version 0.3.0 with a timetable: from the folder data, and with «فتح نسخة».
   async old(program) {
-    const before = mkdtempSync(join(tmpdir(), "ecole-030-")), file = join(program.data, "ecole.db");
-    execFileSync("sh", ["-c", 'git archive "$1" ecole | tar -x -C "$2"', "sh", V030, before], { cwd: ROOT });
-    // Everything he can have in it: his own names, a free day, a locked session, a move that he can take back.
-    const make = `if True:
-    from ecole import assign, db, moves, solve
-    con = db.connect()
-    with con:
-        con.execute("UPDATE school SET value = 'مدرسة التجربة' WHERE key = 'name'")
-        con.execute("UPDATE school SET value = '25' WHERE key = 'solver_seconds'")
-        con.execute("UPDATE teachers SET name = 'اسم خاص ' || id")
-        con.execute("UPDATE kinds SET free_afternoon = 'off'")
-    assign.assign(con, save=True)
-    data = solve.read(con)
-    sessions, _ = solve.Run(data, 25, 2).timetable()
-    solve.save(con, data, sessions)
-    with con: con.execute("UPDATE sessions SET locked = 1 WHERE id % 20 = 0")`;
-    execFileSync(PYTHON, ["-c", make], { cwd: before, env: { ...process.env, ECOLE_DATA: before } });
+    const before = schoolOf(V030), file = join(program.data, "ecole.db");
     const rows = path => JSON.parse(python(`if True:
     import json, sqlite3, sys
     c = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True)
@@ -1847,10 +1979,7 @@ Object.assign(WAYS, {
         && r.subject_b === pair.subject_b && r.mode === pair.same_day)) lost.push(["pairs", pair]);
       return [lost.length === 0 && old.sessions.length === 600 && now.sessions.length === 600, JSON.stringify(lost.slice(0, 3))];
     };
-    await program.kill();
-    for (const name of ["", "-wal", "-shm"]) rmSync(file + name, { force: true });
-    copyFileSync(join(before, "ecole.db"), file);
-    await program.start();
+    await program.takeOver(join(before, "ecole.db"));
     const t = await open(program), { page } = t;
     t.check("the old file: every row and value is there", ...isKept());
     t.check("ready at once", (await page.locator("#next").textContent()).startsWith("التوقيت جاهز"), await page.locator("#next").textContent());

@@ -249,6 +249,8 @@ dialog:has(.choices) { width: 760px; max-width: 95vw; }
 
 /* The rules, and the school */
 .reset { margin-inline-end: 12px; border-color: var(--line); font-weight: 400; }
+.rules .explain { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.rules .explain .button { flex: none; }
 .explain { margin-bottom: 12px; padding: 8px 16px; border-inline-start: 6px solid var(--accent); background: #fff; }
 #rules h2 { position: sticky; top: 0; z-index: 1; margin: 0; padding: 6px 16px; background: var(--head); font-size: 18px; }
 #rules ul { margin: 0; padding: 0; list-style: none; }
@@ -366,7 +368,8 @@ dialog.exchange { width: 900px; max-width: 95vw; padding: 16px 24px; font-size: 
 .messages a b { color: var(--accent); text-decoration: underline; white-space: nowrap; }
 .generate .messages .stop { white-space: pre-line; } /* rules that clash, one on each line */
 .generate .messages summary { padding: 8px 16px; border: 0 solid #e08a00; border-inline-start-width: 6px; outline-offset: -3px; cursor: pointer; }
-.generate .messages :is(summary, .fine) b { margin-inline-start: 8px; white-space: nowrap; }
+.generate .messages summary.fine { border-color: #1c6b3a; }
+.generate .messages summary b { margin-inline-start: 8px; white-space: nowrap; }
 .generate .messages details ul { margin: 0; padding: 6px 40px; background: #fff; }
 .messages .plain { border-color: var(--line); background: #fff; }
 .generate .big { min-width: 420px; min-height: 88px; font-size: 30px; }

@@ -188,7 +188,7 @@ function showSpots(places) {
 }
 
 function describe({ grade, force, reasons, day_id, start, with: others }) {
-  const why = reasons.join(" ");
+  const why = reasons.slice(0, 2).join(" ") + (reasons.length > 2 ? " وأسباب أخرى." : ""); // two lines are free
   if (grade === "no") return `✕ ${GRADES.no}. ${why}${force ? " اضغط إذا أردت النقل رغم ذلك." : ""}`;
   const names = others.map(id => `«${sessionOf(id).name}»`).join("، ");
   return `${grade === "good" ? "✓" : "!"} ${GRADES[grade]}: يوم ${dayName(day_id)} على ${time(start)}. يتغير معها مكان ${names}. ${why}`;

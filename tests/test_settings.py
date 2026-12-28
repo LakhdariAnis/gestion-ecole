@@ -1,9 +1,11 @@
 import sqlite3
+import subprocess
+import sys
 from contextlib import closing
 from unittest import mock
 
-from ecole import api, assign, db, settings, solve, wording
-from ecole.check import check
+from ecole import api, assign, db, reasons, settings, solve, wording
+from ecole.check import check, kept
 from tests.test_db import Case
 from tests.test_server import Web
 
@@ -171,6 +173,55 @@ class Rules(Settings):
         self.ok("POST", "settings/set", {"name": "x", "subjects": [], "lines": []})
         body = {"type": "place", "set_a": self.one("SELECT max(id) FROM sets"), "choice": "last", "levels": LEVELS}
         self.assertEqual(self.ok("POST", "settings/try-rule", body)["now"], settings.NO_SESSIONS)
+
+    def test_closed_while_a_rule_is_saved(self):
+        """The program ends when all is written but not saved: the rule stays as it was, with its days."""
+        id = self.save("days", subject_a=6, days=[1, 2])
+        before = list(self.db.iterdump())
+        code = f"""if True:
+            import os
+            from ecole import settings
+            settings._what_rules_say = lambda con: os._exit(7)
+            settings.answer("POST", ["rule"], {{"id": {id}, "type": "days", "subject_a": 7, "days": [5], "levels": [1]}})"""
+        self.assertEqual(subprocess.run([sys.executable, "-c", code]).returncode, 7)
+        self.assertEqual(list(self.open().iterdump()), before)
+        self.save("days", subject_a=7, days=[5])
+
+    def test_full_disk(self):
+        connect = db.connect
+
+        def small():
+            con = connect()
+            con.execute(f"PRAGMA max_page_count = {pages}")
+            return con
+
+        pages = self.one("PRAGMA page_count")
+        junk = "INSERT INTO rules (type, mode, subject_a, choice) VALUES ('place', 'off', 6, 'last')"
+        with closing(small()) as con, self.assertRaises(sqlite3.OperationalError):
+            while True:
+                con.execute(junk)
+                con.commit()
+        before = list(self.db.iterdump())
+        body = {"type": "days", "subject_a": 6, "days": [5], "levels": LEVELS}
+        with mock.patch.object(db, "connect", small), mock.patch("traceback.print_exc"):
+            self.refuses(507, api.DISK_FULL, "POST", "settings/rule", body)
+        self.assertEqual(list(self.db.iterdump()), before)
+        self.ok("POST", "settings/rule", body)
+
+    def test_a_set_whose_only_subject_is_removed(self):
+        """The set and its strict rule stay, and do nothing."""
+        with self.db:
+            self.db.execute("INSERT INTO subjects (id, name, short, color, kind_id) SELECT 99, 'x', 'x', color, kind_id FROM subjects WHERE id = 6")
+        set = self.ok("POST", "settings/set", {"name": "y", "subjects": [99], "lines": []})["id"]
+        id = self.save("place", set_a=set, choice="last")
+        before = [r.sentence for r in reasons.find(self.db)]
+        self.assertEqual(self.call("DELETE", "subjects/99?sure=1")[0], 200)
+        row = next(row for row in self.ok("GET", "settings/sets")["rows"] if row["id"] == set)
+        self.assertEqual((row["contents"], row["rules"]), ("", "«y»: كل حصة في آخر الفترة"))
+        self.assertEqual([r.sentence for r in reasons.find(self.db)], before)
+        self.assertNotIn(id, kept(self.db, check(self.db)))
+        assign.assign(self.db, save=True)
+        self.assertNotIn(id, {r.row for g in solve.School(solve.read(self.db)).groups for r in g.rules})
 
     def test_the_sets_of_the_beginning_come_back(self):
         """Also when he changed them, but not a session that the beginning does not know."""
