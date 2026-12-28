@@ -19,10 +19,29 @@ class Broken(NamedTuple):
     day: str = ""
     start: int | None = None  # minutes from midnight
     detail: str = ""
+    row: int | None = None  # id in the table rules; None: another rule
+    other: str = ""  # of a row: the name of its other set, or its choice
+
+
+class Rule(NamedTuple):
+    """A row of the table rules, for one level. sprint/rules.md says what each type means."""
+    row: int
+    type: str
+    mode: str
+    a: frozenset  # ids of lines
+    b: frozenset
+    choice: str
+    days: frozenset
+    name_a: str
+    name_b: str
+    first: frozenset  # 'place': the lines that may stand between a session of A and the beginning of the period
+    last: frozenset  # the same for the end
 
 
 # Rules that the school chooses. All others say that the timetable does not fit the school at all.
-SCHOOL_RULES = {"edge", "max_per_day", "same_day", "alternate", "free_day", "free_afternoon", "busy", "morning"}
+SCHOOL_RULES = {"edge", "max_per_day", "same_day", "alternate", "free_day", "free_afternoon", "busy", "morning",
+                "together", "next", "not_same_day", "not_next_day", "part", "place", "not_after", "days"}
+TWO = {"together", "next", "not_same_day", "not_after"}  # types that do nothing without a session of B
 
 
 class School:
@@ -65,7 +84,58 @@ class School:
                 for a, b in itertools.pairwise(day) if a["period"] < b["period"] and b["start"] == self.afternoon]
         self.noon = max(noon, default=(0, 0))
         self.blocks = {g["id"]: times[g["level_id"], g["shift_id"]] for g in self.groups.values()}
+        self.periods = {}  # group -> [(day, [(start, end) of each period])], in the order of the week
+        for g in self.groups.values():
+            week = self.blocks[g["id"]]
+            self.periods[g["id"]] = [(day, [(some[0]["start"], some[-1]["end"]) for some in (
+                [b for b in week[day] if b["period"] == n] for n in sorted({b["period"] for b in week[day]}))])
+                for day in self.days if day in week]
+        self.rules = self._rules(rows)
         self.study_days = {day for g in self.groups.values() if g["has_timetable"] for day in self.blocks[g["id"]]}
+
+    def _rules(self, rows):
+        """{level: its rules}, without those that are off or do nothing there."""
+        members, levels, days = defaultdict(list), defaultdict(set), defaultdict(set)
+        for m in rows("SELECT * FROM members"):
+            members[m["set_id"]].append(m)
+        for r in rows("SELECT * FROM rule_levels"):
+            levels[r["rule_id"]].add(r["level_id"])
+        for r in rows("SELECT * FROM rule_days"):
+            days[r["rule_id"]].add(r["day_id"])
+        names = {s["id"]: s["name"] for s in rows("SELECT * FROM sets")}
+        # A copied row says the same as an old column, which is checked below.
+        table = rows("SELECT * FROM rules WHERE mode <> 'off' AND NOT copied ORDER BY id")
+
+        def side(rule, end, lines):
+            """The name of A or B, and its lines among these."""
+            set_id, subject = rule[f"set_{end}"], rule[f"subject_{end}"]
+            some = members[set_id] if set_id else [{"subject_id": subject, "line_id": None}]
+            subjects, single = {m["subject_id"] for m in some}, {m["line_id"] for m in some}
+            return (names[set_id] if set_id else self.subjects[subject]["name"] if subject else "",
+                    frozenset(n["id"] for n in lines if n["subject_id"] in subjects or n["id"] in single))
+
+        found = {}
+        for level in {g["level_id"] for g in self.groups.values()}:
+            lines, here = [n for n in self.lines.values() if n["level_id"] == level], []
+            # The sessions with a place at an end, by the mode of their rule. Those of subjects.edge have one too.
+            ends = {(end, mode): {n["id"] for n in lines if self.subjects[n["subject_id"]]["edge"] == mode}
+                    for end in ("first", "last") for mode in ("strict", "preferred")}
+            for r in table:
+                if not r["all_levels"] and level not in levels[r["id"]]:
+                    continue
+                (name_a, a), (name_b, b) = side(r, "a", lines), side(r, "b", lines)
+                b -= a
+                if not a or r["type"] in TWO and not b:
+                    continue
+                here.append(Rule(r["id"], r["type"], r["mode"], a, b, r["choice"], frozenset(days[r["id"]]),
+                                 name_a, name_b, frozenset(), frozenset()))
+                for end in ("first", "last") if r["type"] == "place" else ():
+                    if r["choice"] in (end, "either"):
+                        ends[end, r["mode"]] |= a
+            # A strict rule never leans on a preferred one.
+            found[level] = [r._replace(**{end: frozenset(ends[end, "strict"] | (ends[end, "preferred"] if r.mode == "preferred" else set()))
+                                          for end in ("first", "last")}) if r.type == "place" else r for r in here]
+        return found
 
     def teacher(self, group, session):
         """The id of the teacher of a session, or None."""
@@ -168,7 +238,117 @@ def check_group(school, group, mine):
             if by_day.get((subject, day)) and by_day.get((subject, following)):
                 found.append(Broken("alternate", mode, title, name_of(subjects[subject]), names[following],
                                     by_day[subject, following][0]["start"], subjects[subject]["name"]))
+
+    rules = school.rules[group["level_id"]]
+    week = _week(school, group, mine) if rules else ()
+    for rule in rules:
+        for s in TYPES[rule.type](rule, week):
+            line = lines[s["line_id"]]
+            subject, detail = subjects[line["subject_id"]], line["label"] or subjects[line["subject_id"]]["name"]
+            other = rule.choice or (rule.name_b if s["line_id"] in rule.a else rule.name_a)
+            if rule.type == "not_same_day":  # these two are about the sets, not about one session
+                detail, other = rule.name_a, rule.name_b
+            elif rule.type == "not_next_day":
+                detail, other = rule.name_a if s["line_id"] in rule.a else rule.name_b, ""
+            found.append(Broken(rule.type, rule.mode, title, name_of(subject), names[s["day_id"]], s["start"], detail,
+                                rule.row, other))
     return found
+
+
+def kept(con, found):
+    """{id in the table rules: (kept, all)}, of the rules that are not off. found: what check() says."""
+    school, broken = School(con), Counter(b.row for b in found)
+    every = Counter({r.row: 0 for rules in school.rules.values() for r in rules})
+    for id, group in school.groups.items():
+        if group["has_timetable"] and school.sessions[id]:
+            week = _week(school, group, school.sessions[id])
+            lines = Counter(s["line_id"] for day in week for some in day for s in some)
+            for r in school.rules[group["level_id"]]:
+                if r.type == "not_same_day":
+                    every[r.row] += len(week)
+                elif r.type == "not_next_day":
+                    every[r.row] += (len(week) - 1) * (1 + bool(r.b)) if week else 0
+                else:
+                    every[r.row] += sum(lines[n] for n in (r.b if r.type in TWO else r.a))
+    return {row: (n - broken[row], n) for row, n in every.items()}
+
+
+def _week(school, group, mine):
+    """The sessions of a group: a list for each study day, in it a list for each period."""
+    on = defaultdict(list)
+    for s in mine:
+        on[s["day_id"]].append(s)
+    return [[[s for s in on[day] if start <= s["start"] < end] for start, end in periods]
+            for day, periods in school.periods[group["id"]]]
+
+
+# One function for each type of rule. Each gives a session for every time that the rule is broken.
+
+def _together(rule, week):
+    for day in week:
+        surplus = worst = 0
+        for s in itertools.chain(*day):
+            surplus += (s["line_id"] in rule.b) - (s["line_id"] in rule.a)
+            if surplus > worst:
+                worst = surplus
+                yield s
+
+
+def _next(rule, week):
+    for some in itertools.chain(*week):
+        for before, s in zip([None, *some], some):
+            if s["line_id"] in rule.b and (before is None or before["line_id"] not in rule.a):
+                yield s
+
+
+def _not_same_day(rule, week):
+    for day in week:
+        firsts = [next((s for s in itertools.chain(*day) if s["line_id"] in one), None) for one in (rule.a, rule.b)]
+        if all(firsts):
+            yield max(firsts, key=lambda s: s["start"])
+
+
+def _not_next_day(rule, week):
+    for one in (rule.a, rule.b):
+        firsts = [next((s for s in itertools.chain(*day) if s["line_id"] in one), None) for day in week]
+        for before, s in itertools.pairwise(firsts):
+            if before and s:
+                yield s
+
+
+def _part(rule, week):
+    for day in week:
+        for i, some in enumerate(day):
+            if (i == 0) != (rule.choice == "first"):
+                yield from (s for s in some if s["line_id"] in rule.a)
+
+
+def _place(rule, week):
+    for some in itertools.chain(*week):
+        for i, s in enumerate(some):
+            if s["line_id"] in rule.a and not (
+                    rule.choice != "last" and all(o["line_id"] in rule.first for o in some[:i])
+                    or rule.choice != "first" and all(o["line_id"] in rule.last for o in some[i + 1:])):
+                yield s
+
+
+def _not_after(rule, week):
+    for some in itertools.chain(*week):
+        seen = False
+        for s in some:
+            if seen and s["line_id"] in rule.b:
+                yield s
+            seen = seen or s["line_id"] in rule.a
+
+
+def _on_days(rule, week):
+    for s in itertools.chain(*itertools.chain(*week)):
+        if s["line_id"] in rule.a and s["day_id"] not in rule.days:
+            yield s
+
+
+TYPES = {"together": _together, "next": _next, "not_same_day": _not_same_day, "not_next_day": _not_next_day,
+         "part": _part, "place": _place, "not_after": _not_after, "days": _on_days}
 
 
 def check_teacher(school, teacher, work):
@@ -283,10 +463,13 @@ def _twice(rule, uses, names, teacher="", detail=""):
 def main():
     with closing(db.connect()) as con:
         found, empty = check(con), empty_time(con)
+        counts = kept(con, found)
     sys.stdout.reconfigure(encoding="utf-8")
     for b in found:
         time = "" if b.start is None else f"{b.start // 60}:{b.start % 60:02}"
         print(" | ".join([b.mode, b.rule, b.group, b.teacher, b.day, time, b.detail]))
+    for row, (n, every) in counts.items():
+        print(f"rule {row}: kept {n} of {every}")
     print(f"{sum(b.mode == 'strict' for b in found)} strict, {sum(b.mode == 'preferred' for b in found)} preferred")
     print(f"{sum(minutes for _, minutes in empty)} minutes of empty time between the sessions of {len(empty)} teachers")
     return any(b.mode == "strict" for b in found)
