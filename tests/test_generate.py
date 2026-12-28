@@ -213,7 +213,7 @@ class Generate(Tiny, Web):
         self.assertEqual(self.ended()["longer"], "80 ثانية")
 
     def test_wishes_that_are_not_kept(self):
-        self.change("UPDATE pairs SET alternate = 'preferred', same_day = 'preferred'",
+        self.change("UPDATE rules SET mode = 'preferred' WHERE type <> 'place'",
                     "UPDATE kinds SET free_day = 'preferred' WHERE id > 1", f"UPDATE lines SET count = 3 WHERE id = {10 + GREEK}",
                     f"UPDATE lines SET count = 3 WHERE id = {10 + CALC}")
         self.fake("sessions, _ = solve.Run(data).timetable()\nsay('better', sessions=sessions)\nsay('done', proven=False)")
@@ -222,9 +222,9 @@ class Generate(Tiny, Web):
         self.assertEqual(state["made"], "تم إنشاء توقيت 3 أفواج")
         self.assertEqual(state["longer"], "120 ثانية")
         self.assertEqual(len(state["wishes"]), len(check(self.db)))
-        self.assertIn("Red A: Greek يوم Due وفي اليوم الذي قبله.", state["wishes"])
+        self.assertIn("Red A: «Greek» يوم Due وفي اليوم الذي قبله.", state["wishes"])
         self.assertIn("Teacher 40: بدون يوم راحة.", state["wishes"])
-        self.assertTrue(any("Greek وLatin في نفس اليوم" in wish for wish in state["wishes"]), state["wishes"])
+        self.assertTrue(any("«Greek» و«Latin» في نفس اليوم" in wish for wish in state["wishes"]), state["wishes"])
 
     def test_empty_time_in_one_line(self):
         self.by_hand()

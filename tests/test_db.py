@@ -1,4 +1,5 @@
 import os
+import re
 import sqlite3
 import tempfile
 import unittest
@@ -34,16 +35,43 @@ class Case(unittest.TestCase):
     def one(self, sql, *args):
         return self.db.execute(sql, args).fetchone()[0]
 
+    def old_rules(self):
+        """The rules in the columns of version 15 too, as until then."""
+        for sql in (
+            "ALTER TABLE subjects ADD COLUMN edge TEXT NOT NULL DEFAULT 'off' CHECK (edge IN ('strict', 'preferred', 'off'))",
+            "ALTER TABLE subjects ADD COLUMN edge_rule INTEGER NOT NULL DEFAULT 0 CHECK (edge_rule IN (0, 1))",
+            "ALTER TABLE lines ADD COLUMN morning INTEGER NOT NULL DEFAULT 0 CHECK (morning IN (0, 1))",
+            "ALTER TABLE rules ADD COLUMN copied INTEGER NOT NULL DEFAULT 0 CHECK (copied IN (0, 1))",
+            """CREATE TABLE pairs (
+                id INTEGER PRIMARY KEY,
+                subject_a INTEGER NOT NULL REFERENCES subjects (id) ON DELETE CASCADE,
+                subject_b INTEGER NOT NULL REFERENCES subjects (id) ON DELETE CASCADE,
+                same_day TEXT NOT NULL DEFAULT 'off' CHECK (same_day IN ('strict', 'preferred', 'off')),
+                alternate TEXT NOT NULL DEFAULT 'off' CHECK (alternate IN ('strict', 'preferred', 'off')),
+                CHECK (subject_a <> subject_b)
+            ) STRICT""",
+            "CREATE UNIQUE INDEX pairs_once ON pairs (min(subject_a, subject_b), max(subject_a, subject_b))",
+            """UPDATE subjects SET edge = r.mode, edge_rule = 1 FROM rules r
+               WHERE r.type = 'place' AND r.choice = 'either' AND r.subject_a = subjects.id""",
+            "UPDATE lines SET morning = 1 WHERE id IN (SELECT line_id FROM members)",
+            """INSERT INTO pairs (subject_a, subject_b, same_day, alternate) SELECT a.subject_a, a.subject_b, a.mode, b.mode
+               FROM rules a JOIN rules b USING (subject_a, subject_b) WHERE a.type = 'not_same_day' AND b.type = 'not_next_day'""",
+            "INSERT INTO school SELECT 'morning', mode FROM rules WHERE type = 'part'",
+            "UPDATE rules SET copied = 1",
+        ):
+            self.db.execute(sql)
+
     def drop_rules(self):
-        """The tables of version 15 did not exist before."""
+        """The tables of version 15 did not exist before, only the old columns."""
+        self.old_rules()
         for table in ("members", "rule_levels", "rule_days", "rules", "sets"):
             self.db.execute(f"DROP TABLE {table}")
 
     def rules(self):
-        """The rows made from the old columns: (type, mode, A, B, choice), a set as its name."""
+        """The rules for all levels: (type, mode, A, B, choice), a set as its name."""
         return [tuple(row) for row in self.db.execute("""
             SELECT r.type, r.mode, coalesce(s.name, r.subject_a), r.subject_b, r.choice FROM rules r
-            LEFT JOIN sets s ON s.id = r.set_a WHERE copied AND all_levels AND set_b IS NULL ORDER BY r.id""")]
+            LEFT JOIN sets s ON s.id = r.set_a WHERE all_levels AND set_b IS NULL ORDER BY r.id""")]
 
     def members(self, column="line_id"):
         return [row[0] for row in self.db.execute(f"SELECT {column} FROM members WHERE {column} ORDER BY 1")]
@@ -107,6 +135,10 @@ class File(Case):
     def dump(self):
         return list(self.db.iterdump())
 
+    def content(self):
+        """The dump without the white space that a removed column leaves in the text of its table, in any order."""
+        return sorted(re.sub(r"\s+\)", ")", line) for line in self.dump())
+
     def test_open_again_seeds_nothing_twice(self):
         with self.db:
             self.db.execute("DELETE FROM rooms WHERE id = (SELECT max(id) FROM rooms)")
@@ -146,10 +178,9 @@ class File(Case):
             self.assertEqual(con.execute("PRAGMA user_version").fetchone()[0], 1)
             self.assertEqual(list(con.iterdump()), old)
         self.assertEqual(self.one("PRAGMA user_version"), db.VERSION)
-        self.assertEqual(self.one("SELECT count(*) FROM lines WHERE morning = 0"), lines)
+        self.assertEqual(self.one("SELECT count(*) FROM lines"), lines)
         self.assertEqual(self.one("SELECT value FROM school WHERE key = 'solver_seconds'"), "60")
         self.assertEqual(self.one("SELECT value FROM school WHERE key = 'director'"), "")
-        self.assertEqual(self.one("SELECT group_concat(edge) FROM subjects WHERE edge_rule"), "strict,strict,strict")
         self.assertEqual(self.one("SELECT count(*) FROM kinds WHERE words <> ''"), 4)
         self.assertEqual(self.one("SELECT group_concat(id) FROM kinds WHERE free_afternoon = 'preferred'"), "1")
         self.assertEqual(self.one("SELECT group_concat(id) FROM kinds WHERE no_holes = 'preferred'"), "2,3,4")
@@ -158,8 +189,8 @@ class File(Case):
 
     def test_new_file_has_the_rules_of_today(self):
         self.assertEqual(self.rules(), START)
-        self.assertEqual(self.members(), [r[0] for r in self.db.execute("SELECT id FROM lines WHERE morning ORDER BY id")])
         self.assertGreater(len(self.members()), 10)
+        self.assertEqual(self.one("SELECT count(*) FROM members JOIN lines n ON n.id = line_id WHERE n.subject_id > 2"), 0)
 
     def upgraded_from_14(self, *changes):
         """The school after these changes in version 0.4.0. Nothing else may differ, and there is a copy."""
@@ -175,13 +206,37 @@ class File(Case):
         copy, = (db.path().parent / "copies").iterdir()
         with closing(sqlite3.connect(copy)) as con:
             self.assertEqual(list(con.iterdump()), old)
-        self.assertLessEqual(set(old), set(self.dump()))
+        changed = re.compile("pairs|(TABLE|INTO) \"?(subjects|lines)\\b|'morning'")
+        self.assertLessEqual({line for line in old if not changed.search(line)}, set(self.dump()))
         self.assertEqual(self.db.execute("PRAGMA foreign_key_check").fetchall(), [])
 
     def test_file_of_version_14_has_the_same_tables(self):
-        new = self.dump()
+        new = self.content()
         self.upgraded_from_14()
-        self.assertEqual(sorted(self.dump()), sorted(new))
+        self.assertEqual(self.content(), new)
+
+    def test_file_of_version_15_keeps_his_last_changes(self):
+        """The rows of version 15 were a copy that nothing kept up to date. His own rows stay."""
+        self.old_rules()
+        for sql in ("UPDATE subjects SET edge = 'preferred' WHERE id = 9", "UPDATE lines SET morning = id = 3",
+                    "UPDATE pairs SET alternate = 'strict'", "UPDATE school SET value = 'off' WHERE key = 'morning'",
+                    "INSERT INTO rules (type, mode, subject_a, choice) VALUES ('part', 'strict', 1, 'second')"):
+            self.db.execute(sql)
+        self.db.commit()
+        self.db.execute("PRAGMA user_version = 15")
+        self.db.close()
+        self.db = self.open()
+        self.assertEqual(self.one("PRAGMA user_version"), db.VERSION)
+        self.assertEqual(self.members(), [3])
+        self.assertEqual(sorted(self.rules(), key=str), sorted([
+            ("part", "off", db.HARD, None, "first"), ("part", "strict", 1, None, "second"),
+            ("place", "preferred", 9, None, "either"), *START[2:4],
+            START[4], ("not_next_day", "strict", 10, 11, "")], key=str))
+        for table, columns in (("subjects", {"edge", "edge_rule"}), ("lines", {"morning"}), ("rules", {"copied"})):
+            self.assertFalse(columns & {r["name"] for r in self.db.execute(f"PRAGMA table_info({table})")})
+        self.assertEqual(self.one("SELECT count(*) FROM sqlite_master WHERE name LIKE 'pairs%'"), 0)
+        self.assertEqual(self.one("SELECT count(*) FROM school WHERE key = 'morning'"), 0)
+        self.assertEqual(self.one("SELECT count(*) FROM pragma_foreign_key_check"), 0)
 
     def test_file_of_version_14_with_changed_rules(self):
         self.upgraded_from_14(
@@ -214,7 +269,7 @@ class File(Case):
 
     def test_file_of_version_8_opens_and_keeps_its_data(self):
         self.db.execute("INSERT INTO kinds (name, homeroom) VALUES ('One group', 1), ('Several groups', 0)")
-        new = self.dump()
+        new = self.content()
         self.drop_rules()
         self.db.execute("DROP TABLE busy")  # of version 12
         for table in ("saved_sessions", "saved_links", "saved"):  # of version 10
@@ -229,7 +284,7 @@ class File(Case):
         self.assertEqual([tuple(row)[:-1] for row in self.db.execute("SELECT * FROM kinds")], kinds)
         self.assertEqual([row["no_holes"] for row in self.db.execute("SELECT * FROM kinds ORDER BY id")],
                          ["off", "preferred", "preferred", "preferred", "off", "preferred"])
-        self.assertEqual([line for line in self.dump() if "kinds" not in line], [line for line in new if "kinds" not in line])
+        self.assertEqual([line for line in self.content() if "kinds" not in line], [line for line in new if "kinds" not in line])
 
     def test_file_of_version_9_opens_and_keeps_its_data(self):
         def columns():
@@ -253,7 +308,7 @@ class File(Case):
             self.assertEqual(list(con.iterdump()), old)
 
     def test_file_of_version_11_opens_and_keeps_its_data(self):
-        new = self.dump()
+        new = self.content()
         self.drop_rules()
         self.db.execute("DROP TABLE busy")
         self.db.commit()
@@ -262,13 +317,13 @@ class File(Case):
         self.db.close()
         self.db = self.open()
         self.assertEqual(self.one("PRAGMA user_version"), db.VERSION)
-        self.assertEqual(sorted(self.dump()), sorted(new))
+        self.assertEqual(self.content(), new)
         copy, = (db.path().parent / "copies").iterdir()
         with closing(sqlite3.connect(copy)) as con:
             self.assertEqual(list(con.iterdump()), old)
 
     def test_file_of_version_12_opens_and_keeps_its_data(self):
-        new = self.dump()
+        new = self.content()
         self.drop_rules()
         self.db.execute("DELETE FROM school WHERE key = 'morning'")
         self.db.commit()
@@ -277,13 +332,13 @@ class File(Case):
         self.db.close()
         self.db = self.open()
         self.assertEqual(self.one("PRAGMA user_version"), db.VERSION)
-        self.assertEqual(sorted(self.dump()), sorted(new))
+        self.assertEqual(self.content(), new)
         copy, = (db.path().parent / "copies").iterdir()
         with closing(sqlite3.connect(copy)) as con:
             self.assertEqual(list(con.iterdump()), old)
 
     def test_file_of_version_13_opens_and_keeps_its_data(self):
-        new = self.dump()
+        new = self.content()
         self.drop_rules()
         self.db.execute("DELETE FROM school WHERE key LIKE 'word_%'")
         self.db.commit()
@@ -292,7 +347,7 @@ class File(Case):
         self.db.close()
         self.db = self.open()
         self.assertEqual(self.one("PRAGMA user_version"), db.VERSION)
-        self.assertEqual(sorted(self.dump()), sorted(new))
+        self.assertEqual(self.content(), new)
         copy, = (db.path().parent / "copies").iterdir()
         with closing(sqlite3.connect(copy)) as con:
             self.assertEqual(list(con.iterdump()), old)
@@ -316,7 +371,7 @@ class File(Case):
 
 class Checks(Case):
     def test_modes(self):
-        for table, column in (("kinds", "free_day"), ("kinds", "free_afternoon"), ("subjects", "edge"), ("pairs", "same_day"), ("pairs", "alternate")):
+        for table, column in (("kinds", "free_day"), ("kinds", "free_afternoon"), ("rules", "mode")):
             for mode in ("strict", "preferred", "off"):
                 self.db.execute(f"UPDATE {table} SET {column} = ?", [mode])
             self.refused(f"UPDATE {table} SET {column} = 'maybe'")
@@ -332,9 +387,6 @@ class Checks(Case):
         self.db.execute(add, (675, 700))  # starts when the morning ends
         self.refused("UPDATE blocks SET start = 670 WHERE start = 675 AND day_id = 3 AND level_id = 1 AND shift_id = 1")
         self.db.execute("UPDATE blocks SET end = 710 WHERE start = 675 AND day_id = 3 AND level_id = 1 AND shift_id = 1")
-
-    def test_a_pair_exists_once(self):
-        self.refused("INSERT INTO pairs (subject_a, subject_b) SELECT subject_b, subject_a FROM pairs")
 
     def test_rules(self):
         def add(type="place", mode="strict", a=1, b=None, choice="", **more):

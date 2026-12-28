@@ -8,6 +8,7 @@ from tests.test_db import Case
 from tests.test_server import Web
 
 SCIENCE, SPORT, FRENCH, ENGLISH = 4, 9, 10, 11
+HARD = api.rule_sentence("part", "first", db.HARD, None)
 
 
 class Settings(Web):
@@ -22,9 +23,11 @@ class Settings(Web):
     def school(self):
         """All that is in the database, without the numbers of the rows that are written again."""
         tables = {t: [dict(r) for r in self.db.execute(f"SELECT * FROM {t}")] for t in (*api.TABLES, "sessions")}
-        for table in ("lines", "blocks", "pairs"):
+        for table in ("lines", "blocks", "rules"):
             for row in tables[table]:
                 del row["id"]
+        tables["hard"] = [tuple(r) for r in self.db.execute(
+            f"SELECT level_id, subject_id, label, minutes, count FROM lines n WHERE {api.IS_HARD}")]
         return {t: sorted(map(repr, rows)) for t, rows in tables.items()}
 
     def session(self):
@@ -41,7 +44,7 @@ class Settings(Web):
 class Rules(Settings):
     def test_sentences(self):
         self.assertEqual(self.rules(), {
-            settings.MORNING: "preferred",
+            HARD: "preferred",
             "التربية البدنية في أول الفترة أو آخرها": "strict",
             "اللغة الفرنسية في أول الفترة أو آخرها": "strict",
             "اللغة الإنجليزية في أول الفترة أو آخرها": "strict",
@@ -61,14 +64,15 @@ class Rules(Settings):
         after = self.rules()
         self.assertEqual((len(after), set(after.values())), (13, {"off"}))  # a rule that is off can come back
 
-    def test_morning_goes_back_with_the_rules_only(self):
-        self.ok("PUT", "school/morning", {"value": "strict"})
-        self.assertEqual(self.call("PUT", "school/morning", {"value": "often"})[0], 400)
-        self.assertNotIn("morning", self.ok("GET", "sheets")["school"])
+    def test_hard_sessions_go_back_with_the_rules_only(self):
+        rule = next(r for r in self.ok("GET", "settings/rules")["rules"] if r["sentence"] == HARD)
+        self.assertFalse(rule["removable"])
+        self.ok("PUT", f"rules/{rule['id']}", {"mode": "strict"})
+        self.assertNotEqual(self.call("PUT", f"rules/{rule['id']}", {"mode": "often"})[0], 200)
         self.reset("school")
-        self.assertEqual(self.rules()[settings.MORNING], "strict")
+        self.assertEqual(self.rules()[HARD], "strict")
         self.reset("rules")
-        self.assertEqual(self.rules()[settings.MORNING], "preferred")
+        self.assertEqual(self.rules()[HARD], "preferred")
 
     def test_no_holes_is_never_strict(self):
         for rule in self.ok("GET", "settings/rules")["rules"]:
@@ -77,16 +81,17 @@ class Rules(Settings):
 
     def test_add_and_remove(self):
         sentence = "التربية العلمية والتكنولوجية في أول الفترة أو آخرها"
-        self.ok("PUT", f"subjects/{SCIENCE}", {"edge": "strict", "edge_rule": 1})
+        rule = self.ok("POST", "rules", {"type": "place", "mode": "strict", "subject_a": SCIENCE, "choice": "either"})
         self.assertEqual(self.rules()[sentence], "strict")
-        self.assertEqual([s["id"] for s in self.ok("GET", "settings/rules")["subjects"] if s["has_edge"]],
+        self.assertEqual([s["id"] for s in self.ok("GET", "settings/rules")["subjects"] if s["has_place"]],
                          [SCIENCE, SPORT, FRENCH, ENGLISH])
-        self.ok("PUT", f"subjects/{SCIENCE}", {"edge": "off", "edge_rule": 0})
+        self.asks(f"حذف القاعدة: {sentence}؟", "DELETE", f"rules/{rule['id']}")
         self.assertNotIn(sentence, self.rules())
-        self.refuses(409, "توجد قاعدة لهاتين المادتين من قبل. غيّر القاعدة الموجودة.",
-                     "POST", "pairs", {"subject_a": ENGLISH, "subject_b": FRENCH, "same_day": "strict"})
-        self.asks("حذف القاعدتين بين اللغة الفرنسية واللغة الإنجليزية؟", "DELETE", "pairs/1")
-        self.assertEqual(len(self.rules()), 11)
+        for type in ("not_same_day", "not_next_day"):
+            self.refuses(409, api.SAME_RULE, "POST", "rules",
+                         {"type": type, "mode": "strict", "subject_a": ENGLISH, "subject_b": FRENCH})
+        self.asks("حذف القاعدة: اللغة الفرنسية واللغة الإنجليزية ليستا في نفس اليوم؟", "DELETE", "rules/5")
+        self.assertEqual(len(self.rules()), 12)
 
 
 class Kinds(Settings):
@@ -193,10 +198,10 @@ class Reset(Settings):
                 # rules
                 "UPDATE kinds SET name = 'k', free_day = 'off', no_holes = 'off' WHERE id = 3",
                 "INSERT INTO kinds (name) VALUES ('new')",
-                "UPDATE subjects SET edge = 'off', edge_rule = 0 WHERE id = 9",
-                "UPDATE subjects SET edge = 'preferred', edge_rule = 1 WHERE id = 4",
-                "DELETE FROM pairs",
-                "INSERT INTO pairs (subject_a, subject_b, same_day) VALUES (1, 2, 'strict')",
+                "UPDATE rules SET mode = 'off' WHERE subject_a = 9",
+                "DELETE FROM rules WHERE type = 'not_same_day'",
+                "INSERT INTO rules (type, mode, subject_a, subject_b) VALUES ('together', 'strict', 1, 2)",
+                "DELETE FROM members WHERE line_id IN (SELECT id FROM lines WHERE level_id = 4)",
                 # school
                 "UPDATE school SET value = 'other' WHERE key <> 'year'",
             ):
@@ -248,7 +253,7 @@ class Reset(Settings):
         self.reset("rules")
         self.assertEqual(self.one("SELECT kind_id FROM subjects WHERE id = 30"), 3)
         self.assertEqual(self.one("SELECT count(*) FROM lines WHERE subject_id = 30"), 2)
-        self.assertEqual(self.one("SELECT subject_a FROM pairs"), 30)
+        self.assertEqual(self.one("SELECT subject_a FROM rules WHERE type = 'not_same_day'"), 30)
 
 
 class Timetable(Case):
@@ -264,5 +269,6 @@ class Timetable(Case):
         solve.save(self.db, data, sessions)
 
     def test_strict_alternation_and_science_at_the_edge(self):
-        self.make("UPDATE pairs SET alternate = 'strict'", f"UPDATE subjects SET edge = 'strict', edge_rule = 1 WHERE id = {SCIENCE}")
-        self.assertEqual([b for b in check(self.db) if b.mode == "strict" or b.rule == "alternate"], [])
+        self.make("UPDATE rules SET mode = 'strict' WHERE type = 'not_next_day'",
+                  f"INSERT INTO rules (type, mode, subject_a, choice) VALUES ('place', 'strict', {SCIENCE}, 'either')")
+        self.assertEqual([b for b in check(self.db) if b.mode == "strict" or b.rule == "not_next_day"], [])

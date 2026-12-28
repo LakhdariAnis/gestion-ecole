@@ -10,10 +10,6 @@ from contextlib import closing
 from ecole import api, db
 from ecole.sheets import of_name
 
-MORNING = "الحصص الصعبة في الفترة الأولى من اليوم."
-EDGE = "{subject} في أول الفترة أو آخرها"
-SAME_DAY = "{a} و{b} ليستا في نفس اليوم"
-ALTERNATE = "التناوب بين {a} و{b}: لا تأتي أي منهما في يومين متتاليين"
 FREE_DAY = "يوم راحة في الأسبوع {kind}"
 FREE_AFTERNOON = "مساء فارغ في الأسبوع {kind}"
 NO_HOLES = "ساعات موزعة على الأيام وبلا وقت فارغ {kind}"
@@ -47,28 +43,23 @@ def _rows(con, sql):
 
 
 def rules(con):
-    """rules: sentence, mode, and where it is saved: table, id, field; modes: the ones to choose. A rule of kinds cannot be removed
-    subjects: id, name, has_edge (whether the first form can still add it)"""
-    found = [{"table": "subjects", "id": s["id"], "field": "edge", "mode": s["edge"],
-              "sentence": EDGE.format(subject=s["name"])}
-             for s in _rows(con, "SELECT * FROM subjects WHERE edge_rule OR edge <> 'off' ORDER BY id")]
-    for p in _rows(con, """SELECT p.*, a.name AS a, b.name AS b FROM pairs p JOIN subjects a ON a.id = p.subject_a
-                           JOIN subjects b ON b.id = p.subject_b ORDER BY p.id"""):
-        found += [{"table": "pairs", "id": p["id"], "field": field, "mode": p[field], "sentence": sentence.format(**p)}
-                  for field, sentence in (("same_day", SAME_DAY), ("alternate", ALTERNATE))]
+    """rules: sentence, mode, and where it is saved: table, id, field; modes: the ones to choose; removable
+    subjects: id, name, has_place (whether the first form can still add its rule)"""
+    rows = api.rules(con)
+    # shortcut: a rule about a set cannot be removed, he could not make it again. Until step 408, which adds rules about sets.
+    found = [{"table": "rules", "id": r["id"], "field": "mode", "mode": r["mode"], "sentence": r["sentence"],
+              "removable": r["set_a"] is None} for r in rows if r["sentence"]]
     # A teacher with one group works every day, the others have a whole day.
     for k in _rows(con, "SELECT * FROM kinds ORDER BY homeroom, id"):
         for field, sentence in ([("free_afternoon", FREE_AFTERNOON)] if k["homeroom"] else
                                 [("free_day", FREE_DAY), ("no_holes", NO_HOLES)]):
             found.append({"table": "kinds", "id": k["id"], "field": field, "mode": k[field],
-                          "sentence": sentence.format(kind=of_name(k["name"]))})
-    mode = con.execute("SELECT value FROM school WHERE key = 'morning'").fetchone()
-    found.insert(0, {"table": "school", "id": "morning", "field": "value", "mode": mode["value"] if mode else "preferred",
-                     "sentence": MORNING})
+                          "sentence": sentence.format(kind=of_name(k["name"])), "removable": False})
     for rule in found:  # some empty time always stays: the school has breaks
         rule["modes"] = [mode for mode in ("strict", "preferred", "off") if (rule["field"], mode) != ("no_holes", "strict")]
-    return {"rules": found, "subjects": _rows(con, """SELECT id, name, edge_rule OR edge <> 'off' AS has_edge
-                                                      FROM subjects ORDER BY id""")}
+    placed = {r["subject_a"] for r in rows if (r["type"], r["choice"]) == ("place", "either")}
+    return {"rules": found, "subjects": [s | {"has_place": s["id"] in placed}
+                                         for s in _rows(con, "SELECT id, name FROM subjects ORDER BY id")]}
 
 
 def kinds(con):
@@ -162,12 +153,13 @@ def _reset_hours(con, start):
     _put_times(con, start, {id: here for id, here in levels.items() if id not in before})
 
     # A line that is as in the beginning stays: the timetable has sessions of it.
-    columns = ("level_id", "subject_id", "label", "minutes", "count", "morning")
-    wanted = [(levels[n["level_id"]], subjects[n["subject_id"]], *(n[c] for c in columns[2:]))
-              for n in _rows(start, "SELECT * FROM lines ORDER BY id")]
+    columns = ("level_id", "subject_id", "label", "minutes", "count")
+    lines = f"SELECT n.*, {api.IS_HARD} AS hard FROM lines n WHERE level_id IS NOT NULL ORDER BY id"
+    wanted = [(levels[n["level_id"]], subjects[n["subject_id"]], *(n[c] for c in columns[2:]), n["hard"])
+              for n in _rows(start, lines)]
     missing = Counter(wanted)
-    for n in _rows(con, "SELECT * FROM lines WHERE level_id IS NOT NULL ORDER BY id"):
-        line = tuple(n[c] for c in columns)
+    for n in _rows(con, lines):
+        line = *(n[c] for c in columns), n["hard"]
         if missing[line]:
             missing[line] -= 1
         elif n["level_id"] in levels.values():
@@ -175,7 +167,7 @@ def _reset_hours(con, start):
     for line in wanted:
         if missing[line]:
             missing[line] -= 1
-            _insert(con, "lines", dict(zip(columns, line)))
+            api.set_hard(con, _insert(con, "lines", dict(zip(columns, line))), line[-1])
     _remove_added(con, "levels", levels)
     _remove_added(con, "subjects", subjects)
 
@@ -201,24 +193,21 @@ def _put_times(con, start, levels):
 
 
 def _reset_rules(con, start):
-    con.executemany("INSERT OR REPLACE INTO school VALUES (?, ?)",
-                    [tuple(row) for row in start.execute("SELECT key, value FROM school WHERE key = 'morning'")])
     kinds = _put_back(con, "kinds", _rows(start, "SELECT * FROM kinds"), ("name", "homeroom", "free_day", "free_afternoon", "no_holes", "words"))
     _remove_added(con, "kinds", kinds)
-    first = _rows(start, "SELECT * FROM subjects")
-    subjects = _match(con, "subjects", first)
-    con.execute("UPDATE subjects SET edge = 'off', edge_rule = 0")
-    con.executemany("UPDATE subjects SET edge = ?, edge_rule = ? WHERE id = ?",
-                    [(s["edge"], s["edge_rule"], subjects[s["id"]]) for s in first if s["id"] in subjects])
-    con.execute("DELETE FROM pairs")
-    for p in _rows(start, "SELECT * FROM pairs ORDER BY id"):
-        if p["subject_a"] in subjects and p["subject_b"] in subjects:
-            _insert(con, "pairs", p | {"subject_a": subjects[p["subject_a"]], "subject_b": subjects[p["subject_b"]]})
+    subjects = _match(con, "subjects", _rows(start, "SELECT * FROM subjects"))
+    sets = _put_back(con, "sets", _rows(start, "SELECT * FROM sets"))
+    con.execute("DELETE FROM rules")
+    for r in _rows(start, "SELECT * FROM rules ORDER BY id"):
+        here = {side: ids.get(r[side]) for side, ids in (("subject_a", subjects), ("subject_b", subjects),
+                                                         ("set_a", sets), ("set_b", sets)) if r[side]}
+        if all(here.values()):  # else he removed the subject
+            _insert(con, "rules", r | here | {"id": None})
 
 
 def _reset_school(con, start):
     con.executemany("INSERT OR REPLACE INTO school VALUES (?, ?)",
-                    [tuple(row) for row in start.execute("SELECT key, value FROM school WHERE key NOT IN ('year', 'morning')")])
+                    [tuple(row) for row in start.execute("SELECT key, value FROM school WHERE key <> 'year'")])
 
 
 PAGES = {"rules": rules, "kinds": kinds}

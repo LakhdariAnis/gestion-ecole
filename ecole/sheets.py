@@ -169,7 +169,7 @@ def _answer(con):
                  "teacher": teacher_ids.get(b.teacher) if b.rule in ("free_day", "free_afternoon") else None}
                 for b in sorted(broken, key=lambda b: b.mode != "strict")],
             "undo": con.execute("SELECT 1 FROM moves").fetchone() is not None,
-            "school": {row["key"]: row["value"] for row in rows("SELECT * FROM school WHERE key <> 'morning'")},
+            "school": {row["key"]: row["value"] for row in rows("SELECT * FROM school")},
             "lists": {key: _by_head(some) for key, some in lists.items()}}
 
 

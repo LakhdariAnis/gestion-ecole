@@ -19,7 +19,7 @@ class Hours(Tiny, Web):
 
     def lines(self, level):
         return [tuple(row) for row in self.db.execute(
-            "SELECT subject_id, label, minutes, count, morning FROM lines WHERE level_id = ? ORDER BY subject_id, id", (level,))]
+            f"SELECT subject_id, label, minutes, count, {api.IS_HARD} FROM lines n WHERE level_id = ? ORDER BY subject_id, id", (level,))]
 
     def sessions(self):
         return [tuple(row) for row in self.db.execute("SELECT * FROM sessions ORDER BY id")]
@@ -116,7 +116,8 @@ class Hours(Tiny, Web):
     def test_copy_lines(self):
         self.by_hand()
         before = self.sessions()
-        self.change("UPDATE lines SET label = 'Songs', morning = 1 WHERE id = 23")
+        self.change("UPDATE lines SET label = 'Songs' WHERE id = 23")
+        self.hard("strict", 23)
         self.asks("نسخ حصص Blue إلى Red؟ تحذف الحصص الموجودة الآن في Red." + STAYS, "POST", "hours/copy", {"source": 2, "target": 1})
         self.assertEqual(self.lines(1), self.lines(2))
         self.assertIn((MUSIC, "Songs", 50, 1, 1), self.lines(1))
@@ -177,7 +178,7 @@ class Hours(Tiny, Web):
     def test_subjects(self):
         new = {"name": "Chess", "short": "", "color": "#ffffff", "kind_id": 1, "max_per_day": 1}
         status, chess = self.call("POST", "subjects", new)
-        self.assertEqual((status, chess["edge"]), (200, "off"))
+        self.assertEqual(status, 200)
         self.assertEqual(self.call("GET", "list/subjects")[1]["rows"][-1], chess)
         self.refuses(409, api.TOO_DARK, "PUT", f"subjects/{chess['id']}", {"color": "#204060"})
         self.assertEqual(self.call("PUT", f"subjects/{chess['id']}", {"color": "#ffe000"})[0], 200)
@@ -191,7 +192,7 @@ class Hours(Tiny, Web):
         self.refuses(409, api.SUBJECT_IN_TIMETABLE, "DELETE", f"subjects/{GREEK}")
         self.change("DELETE FROM sessions", "DELETE FROM lines WHERE level_id IS NULL")
         self.asks("حذف Greek؟ تحذف معها قاعدتها مع: Latin.", "DELETE", f"subjects/{GREEK}")
-        self.assertEqual(self.one("SELECT count(*) FROM pairs"), 0)
+        self.assertEqual(self.one("SELECT count(*) FROM rules WHERE subject_a <> 3"), 0)
         self.assertEqual(self.one("SELECT count(*) FROM subjects WHERE id = ?", LATIN), 1)
 
 
@@ -275,8 +276,8 @@ class Upgrade(Tiny):
         schema = self.one("SELECT sql FROM sqlite_master WHERE name = 'lines'")
         old = schema.replace("TABLE lines", "TABLE old").replace("level_id INTEGER REFERENCES", "level_id INTEGER NOT NULL REFERENCES")
         self.assertIn("NOT NULL REFERENCES levels", old)
-        columns = "id, level_id, subject_id, label, minutes, count, morning"
-        for sql in (old, f"INSERT INTO old ({columns}) SELECT {columns} FROM lines", "DROP TABLE lines",
+        columns = "id, level_id, subject_id, label, minutes, count"
+        for sql in (old, f"INSERT INTO old ({columns}, morning) SELECT {columns}, morning FROM lines", "DROP TABLE lines",
                     "ALTER TABLE old RENAME TO lines"):
             self.db.execute(sql)
         self.db.commit()

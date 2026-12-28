@@ -1099,7 +1099,7 @@ Object.assign(WAYS, {
     await page.waitForTimeout(400);
     const tick = line.locator("input.check");
     const ticked = await tick.isChecked();
-    const count = () => program.sql("SELECT sum(morning) FROM lines")[0][0];
+    const count = () => program.sql("SELECT count(*) FROM members WHERE line_id")[0][0];
     const had = count();
     await tick.focus();
     await page.keyboard.press("Space");
@@ -1576,10 +1576,17 @@ Object.assign(WAYS, {
     names = [n for n, in c.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite%'")]
     print(json.dumps({n: [dict(r) for r in c.execute(f"SELECT * FROM {n}")] for n in names}))`, path));
     const old = rows(join(before, "ecole.db"));
+    // The old columns of the rules: version 16 has them as rows of the table rules.
+    for (const row of old.subjects) for (const key of ["edge", "edge_rule"]) delete row[key];
+    for (const row of old.lines) delete row.morning;
+    old.school = old.school.filter(row => row.key !== "morning");
+    const [pairs] = [old.pairs, delete old.pairs];
     const isKept = () => {
       const now = rows(file), lost = [];
       for (const [table, all] of Object.entries(old)) for (const row of all)
         if (!now[table]?.some(other => Object.entries(row).every(([key, value]) => other[key] === value))) lost.push([table, row]);
+      for (const pair of pairs) if (!now.rules.some(r => r.type === "not_same_day" && r.subject_a === pair.subject_a
+        && r.subject_b === pair.subject_b && r.mode === pair.same_day)) lost.push(["pairs", pair]);
       return [lost.length === 0 && old.sessions.length === 600 && now.sessions.length === 600, JSON.stringify(lost.slice(0, 3))];
     };
     await program.kill();

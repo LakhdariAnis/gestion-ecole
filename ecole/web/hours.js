@@ -179,7 +179,7 @@ load("hours").then(data => {
       { title: "اسم الحصة", field: "label", hint: "مثل المادة" },
       { title: "المدة بالدقائق", field: "minutes", type: "number" },
       { title: "العدد في الأسبوع", field: "count", type: "number" },
-      { title: "في الفترة الأولى", field: "morning", type: "check" },
+      { title: "في الفترة الأولى", field: "hard", type: "check" },
       { title: "الحجم الساعي", text: row => row.hours, none: "" },
     ],
   });

@@ -3,9 +3,9 @@ import subprocess
 import sys
 import time
 
-from ecole import api, assign, reasons, solve
+from ecole import api, assign, db, reasons, solve
 from ecole.reasons import reason
-from tests.test_check import CALC, GREEK, LATIN, MUSIC, READ, Tiny
+from tests.test_check import CALC, GREEK, LATIN, MUSIC, NEXT_DAY, PLACE, READ, SAME_DAY, Tiny
 from tests.test_db import Case
 
 
@@ -80,7 +80,7 @@ class Quick(Tiny):
 
     def test_teacher_with_too_many_hours(self):
         # Latin of three groups at once: 4 sessions a day, and one day is free.
-        self.change("UPDATE pairs SET same_day = 'off', alternate = 'off'", "UPDATE groups SET shift_id = 1, room_id = 2",
+        self.change(f"DELETE FROM rules WHERE id <> {PLACE}", "UPDATE groups SET shift_id = 1, room_id = 2",
                     "UPDATE groups SET shift_id = 2 WHERE id = 2", "UPDATE subjects SET max_per_day = 4 WHERE id = 5")
         self.count(1, LATIN, 4), self.count(1, CALC, 1)
         self.count(2, LATIN, 5), self.count(2, CALC, 1)
@@ -101,22 +101,28 @@ class Quick(Tiny):
         self.count(1, LATIN, 2), self.count(1, CALC, 3)
         words = {"level": "Red", "a": "Greek", "b": "Latin", "needed": "4 أيام", "shift": "Early", "days": "3 أيام"}
         self.finds(reason("two_subjects", **words))
-        self.change("UPDATE pairs SET same_day = 'preferred'")
+        self.change(f"UPDATE rules SET mode = 'preferred' WHERE id = {SAME_DAY}")
         self.finds()
 
-    def test_too_many_sessions_at_the_edges(self):
-        self.change(f"UPDATE subjects SET edge = 'strict' WHERE id = {CALC}")
-        self.finds()  # Blue needs all 6 places
+    def test_many_sessions_at_the_ends(self):
+        """Side by side they share an end, so their number alone proves nothing."""
         self.count(2, CALC, 6), self.count(2, READ, 4)
-        self.finds(reason("edge_places", level="Blue", n="7 حصص", subjects="Calc، Music", shift="Early", places="6 حصص"))
-        self.change(f"UPDATE subjects SET edge = 'preferred' WHERE id = {CALC}")
+        self.add("place", "strict", CALC, choice="either")
+        self.finds()
+
+    def test_too_many_hard_sessions(self):
+        self.change("UPDATE blocks SET period = 2 WHERE start IN (610, 910)")
+        row = self.hard("strict", 21, 22)  # 10 sessions, 6 places
+        self.finds(reason("first_period", level="Blue", a=db.HARD, hours="8 سا و20 د", shift="Early", time="5 سا"))
+        self.assertIn("Blue: الحصص الصعبة 8 سا و20 د، لكن الفترة الأولى في Early 5 سا فقط.", self.found()[0].sentence)
+        self.change(f"UPDATE rules SET mode = 'preferred' WHERE id = {row}")
         self.finds()
 
     def test_too_many_days_to_alternate(self):
-        self.change(f"INSERT INTO pairs (subject_a, subject_b, alternate) VALUES ({CALC}, {READ}, 'strict')")
+        row = self.add("not_next_day", "strict", CALC, READ)
         words = {"level": "Blue", "shift": "Early", "most": "يومان", "needed": "3 أيام"}
         self.finds(reason("alternate_days", subject="Calc", **words), reason("alternate_days", subject="Read", **words))
-        self.change(f"UPDATE pairs SET alternate = 'preferred' WHERE subject_a = {CALC}")
+        self.change(f"UPDATE rules SET mode = 'preferred' WHERE id = {row}")
         self.finds()
 
     def test_long_session(self):
@@ -156,7 +162,7 @@ class Solver(Tiny):
         self.explains(reason("relax_busy", teacher="Teacher 1", day="Uno"))
 
     def test_free_day(self):
-        self.change("UPDATE pairs SET same_day = 'off', alternate = 'off'")
+        self.change(f"DELETE FROM rules WHERE id <> {PLACE}")
         self.count(1, GREEK, 3), self.count(1, CALC, 3)
         self.assertEqual(reasons.find(self.db), [])
         self.explains(reason("relax_free_day", kind="Kind 4"))
@@ -170,20 +176,28 @@ class Solver(Tiny):
         self.count(1, MUSIC, 2), self.count(1, CALC, 3), self.count(2, MUSIC, 2), self.count(2, CALC, 4)
         self.explains(reason("relax_free_day", kind="Kind 3"), reason("relax_teacher", teacher="Teacher 30", n="3 أفواج"))
 
-    def test_edge(self):
-        self.change("UPDATE kinds SET free_day = 'off'", "UPDATE subjects SET max_per_day = 3 WHERE id = 3")
-        self.count(1, MUSIC, 7), self.count(1, CALC, 1), self.count(1, READ, 1)
-        self.explains(reason("relax_edge", subject="Music"))
+    def rule(self, type, choice, a, b=None):
+        return reason("relax_rule", rule=api.rule_sentence(type, choice, a, b))
+
+    def test_place(self):
+        self.add("next", "strict", CALC, MUSIC), self.add("next", "strict", MUSIC, LATIN)  # in the middle of its day
+        self.explains(self.rule("place", "either", "Music"))
+
+    def test_hard_sessions(self):
+        self.change("UPDATE blocks SET period = 2 WHERE start IN (610, 910)", f"DELETE FROM rules WHERE id <> {PLACE}")
+        self.hard("strict", 15)  # Latin of Red has one session, always after another one that needs the second period
+        self.add("part", "strict", GREEK, choice="second"), self.add("next", "strict", GREEK, LATIN)
+        self.explains(self.rule("part", "first", db.HARD))
 
     def test_same_day(self):
-        self.change("UPDATE pairs SET alternate = 'off'")
+        self.change(f"DELETE FROM rules WHERE id = {NEXT_DAY}")
         self.count(1, LATIN, 2), self.count(1, CALC, 3)
-        self.explains(reason("relax_same_day", a="Greek", b="Latin"))
+        self.explains(self.rule("not_same_day", "", "Greek", "Latin"))
 
-    def test_alternate(self):
-        self.change("UPDATE pairs SET same_day = 'off'", "UPDATE kinds SET free_day = 'off'")
+    def test_not_next_day(self):
+        self.change(f"DELETE FROM rules WHERE id = {SAME_DAY}", "UPDATE kinds SET free_day = 'off'")
         self.count(1, GREEK, 3), self.count(1, CALC, 3)
-        self.explains(reason("relax_alternate", a="Greek", b="Latin"))
+        self.explains(self.rule("not_next_day", "", "Greek", "Latin"))
 
     def test_locked(self):
         self.by_hand()
@@ -223,7 +237,7 @@ class Solver(Tiny):
         self.explains(reason("relax_max_per_day"))
 
     def test_two_rules_at_once(self):
-        self.change("UPDATE pairs SET same_day = 'off'")
+        self.change(f"DELETE FROM rules WHERE id = {SAME_DAY}")
         self.count(1, GREEK, 3), self.count(1, CALC, 3)
         self.explains(reason("impossible"))
 
@@ -249,7 +263,7 @@ class Solver(Tiny):
     def test_command(self):
         """The quick checks come before the search. Nothing is changed, and no rule is relaxed for real."""
         self.by_hand()
-        self.change("UPDATE pairs SET same_day = 'off', alternate = 'off'")
+        self.change(f"DELETE FROM rules WHERE id <> {PLACE}")
         self.count(1, GREEK, 3), self.count(1, CALC, 3)
         before = list(self.db.iterdump())
         *_, trying, stopped = self.command()

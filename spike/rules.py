@@ -1,27 +1,19 @@
-"""Test of step 401: ways to keep the general rules of sprint/rules.md. Changes nothing in ecole/.
+"""The general rules of sprint/rules.md, short and without the program: the reference for ecole/check.py and ecole/solve.py.
 
-Since step 404 the way named is in ecole/solve.py. The ways named, lines and both need the program of commit fac59c9.
+Run: uv run python spike/rules.py test
+     uv run python spike/rules.py school FOLDER
 
-Run: uv run python spike/rules.py <way> [--seed 1] [--seconds 60] [--threads 2] [--save FILE]
-
-today: the program as it is, with its own rules. The rules of the inspector are only counted afterwards.
-named: every session of a subject with a rule is placed in step 1. Sessions with the same subject, length and rules
-       share one name, so that the solver does not try all their orders.
-lines: the same, but each line of the weekly hours has its own name.
-fill:  step 1 places only the shared teachers, as today. Step 2 keeps the rules of the other sessions, and tells
-       step 1 what the places of the shared sessions cost at least.
-both:  one round of fill gives the first full timetable, and named goes on from there.
-alone: each group without the others: what the rules cost even then.
-test:  judge() on the examples of sprint/rules.md, and the solver against judge() on random small groups.
+test:   judge() on the examples of sprint/rules.md, and the conditions of a model against judge() on random small groups.
+school: a new school file in FOLDER, with rooms, teachers, and the rules on the sheet of the inspector. To measure:
+        ECOLE_DATA=FOLDER uv run python -m ecole.solve --threads 2 --seed 1, then python -m ecole.check.
+The ways to solve that step 401 compared are in the commit fac59c9.
 """
 import argparse
 import itertools
-import json
+import os
 import pathlib
 import random
-import sqlite3
 import sys
-import time
 from collections import Counter, defaultdict
 from contextlib import closing
 from typing import NamedTuple
@@ -30,8 +22,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 
 from ortools.sat.python import cp_model
 
-from ecole import assign, check, db, solve
-from ecole.generate import Stopped, read
+from ecole import api, assign, db, solve
 
 total = cp_model.LinearExpr.sum
 TWO = {"together", "next", "not_same_day", "not_after"}  # types that need a set B
@@ -59,7 +50,7 @@ def inspector(lines, subject):
     maths, plain = subject["الرياضيات"], lambda n: n["subject_id"] == subject["الرياضيات"] and not n["label"]
     lesson, exercises = pick(lambda n: plain(n) and n["minutes"] == 60), pick(lambda n: plain(n) and n["minutes"] == 30)
     games = pick(lambda n: n["subject_id"] == maths and n["label"])
-    hard = pick(lambda n: n["morning"] and n["subject_id"] != maths)
+    hard = pick(lambda n: n["hard"] and n["subject_id"] != maths)
     structures = pick(lambda n: any(word in n["label"] for word in ("نحوية", "صرف")))
     awakening = of("التربية العلمية والتكنولوجية", "التربية المدنية", "التاريخ", "الجغرافيا", "التربية الفنية")
     sport, french, english = of("التربية البدنية"), of("اللغة الفرنسية"), of("اللغة الإنجليزية")
@@ -286,385 +277,27 @@ def add_rules(m, blocks, step, rules, x, minutes, line_of, cost, only=None):
     return cost
 
 
-# The starting school.
-
-class Case:
-    def __init__(self):
-        self.con = db.start_values()
-        assign.assign(self.con, save=True)
-        if self.con.in_transaction:
-            self.con.execute("COMMIT")
-        self.data = read(self.con)
-        # The rows of the blocks are in any order; judge() and add_rules() need the one of the week.
-        week = {d["id"]: d["pos"] for d in self.data["days"]}
-        self.data["blocks"].sort(key=lambda b: (week[b["day_id"]], b["start"]))
-        subject = {s["name"]: s["id"] for s in self.data["subjects"]}
-        self.rules = inspector(self.data["lines"], subject)
-        # The general rules take the place of the old ones.
-        self.plain = self.data | {"morning": "off", "pairs": [], "subjects": [s | {"edge": "off"} for s in self.data["subjects"]]}
-
-    def count(self, sessions):
-        """{rule: (broken, counted)} of all groups, after ecole/check.py has seen the rest."""
-        school = solve.School(self.data)
-        found = {r.name: [0, 0] for r in self.rules}
-        for g in school.groups:
-            for name, both in judge(self.rules, g.blocks, [s[1:] for s in sessions if s[0] == g.id]).items():
-                found[name] = [x + y for x, y in zip(found[name], both)]
-        self.con.execute("DELETE FROM sessions")
-        self.con.executemany("INSERT INTO sessions (group_id, line_id, day_id, start, minutes) VALUES (?, ?, ?, ?, ?)", sessions)
-        broken = check.check(self.con)
-        # Where a rule means the same as an old one, the checker of the program must count the same.
-        for old, new in (("same_day", "French, English: not the same day"), ("alternate", "French, English: not two days in a row")):
-            assert sum(b.rule == old for b in broken) == found[new][0], (old, found[new])
-        wrong = Counter((b.rule, b.mode) for b in broken if b.rule not in ("edge", "same_day", "alternate", "morning"))
-        empty = sum(minutes for _, minutes in check.empty_time(self.con))
-        return found, wrong, empty
-
-
-def name_rules(school, rules, merge):
-    """For the ways named and lines: moves each subject with a rule from step 2 to step 1.
-    Returns {group: {key: its lines, one for each session}}."""
-    names = {}
-    for g in school.groups:
-        everything = g.first + g.rest
-        ruled = {i.subject["id"] for i in everything for r in rules if r.mode != "off" and i.key in r.a | r.b}
-        g.rest = [i for i in g.rest if i.subject["id"] not in ruled]
-        classes = defaultdict(list)
-        for i in everything:
-            if i not in g.rest:
-                same = tuple((i.key in r.a, i.key in r.b) for r in rules)
-                classes[(i.subject["id"], i.minutes, same) if merge else i.key].append(i)
-        g.first, names[g.id] = [], {}
-        for some in classes.values():
-            key = min(i.key for i in some)
-            g.first.append(some[0]._replace(key=key, count=sum(i.count for i in some)))
-            names[g.id][key] = [i.key for i in some for _ in range(i.count)]
-    return names
-
-
-def give_names(names, placed):
-    """Which line each session of a shared name is: rather not the same one twice on a day."""
-    found = []
-    for key, lines in names.items():
-        left = Counter(lines)
-        used = defaultdict(set)
-        for _, day, start in sorted((at for at in placed if at[0] == key), key=lambda at: at[1:]):
-            line = max((n for n in left if left[n]), key=lambda n: (n not in used[day], left[n], -n))
-            left[line] -= 1
-            used[day].add(line)
-            found.append((line, day, start))
-    return found
-
-
-class Named(solve.Run):
-    """The ways named and lines. The rest of the run is the one of today: any timetable, the rules, the days."""
-
-    def __init__(self, data, rules, merge, **options):
-        super().__init__(data, **options)
-        self.names = name_rules(self.school, rules, merge)
-
-        class Shared(solve.Shared):
-            def __init__(shared, school, locks=None, old=()):
-                super().__init__(school, locks, old)
-                shared.of_teachers = len(shared.cost)
-                for g in school.groups:
-                    minutes = {i.key: i.minutes for i in g.first}
-                    add_rules(shared.m, g.blocks, school.step, rules, shared.x[g.id], minutes, {k: k for k in minutes}, shared.cost)
-
-            def judge(shared, school, values):  # a variable of the cost can be 1 without need: count what is really broken
-                _, days, empty = super().judge(school, values)
-                lost = sum(values[v.index] for v in shared.cost[:shared.of_teachers])
-                for g in school.groups:
-                    placed = [(*at, school.lines[at[0]]["minutes"]) for at, v in shared.x[g.id].items() if values[v.index]]
-                    lost += sum(n for n, _ in judge(rules, g.blocks, placed).values())
-                return lost, days, empty
-        self.Shared = Shared
-
-    def timetable(self):
-        before, solve.Shared = solve.Shared, self.Shared
-        try:
-            return super().timetable()
-        finally:
-            solve.Shared = before
-
-    def _fill(self, shared, values):
-        sessions, unfit = super()._fill(shared, values)
-        if not sessions:
-            return sessions, unfit
-        found = []
-        for g in self.school.groups:
-            mine = [s for s in sessions if s[0] == g.id]
-            named = [s[1:4] for s in mine if s[1] in self.names[g.id]]
-            found += [s for s in mine if s[1] not in self.names[g.id]]
-            found += [(g.id, line, day, start, self.school.lines[line]["minutes"])
-                      for line, day, start in give_names(self.names[g.id], named)]
-        return found, unfit
-
-
-class Fill(solve.Run):
-    """The way fill. What step 2 learns about a group comes back to step 1 as: with these places, it costs at least
-    so much. The fewest places that are enough for this are looked for, so that one answer rules out many arrangements,
-    and it holds for every group with the same level and shift."""
-
-    def __init__(self, data, rules, **options):
-        super().__init__(data, **options)
-        self.rules, self.known, self.learned, self.rounds = rules, {}, 0, 0
-        self.once, self.places = False, None  # stop at the first full timetable; where its sessions are, with shared names
-        shape = {g["id"]: (g["level_id"], g["shift_id"]) for g in data["groups"]}
-        assert not self.school.busy  # else the teachers belong to the shape too
-        for g in self.school.groups:
-            classes = defaultdict(list)  # one name for equal sessions, as in the way named
-            for i in g.rest:
-                classes[i.subject["id"], i.minutes, tuple((i.key in r.a, i.key in r.b) for r in rules)].append(i)
-            g.names = {min(i.key for i in some): [i.key for i in some for _ in range(i.count)] for some in classes.values()}
-            g.rest = [some[0]._replace(key=min(i.key for i in some), count=sum(i.count for i in some)) for some in classes.values()]
-            own = {i.key for i in g.rest}
-            g.in_1 = [r for r in rules if not (r.a | r.b) & own]
-            g.in_2 = [r for r in rules if r not in g.in_1]
-            g.minutes, g.shape = {i.key: i.minutes for i in g.first + g.rest}, shape[g.id]
-
-    def group_model(self, g):
-        """All sessions of one group, without the places of the shared ones."""
-        m, cost = cp_model.CpModel(), []
-        x = solve.place(m, g.blocks, g.first + g.rest, self.school.step, self.school.shut(g))
-        add_rules(m, g.blocks, self.school.step, self.rules, x, g.minutes, {k: k for k in g.minutes}, cost, only=g.in_2)
-        return m, x, [v.index for v in cost]
-
-    def small(self, seconds):
-        s = cp_model.CpSolver()
-        s.parameters.num_workers, s.parameters.random_seed = 1, self.seed
-        s.parameters.max_time_in_seconds = max(0.01, min(seconds, self.left()))
-        return s
-
-    def cheapest(self, g, placed):
-        """(a proven lowest cost with these places, or None: impossible; the sessions, or None; their cost)."""
-        key = g.shape, frozenset(placed)
-        if key not in self.known:
-            m, x, cost = self.models[g.shape]
-            m = m.clone()
-            for at in placed:
-                m.add(m.get_bool_var_from_proto_index(x[at].index) == 1)
-            m.minimize(total([m.get_int_var_from_proto_index(i) for i in cost]))
-            s = self.small(3)
-            status = s.solve(m)
-            if status == cp_model.INFEASIBLE:
-                self.known[key] = None, None, None
-            elif status in solve.FOUND:
-                values = s.response_proto.solution
-                self.known[key] = round(s.best_objective_bound), [at for at, v in x.items() if values[v.index]], round(s.objective_value)
-            else:
-                return 0, None, None  # time is up
-        return self.known[key]
-
-    def core(self, g, placed, bound):
-        """The fewest of these places with which the group still costs so much (None: is impossible)."""
-        m, x, cost = self.models[g.shape]
-        m = m.clone()
-        if bound is not None:
-            m.add(total([m.get_int_var_from_proto_index(i) for i in cost]) <= bound - 1)
-        at_of = {x[at].index: at for at in placed}
-
-        def enough(some):
-            m.clear_assumptions()
-            m.add_assumptions([m.get_bool_var_from_proto_index(x[at].index) for at in some])
-            s = self.small(1)
-            return [at_of[i] for i in s.sufficient_assumptions_for_infeasibility()] if s.solve(m) == cp_model.INFEASIBLE else None
-
-        found, until = enough(placed) or list(placed), time.monotonic() + 1
-        for at in list(found):  # fewer places teach more, but not for more than a second
-            if at in found and time.monotonic() < until:
-                found = enough([p for p in found if p != at]) or found
-        return found
-
-    def exact(self, shared, group_cost, values):
-        """The same places, with no variable of the cost at 1 without need: else the next search cannot begin there."""
-        m = shared.m.clone()
-        for v in [*group_cost.values(), *(v for x in shared.x.values() for v in x.values())]:
-            m.add(m.get_int_var_from_proto_index(v.index) == values[v.index])
-        m.minimize(total([m.get_int_var_from_proto_index(v.index) for v in shared.cost]))
-        s = self.small(5)
-        return list(s.response_proto.solution) if s.solve(m) in solve.FOUND else values
-
-    def timetable(self):
-        school = self.school
-        shared = solve.Shared(school)
-        teachers, self.models, group_cost = list(shared.cost), {}, {}
-        for g in school.groups:
-            if g.shape not in self.models:
-                self.models[g.shape] = self.group_model(g)
-            minutes = {i.key: i.minutes for i in g.first}
-            add_rules(shared.m, g.blocks, school.step, g.in_1, shared.x[g.id], minutes, {k: k for k in minutes}, shared.cost)
-            group_cost[g.id] = shared.m.new_int_var(0, 200, "")
-        shared.cost += group_cost.values()
-        best, lessons, taught = None, [], set()  # best: ((rules, days), sessions, values)
-        goal, filling = "full", 0
-
-        def use(values):
-            nonlocal best, filling
-            began, rules = time.monotonic(), sum(values[v.index] for v in teachers)
-            placed = {g.id: [at for at, v in shared.x[g.id].items() if values[v.index]] for g in school.groups}
-            shapes = {(g.shape, frozenset(placed[g.id])): g for g in school.groups}
-            list(pool.map(lambda g: self.cheapest(g, placed[g.id]), shapes.values()))
-            sessions, wrong = [], []
-            for g in school.groups:
-                bound, found, _ = self.cheapest(g, placed[g.id])
-                if bound is None or bound > values[group_cost[g.id].index]:
-                    wrong.append((g, placed[g.id], bound))
-                if found is None:
-                    sessions = None
-                elif sessions is not None:
-                    named = give_names(g.names, [at for at in found if at[0] in g.names])
-                    mine = [(k, d, t, school.lines[k]["minutes"]) for k, d, t in [at for at in found if at[0] not in g.names] + named]
-                    rules += sum(n for n, _ in judge(self.rules, g.blocks, mine).values())
-                    sessions += [(g.id, *s) for s in mine]
-            if sessions:
-                filling = time.monotonic() - began
-                _, days, empty = shared.judge(school, values)
-                if not best or (rules, days) < best[0]:
-                    values = list(values)
-                    for g in school.groups:
-                        values[group_cost[g.id].index] = self.cheapest(g, placed[g.id])[2]
-                    best = (rules, days), sessions, values
-                    self.report("better", rules, sessions=sessions, empty=empty * school.step)
-                    self.places = {g.id: set(self.cheapest(g, placed[g.id])[1]) for g in school.groups}
-                    if self.once:
-                        return False
-            different = {(g.shape, frozenset(some)): (g, some, bound) for g, some, bound in wrong}
-            lessons.extend(pool.map(lambda one: (one[0], self.core(*one), one[2]), different.values()))
-            return not wrong
-
-        with solve.ThreadPoolExecutor(self.threads) as pool:
-            start = time.monotonic()
-            seconds = self.left()
-            while self.left() > 2 * filling + 0.5:
-                self.rounds += 1
-                lessons.clear()
-                until = self.left() - 2 * filling
-                if goal == "rules":  # at most a third of the time for the rules, as long as there are lessons
-                    until = min(until, max(1, seconds / 3 - (time.monotonic() - start)))
-                status = self.search(shared.m, until, use)
-                if best and self.once:
-                    break
-                for g, core, bound in lessons:
-                    for other in school.groups:
-                        if other.shape != g.shape or (other.id, bound, frozenset(core)) in taught:
-                            continue
-                        taught.add((other.id, bound, frozenset(core)))
-                        self.learned += 1
-                        away = total([1 - shared.x[other.id][at] for at in core])
-                        if bound is None:
-                            shared.m.add(away >= 1)
-                        else:
-                            shared.m.add(group_cost[other.id] >= bound - bound * away)
-                if best and goal == "full":
-                    goal = "rules"
-                    shared.m.minimize(total(shared.cost))
-                    best = *best[:2], self.exact(shared, group_cost, best[2])
-                elif goal == "rules" and (not lessons or time.monotonic() - start > seconds / 3):
-                    self.fewest = best[0][0] if not lessons and status == cp_model.OPTIMAL else None  # proven
-                    goal, self.rules_after = "days", round(time.monotonic() - start, 1)
-                    best = *best[:2], self.exact(shared, group_cost, best[2])
-                    shared.look_for_better(school, sum(best[2][v.index] for v in shared.cost))
-                elif goal == "days" and not lessons or not best and not lessons:
-                    self.proven = status in (cp_model.OPTIMAL, cp_model.INFEASIBLE)
-                    break
-                if best:
-                    shared.m.clear_hints()
-                    for i, value in enumerate(best[2]):
-                        shared.m.add_hint(shared.m.get_int_var_from_proto_index(i), value)
-        if not best:
-            raise Stopped("time", "Time is up before a full timetable was found")
-        return best[1], best[0][0]
-
-
-class Both(Named):
-    """The way both. No lessons are needed: they only matter when fill goes on."""
-
-    def __init__(self, data, rules, **options):
-        super().__init__(data, rules, True, **options)
-        self.fill = Fill(data, rules, **options)
-        self.fill.once = True
-
-    def timetable(self):
-        try:
-            self.fill.timetable()
-        except Stopped as stopped:
-            if stopped.reason != "time":
-                raise
-        begin, Shared = self.fill.places, self.Shared
-
-        class Begun(Shared):
-            def __init__(shared, school, locks=None, old=()):
-                super().__init__(school, locks, old)
-                for g in school.groups:
-                    for at, v in shared.x[g.id].items() if begin else ():
-                        shared.m.add_hint(v, at in begin[g.id])
-        self.Shared = Begun
-        return super().timetable()
-
-
-def run(way, seed, seconds, threads, save=None):
-    case, began, seen = Case(), time.monotonic(), []
-
-    def report(phase, best, sessions=None, **more):
-        if sessions:
-            seen.append((round(time.monotonic() - began, 1), best))
-
-    options = {"seconds": seconds, "threads": threads, "seed": seed, "report": report}
-    maker = {"today": lambda: solve.Run(case.data, **options),
-             "named": lambda: Named(case.plain, case.rules, True, **options),
-             "lines": lambda: Named(case.plain, case.rules, False, **options),
-             "both": lambda: Both(case.plain, case.rules, **options),
-             "fill": lambda: Fill(case.plain, case.rules, **options)}[way]()
-    result = {"way": way, "seed": seed}
-    try:
-        sessions, best = maker.timetable()
-    except Stopped as stopped:
-        return result | {"stopped": stopped.reason, "end": round(time.monotonic() - began, 1), "rounds": getattr(maker, "rounds", None)}
-    end = round(time.monotonic() - began, 1)
-    found, wrong, empty = case.count(sessions)
-    strict = {r.name for r in case.rules if r.mode == "strict"}
-    result |= {"first": seen[0], "end": end, "last_better": seen[-1][0], "proven": maker.proven, "solver_says": best,
-               "strict_broken": sum(n for (_, mode), n in wrong.items() if mode == "strict") + sum(found[r][0] for r in strict),
-               "teachers_preferred": sum(n for (_, mode), n in wrong.items() if mode == "preferred"),
-               "rules_preferred": sum(n for r, (n, _) in found.items() if r not in strict),
-               "empty_minutes": empty, **{k: getattr(maker, k, None) for k in ("rounds", "learned", "rules_after", "fewest")},
-               "rules": {r: f"{all_ - n} / {all_}" for r, (n, all_) in found.items()}, "seen": seen}
-    if way != "today":  # what the solver thinks it lost may be more than what the judge finds, never less
-        assert result["teachers_preferred"] + result["rules_preferred"] <= best, result
-    if save:  # a school file, to look at the sheets with the program
-        with closing(sqlite3.connect(save)) as file:
-            case.con.backup(file)
-    return result
-
-
-def alone():
-    """What the rules cost for each group when it has all teachers for itself, and which rules pay."""
-    case = Case()
-    school = solve.School(case.plain)
-    everything = 0
-    for g in school.groups:
-        def cheapest(rules):
-            m, cost = cp_model.CpModel(), []
-            items = g.first + g.rest
-            minutes = {i.key: i.minutes for i in items}
-            x = solve.place(m, g.blocks, items, school.step, school.shut(g))
-            add_rules(m, g.blocks, school.step, rules, x, minutes, {k: k for k in minutes}, cost)
-            m.minimize(total(cost))
-            s = cp_model.CpSolver()
-            s.parameters.max_time_in_seconds, s.parameters.num_workers = 30, 8
-            status = s.solve(m)
-            if status not in solve.FOUND:
-                return None, None, s.status_name(status)
-            sessions = [(key, day, start, minutes[key]) for (key, day, start), v in x.items() if s.value(v)]
-            return round(s.objective_value), sessions, s.status_name(status)
-
-        cost, sessions, status = cheapest(case.rules)
-        everything += cost or 0
-        print(g.title, cost, status, {r: n for r, (n, _) in judge(case.rules, g.blocks, sessions).items() if n} if sessions else "")
-        if cost:  # without one rule: how much of the cost is gone
-            print("   without:", {r.name: cheapest([q for q in case.rules if q is not r])[0] for r in case.rules if r.mode == "preferred"})
-    print("all groups", everything)
+def school(folder):
+    """The starting school with the rules of the inspector in the place of its own."""
+    os.environ["ECOLE_DATA"] = folder
+    if db.path().exists():
+        sys.exit(f"{db.path()} is there already")
+    with closing(db.connect()) as con:
+        assign.assign(con, save=True)
+        lines = [dict(n) for n in con.execute(f"SELECT n.*, {api.IS_HARD} AS hard FROM lines n")]
+        rules = inspector(lines, {s["name"]: s["id"] for s in con.execute("SELECT * FROM subjects")})
+        with con:
+            con.execute("DELETE FROM rules")
+            sets = {}
+            for r in rules:
+                for some in filter(None, (r.a, r.b)):
+                    if some not in sets:
+                        sets[some], = con.execute("INSERT INTO sets (name) VALUES (?) RETURNING id", [f"set {len(sets) + 1}"]).fetchone()
+                        con.executemany("INSERT INTO members (set_id, line_id) VALUES (?, ?)", [(sets[some], n) for n in sorted(some)])
+                row, = con.execute("INSERT INTO rules (type, mode, set_a, set_b, choice) VALUES (?, ?, ?, ?, ?) RETURNING id", [
+                    r.type, r.mode, sets[r.a], sets.get(r.b), "" if r.type == "days" else r.choice or ""]).fetchone()
+                con.executemany("INSERT INTO rule_days VALUES (?, ?)", [(row, day) for day in (r.choice if r.type == "days" else ())])
+                print(f"rule {row}: {r.name} ({r.mode})")
 
 
 # Tests of the judge and of the conditions.
@@ -708,7 +341,7 @@ def test():
 
     dice, done = random.Random(1), Counter()
     blocks = [block(1, 1, 0, 30), block(1, 1, 40, 60), block(1, 2, 90, 120), block(2, 1, 0, 60), block(3, 1, 0, 30), block(3, 2, 60, 90)]
-    subject = {"edge": "off", "max_per_day": 9}
+    subject = {"max_per_day": 9}
     for _ in range(400):
         # Tiles of 10 and 20 minutes that fill the 200 minutes. A line is a letter.
         lengths = {line: dice.choice((10, 20)) for line in range(1, 6)}
@@ -762,15 +395,14 @@ def test():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("way", choices=("today", "named", "lines", "fill", "both", "alone", "test"))
-    parser.add_argument("--seed", type=int, default=1)
-    parser.add_argument("--seconds", type=float, default=60)
-    parser.add_argument("--threads", type=int, default=2)
-    parser.add_argument("--save")
+    parser.add_argument("what", choices=("test", "school"))
+    parser.add_argument("folder", nargs="?")
     args = parser.parse_args()
-    if args.way in ("alone", "test"):
-        return {"alone": alone, "test": test}[args.way]()
-    print(json.dumps(run(args.way, args.seed, args.seconds, args.threads, args.save), ensure_ascii=False))
+    if args.what == "school":
+        if not args.folder:
+            parser.error("school needs a folder")
+        return school(args.folder)
+    test()
 
 
 if __name__ == "__main__":

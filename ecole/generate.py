@@ -16,8 +16,8 @@ from contextlib import closing
 from ecole import api, copies, db, reasons
 from ecole.check import check, empty_time
 
-INPUT = ("days", "kinds", "subjects", "pairs", "levels", "lines", "blocks", "groups", "teachers", "links", "busy",
-         "members", "rules", "rule_levels", "rule_days")
+INPUT = ("days", "kinds", "subjects", "levels", "lines", "blocks", "groups", "teachers", "links", "busy",
+         "sets", "members", "rules", "rule_levels", "rule_days")
 
 COMMAND = ("-m", "ecole.solve")
 REPLACE = "يوجد توقيت من قبل. كل الحصص غير المثبتة ستتغير. هل تريد إنشاء توقيت جديد؟"
@@ -39,11 +39,7 @@ LOCKED = "عدد الحصص المثبتة: {n}. تبقى في مكانها."
 
 # The rules of the school that check.py says are not kept.
 RULES = {
-    "edge": "{group}: {detail} يوم {day} على {time}، وليست في أول الفترة أو آخرها.",
-    "morning": "{group}: {detail} يوم {day} على {time}، وهي حصة صعبة خارج الفترة الأولى.",
     "max_per_day": "{group}: عدد حصص {detail} يوم {day} أكثر من المسموح.",
-    "same_day": "{group}: {detail} في نفس اليوم ({day}).",
-    "alternate": "{group}: {detail} يوم {day} وفي اليوم الذي قبله.",
     "free_day": "{teacher}: بدون يوم راحة.",
     "free_afternoon": "{teacher}: بدون مساء فارغ في الأسبوع.",
     "busy": "{teacher}: له حصة مع {group} يوم {day} على {time}، وهو وقت لا يعمل فيه.",
@@ -76,8 +72,6 @@ class Stopped(Exception):
 def read(con):
     data = {table: [dict(row) for row in con.execute(f"SELECT * FROM {table} ORDER BY rowid")] for table in INPUT}
     data["locked"] = [dict(row) for row in con.execute("SELECT * FROM sessions WHERE locked ORDER BY id")]
-    mode = con.execute("SELECT value FROM school WHERE key = 'morning'").fetchone()
-    data["morning"] = mode[0] if mode else "preferred"  # of the other rows of school, the solver needs none
     return data
 
 

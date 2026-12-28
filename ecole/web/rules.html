@@ -16,7 +16,7 @@
 <p class="explain"><b>إجبارية:</b> لا يخالفها البرنامج أبدا. <b>مفضلة:</b> يحاول احترامها، ويخبرك إذا لم يستطع. <b>ملغاة:</b> كأنها غير موجودة.</p>
 <main>
 <ul class="scroll" id="rules"></ul>
-<form class="add" id="edge">
+<form class="add" id="place">
 <label for="subject">قاعدة جديدة:</label>
 <select id="subject"></select>
 <span>في أول الفترة أو آخرها</span>
@@ -27,9 +27,9 @@
 <select id="a"></select>
 <span>و</span>
 <select id="b" aria-label="المادة الثانية"></select>
-<select id="field" aria-label="القاعدة">
-<option value="same_day">ليستا في نفس اليوم</option>
-<option value="alternate">بالتناوب</option>
+<select id="type" aria-label="القاعدة">
+<option value="not_same_day">ليستا في نفس اليوم</option>
+<option value="not_next_day">بالتناوب</option>
 </select>
 <button class="button">إضافة</button>
 </form>
