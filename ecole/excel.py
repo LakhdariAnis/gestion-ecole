@@ -9,7 +9,7 @@ from bisect import bisect_left
 from collections import defaultdict
 from io import BytesIO
 
-from ecole import api, sheets
+from ecole import api, sheets, wording
 from ecole.teachers_file import _openpyxl
 
 WIDTH, HEIGHT, DAY, GAP = 281, 547, 20, 4  # mm, points, mm, mm: an A4 page without its margins
@@ -95,7 +95,7 @@ def _left(lines):
 
 
 def _group(school, sheet):
-    word = sheets.of_name
+    word = wording.of_name
     facts = [(school["word_level"], sheet["level"]), (school["word_teacher"], sheet["teacher"])]
     own = "own" in sheet
     if own:
@@ -159,7 +159,7 @@ def _group(school, sheet):
 
 def _clock(school, sheet):
     """A shared teacher: every session at its time, what is empty is free."""
-    lines = _head(school, f"{school['word_timetable']} {sheets.of_name(school['word_teacher'])}", sheet["name"],
+    lines = _head(school, f"{school['word_timetable']} {wording.of_name(school['word_teacher'])}", sheet["name"],
                   [("النوع", sheet["kind"]), (school["word_hours"], sheet["hours"])])
     start, end = sheet["axis"]
 

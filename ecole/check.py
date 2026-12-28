@@ -8,7 +8,7 @@ from collections import Counter, defaultdict
 from contextlib import closing
 from typing import NamedTuple
 
-from ecole import db
+from ecole import db, wording
 
 
 class Broken(NamedTuple):
@@ -20,7 +20,8 @@ class Broken(NamedTuple):
     start: int | None = None  # minutes from midnight
     detail: str = ""
     row: int | None = None  # id in the table rules; None: another rule
-    other: str = ""  # of a row: the name of its other set, or its choice
+    text: str = ""  # of a row: its sentence in Arabic
+    kind: int | None = None  # of a rule of a type of teacher: its id
 
 
 class Rule(NamedTuple):
@@ -36,10 +37,11 @@ class Rule(NamedTuple):
     name_b: str
     first: frozenset  # 'place': the lines that may stand between a session of A and the beginning of the period
     last: frozenset  # the same for the end
+    text: str = ""  # its sentence in Arabic
 
 
 # Rules that the school chooses. All others say that the timetable does not fit the school at all.
-SCHOOL_RULES = {"max_per_day", "free_day", "free_afternoon", "busy", "next", "not_same_day", "not_next_day",
+SCHOOL_RULES = {"max_per_day", "free_day", "free_afternoon", "busy", "together", "next", "not_same_day", "not_next_day",
                 "part", "place", "not_after", "days"}
 TWO = {"together", "next", "not_same_day", "not_after"}  # types that do nothing without a session of B
 
@@ -87,10 +89,10 @@ class School:
             self.periods[g["id"]] = [(day, [(some[0]["start"], some[-1]["end"]) for some in (
                 [b for b in week[day] if b["period"] == n] for n in sorted({b["period"] for b in week[day]}))])
                 for day in self.days if day in week]
-        self.rules = self._rules(rows)
+        self.rules = self._rules(rows, wording.of_school(con))
         self.study_days = {day for g in self.groups.values() if g["has_timetable"] for day in self.blocks[g["id"]]}
 
-    def _rules(self, rows):
+    def _rules(self, rows, sentences):
         """{level: its rules}, without those that are off or do nothing there."""
         members, levels, days = defaultdict(list), defaultdict(set), defaultdict(set)
         for m in rows("SELECT * FROM members"):
@@ -122,7 +124,7 @@ class School:
                 if not a or r["type"] in TWO and not b:
                     continue
                 here.append(Rule(r["id"], r["type"], r["mode"], a, b, r["choice"], frozenset(days[r["id"]]),
-                                 name_a, name_b, frozenset(), frozenset()))
+                                 name_a, name_b, frozenset(), frozenset(), sentences[r["id"]]))
                 for end in ("first", "last") if r["type"] == "place" else ():
                     if r["choice"] in (end, "either"):
                         ends[end, r["mode"]] |= a
@@ -201,13 +203,10 @@ def check_group(school, group, mine):
         for s in TYPES[rule.type](rule, week):
             line = lines[s["line_id"]]
             subject, detail = subjects[line["subject_id"]], line["label"] or subjects[line["subject_id"]]["name"]
-            other = rule.choice or (rule.name_b if s["line_id"] in rule.a else rule.name_a)
-            if rule.type == "not_same_day":  # these two are about the sets, not about one session
-                detail, other = rule.name_a, rule.name_b
-            elif rule.type == "not_next_day":
-                detail, other = rule.name_a if s["line_id"] in rule.a else rule.name_b, ""
+            if rule.type in ("not_same_day", "not_next_day"):  # these two are about the sets, not about one session
+                detail = rule.name_a if rule.type == "not_same_day" or s["line_id"] in rule.a else rule.name_b
             found.append(Broken(rule.type, rule.mode, title, name_of(subject), names[s["day_id"]], s["start"], detail,
-                                rule.row, other))
+                                rule.row, rule.text))
     return found
 
 
@@ -227,6 +226,23 @@ def kept(con, found):
                 else:
                     every[r.row] += sum(lines[n] for n in (r.b if r.type in TWO else r.a))
     return {row: (n - broken[row], n) for row, n in every.items()}
+
+
+def kept_by_teachers(con, found):
+    """The same for the preferred rules about teachers: {("free_day" or "free_afternoon", id of the type of teacher): of its
+    teachers, ("busy", None): of the sessions of those who rather do not work at some times}."""
+    school, broken = School(con), Counter((b.rule, b.kind) for b in found if b.mode == "preferred")
+    work, every = Counter(), Counter()
+    for id, group in school.groups.items():
+        if group["has_timetable"]:
+            work.update(teacher for teacher, _ in uses_of_teachers(school, group, school.sessions[id]))
+    for t in work:
+        teacher = school.teachers[t]
+        for rule in ("free_day", "free_afternoon"):
+            every[rule, teacher["kind_id"]] += teacher[rule] == "preferred"
+        if any(b["mode"] == "preferred" for b in school.busy.get(t, ())):
+            every["busy", None] += work[t]
+    return {key: (n - broken[key], n) for key, n in every.items() if n}
 
 
 def _week(school, group, mine):
@@ -321,9 +337,9 @@ def check_teacher(school, teacher, work):
     busy = {day for day, *_ in work}
     wanted = teacher["free_day_id"]
     if teacher["free_day"] != "off" and (wanted in busy or wanted is None and school.study_days <= busy):
-        found.append(Broken("free_day", teacher["free_day"], "", teacher["name"], school.names.get(wanted, "")))
+        found.append(Broken("free_day", teacher["free_day"], "", teacher["name"], school.names.get(wanted, ""), kind=teacher["kind_id"]))
     if teacher["free_afternoon"] != "off" and school.afternoon is not None and not free_afternoons(school, work):
-        found.append(Broken("free_afternoon", teacher["free_afternoon"], "", teacher["name"]))
+        found.append(Broken("free_afternoon", teacher["free_afternoon"], "", teacher["name"], kind=teacher["kind_id"]))
     return found
 
 

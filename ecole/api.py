@@ -4,7 +4,7 @@ import sqlite3
 from collections import defaultdict
 from contextlib import closing
 
-from ecole import db
+from ecole import db, wording
 from ecole.check import SCHOOL_RULES, School, check, free_afternoons, uses_of_teachers
 
 # The tables a page may read and change. The timetable is not here: it changes only under the rules of the solver.
@@ -53,14 +53,6 @@ SECONDS = range(10, 3601)
 NOT_SECONDS = f"المدة يجب أن تكون من {SECONDS[0]} إلى {SECONDS[-1]} ثانية."
 LAST_HOMEROOM = "يجب أن يبقى نوع واحد على الأقل لكل أستاذ منه فوج واحد، لأنه يدرّس كل ما ليس له أستاذ خاص."
 
-# The rules of the table rules as he reads them. Only those that the pages can make until step 408.
-RULES = {
-    ("part", "first"): "{a} في الفترة الأولى من اليوم",
-    ("place", "either"): "{a} في أول الفترة أو آخرها",
-    ("not_same_day", ""): "{a} و{b} ليستا في نفس اليوم",
-    ("not_next_day", ""): "التناوب بين {a} و{b}: لا تأتي أي منهما في يومين متتاليين",
-}
-ALONE = "{a}: لا تأتي في يومين متتاليين"
 SAME_RULE = "توجد هذه القاعدة من قبل. غيّر القاعدة الموجودة."
 
 # Whether a line n is in the set of the hard sessions.
@@ -243,19 +235,14 @@ def set_hard(con, line, hard):
 
 
 def rules(con):
-    """The rows of the table rules, with a and b: the names of its sets or subjects, and the sentence for him.
-    sentence None: the pages cannot make such a rule yet."""
+    """The rows of the table rules, with a and b: the names of its sets or subjects, and the sentence for him."""
+    sentences = wording.of_school(con)
     found = _rows(con, """SELECT r.*, coalesce(x.name, a.name) AS a, coalesce(y.name, b.name) AS b FROM rules r
                           LEFT JOIN sets x ON x.id = r.set_a LEFT JOIN subjects a ON a.id = r.subject_a
                           LEFT JOIN sets y ON y.id = r.set_b LEFT JOIN subjects b ON b.id = r.subject_b ORDER BY r.id""")
     for r in found:
-        r["sentence"] = rule_sentence(r["type"], r["choice"], r["a"], r["b"])
+        r["sentence"] = sentences[r["id"]]
     return found
-
-
-def rule_sentence(type, choice, a, b):
-    text = ALONE if type == "not_next_day" and not b else RULES.get((type, choice))
-    return text and text.format(a=a, b=b)
 
 
 def _refuse_same_rule(con, values):
@@ -345,7 +332,7 @@ def _question(con, table, ids):
     elif table == "rules":
         for rule in rules(con):
             if str(rule["id"]) == ids[0]:
-                return REMOVE_RULE.format(rule=rule["sentence"] or rule["a"])
+                return REMOVE_RULE.format(rule=rule["sentence"])
     elif table in (*FREED, "levels", "subjects", "shifts", "days", "kinds"):
         for row in con.execute(f'SELECT name FROM "{table}" WHERE id = ?', ids):
             lost = {"levels": AND_ITS_LINES, "shifts": AND_ITS_TIMES, "days": "", "kinds": ""}.get(table)

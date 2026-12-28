@@ -31,7 +31,7 @@ from typing import NamedTuple
 
 from ortools.sat.python import cp_model
 
-from ecole import api, db, reasons
+from ecole import api, db, reasons, wording
 from ecole.check import TWO, TYPES, Rule
 from ecole.generate import Stopped, moved, read, save
 
@@ -815,6 +815,8 @@ class Run:
                     shared.m.add_hint(shared.m.get_int_var_from_proto_index(i), value)
         if best:
             return best[1], best[0][0]
+        for g in self.school.groups:  # also when time is up: then more time would not help
+            self._alone(g, 1)
         if self.proven:
             raise Stopped("impossible", "No timetable keeps all strict rules")
         raise Stopped("time", "Time is up before a full timetable was found")
@@ -882,12 +884,12 @@ class Run:
                              give_lines(self.school, g, placed, self.old) + [at for at, v in filler.x.items() if s.value(v)]]
         return None if unfit else sessions, unfit
 
-    def _alone(self, group):
-        """Stop when the group has no timetable even without the other groups: more rounds would not help."""
+    def _alone(self, group, least=0):
+        """least: seconds, also when the time of the run is up. Stop when the group has no timetable even without the other groups: more rounds would not help."""
         if group.id in self.possible:
             return
         m, _ = group_model(self.school, group)
-        if self.solver(m, self.left())[1] == cp_model.INFEASIBLE:
+        if self.solver(m, max(least, self.left()))[1] == cp_model.INFEASIBLE:
             raise Stopped("impossible", f"{group.title}: no timetable, even without the other groups", group.id)
         self.possible.add(group.id)
 
@@ -923,7 +925,8 @@ def blame(data, seconds, seed, alone):
 
 
 def why(stopped, data, seconds, threads, seed):
-    """The reasons in Arabic. If nothing fits: each rule that is enough to relax, found by trying one at a time."""
+    """The reasons in Arabic. If nothing fits: the strict rules that clash inside one group, or each rule that is enough
+    to relax for the whole school, found by trying one less at a time."""
     title = {g["id"]: next(v["name"] for v in data["levels"] if v["id"] == g["level_id"]) + " " + g["name"]
              for g in data["groups"]}
     if stopped.reason == "locked":
@@ -940,21 +943,58 @@ def why(stopped, data, seconds, threads, seed):
     found, end = [], time.monotonic() + seconds
     if any(s["group_id"] in title for s in data["locked"]):
         found += _locked_together(blame(data, seconds / 2, seed, bool(stopped.group)), data, title)
+    sentences, rules = wording.of_rules(data), []
+    if stopped.group and not found:
+        rules = clash(data, seconds / 2, seed)
+        found += [reasons.rules_together([sentences[r] for r in rules], title[stopped.group])] if rules else []
+    clashing = []  # the strict rules of which one less is enough
     for key, words, relaxed in relaxations(data):
-        if found and key == "relax_locked":
+        if key == "relax_locked" and found or key in ("relax_rule", "relax_max_per_day") and rules:
             continue
         left = min(seconds / 6, end - time.monotonic())
-        if len(found) == 2 or left <= 0:
+        if len(found) + len(clashing) == 2 or left <= 0:
             break
         try:
-            Run(relaxed, left, threads, seed).timetable()
+            run = Run(relaxed, left, threads, seed)
+            if not stopped.group:
+                run.possible = set(title)  # known: each group has a timetable when it is alone
+            run.timetable()
         except Stopped:
             continue
-        found.append(reasons.reason(key, **words))
+        if key == "relax_rule":
+            clashing.append(sentences[words["rule"]])
+        else:
+            found.append(reasons.reason(key, **words))
+    if clashing:
+        found.append(reasons.rules_together(clashing, title.get(stopped.group, "")))
     if found:
         return found
     return [reasons.reason("impossible_group", group=title[stopped.group]) if stopped.group
             else reasons.reason("impossible")]
+
+
+def clash(data, seconds, seed):
+    """The ids of strict rules that the one group in the data cannot keep together, without one too many. []: they are
+    not the reason, or time is up."""
+    end = time.monotonic() + seconds
+
+    def tried(rules):
+        school = School(data | {"rules": rules})
+        m, _ = group_model(school, school.groups[0])
+        s = cp_model.CpSolver()
+        s.parameters.num_workers = 1
+        s.parameters.random_seed = seed
+        s.parameters.max_time_in_seconds = max(0.01, min(seconds / 6, end - time.monotonic()))
+        return s.solve(m)
+
+    left = [r for r in data["rules"] if r["mode"] == "strict"]
+    if tried([]) not in FOUND or tried(left) != cp_model.INFEASIBLE:
+        return []
+    for r in list(left):  # what he added last stays the longest
+        fewer = [other for other in left if other is not r]
+        if tried(fewer) == cp_model.INFEASIBLE:
+            left = fewer
+    return [r["id"] for r in left]
 
 
 def _locked_together(sessions, data, title):
@@ -1002,6 +1042,7 @@ def relaxations(data):
                 yield ("relax_chosen_day", {"teacher": t["name"], "day": day["name"]},
                        change("teachers", t, free_day_id=None))
     seen = set()
+    of_teachers = []  # after the rules: a teacher with too much work is found by the quick checks
     for t in busiest:
         k = kinds[t["kind_id"]]
         if k["id"] in strict - seen:
@@ -1012,15 +1053,24 @@ def relaxations(data):
             yield "relax_free_afternoon", {"kind": k["name"]}, change("kinds", k, free_afternoon="off")
         if len(of[t["id"]]) > 1:  # another teacher of the same type for each group
             new = {id(link): -1 - i for i, link in enumerate(of[t["id"]])}
-            yield ("relax_teacher", {"teacher": t["name"], "n": api.counted(len(new), "groups")},
-                   data | {"teachers": data["teachers"] + [t | {"id": n, "free_day_id": None} for n in new.values()],
-                           "links": [k | {"teacher_id": new.get(id(k), k["teacher_id"])} for k in data["links"]]})
-    names = {("set", s["id"]): s["name"] for s in data["sets"]} | {("subject", s): subject[s]["name"] for s in subject}
-    for r in data["rules"]:
-        a, b = (names.get(("set", r[f"set_{side}"])) or names.get(("subject", r[f"subject_{side}"])) for side in "ab")
-        sentence = api.rule_sentence(r["type"], r["choice"], a, b)
-        if sentence:  # the other types: step 406
-            yield "relax_rule", {"rule": sentence}, data | {"rules": [other for other in data["rules"] if other is not r]}
+            of_teachers.append((
+                "relax_teacher", {"teacher": t["name"], "n": api.counted(len(new), "groups")},
+                data | {"teachers": data["teachers"] + [t | {"id": n, "free_day_id": None} for n in new.values()],
+                        "links": [k | {"teacher_id": new.get(id(k), k["teacher_id"])} for k in data["links"]]}))
+
+    shared = {s for s in subject if not kinds[subject[s]["kind_id"]]["homeroom"]}
+    subject_of = {n["id"]: n["subject_id"] for n in data["lines"]}
+
+    def likely(rule):
+        """Rules about sessions of shared teachers first: the groups meet only there. Then what he added last."""
+        about = {rule["subject_a"], rule["subject_b"]} | {m["subject_id"] or subject_of[m["line_id"]] for m in data["members"]
+                                                          if m["set_id"] in (rule["set_a"], rule["set_b"])}
+        return bool(about & shared), rule["id"]
+
+    used = {r.row for g in School(data).groups for r in g.rules}
+    for r in sorted((r for r in data["rules"] if r["id"] in used), key=likely, reverse=True):
+        yield "relax_rule", {"rule": r["id"]}, data | {"rules": [other for other in data["rules"] if other is not r]}
+    yield from of_teachers
     if len(data["groups"]) == 1:  # else it would always help: a busy teacher gives the whole week on one day
         most = sum(n["count"] for n in data["lines"])
         yield "relax_max_per_day", {}, data | {"subjects": [s | {"max_per_day": most} for s in data["subjects"]]}

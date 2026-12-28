@@ -3,7 +3,7 @@ import subprocess
 import sys
 import time
 
-from ecole import api, assign, db, reasons, solve
+from ecole import api, assign, db, reasons, solve, wording
 from ecole.reasons import reason
 from tests.test_check import CALC, GREEK, LATIN, MUSIC, NEXT_DAY, PLACE, READ, SAME_DAY, Tiny
 from tests.test_db import Case
@@ -99,7 +99,7 @@ class Quick(Tiny):
 
     def test_two_subjects_not_on_one_day(self):
         self.count(1, LATIN, 2), self.count(1, CALC, 3)
-        words = {"level": "Red", "a": "Greek", "b": "Latin", "needed": "4 أيام", "shift": "Early", "days": "3 أيام"}
+        words = {"level": "Red", "rule": wording.sentence("not_same_day", "", "Greek", "Latin"), "needed": "4 أيام", "shift": "Early", "days": "3 أيام"}
         self.finds(reason("two_subjects", **words))
         self.change(f"UPDATE rules SET mode = 'preferred' WHERE id = {SAME_DAY}")
         self.finds()
@@ -113,14 +113,65 @@ class Quick(Tiny):
     def test_too_many_hard_sessions(self):
         self.change("UPDATE blocks SET period = 2 WHERE start IN (610, 910)")
         row = self.hard("strict", 21, 22)  # 10 sessions, 6 places
-        self.finds(reason("first_period", level="Blue", a=db.HARD, hours="8 سا و20 د", shift="Early", time="5 سا"))
-        self.assertIn("Blue: الحصص الصعبة 8 سا و20 د، لكن الفترة الأولى في Early 5 سا فقط.", self.found()[0].sentence)
+        self.finds(reason("few_places", level="Blue", rule=wording.sentence("part", "first", db.HARD), n=10, shift="Early", most=6))
         self.change(f"UPDATE rules SET mode = 'preferred' WHERE id = {row}")
         self.finds()
 
+    def test_rules_that_say_the_opposite(self):
+        """Each pair is one sentence for both levels, and the solver agrees that nothing fits."""
+        rule = wording.sentence
+        for one, other, words in (
+                (("part", CALC, None, "first"), ("part", CALC, None, "second"),
+                 (rule("part", "first", "Calc"), rule("part", "second", "Calc"))),
+                (("place", LATIN, None, "first"), ("place", LATIN, None, "last"),
+                 (rule("place", "first", "Latin"), rule("place", "last", "Latin"))),
+                (("next", CALC, LATIN, ""), ("next", READ, LATIN, ""),
+                 (rule("next", "", "Calc", "Latin"), rule("next", "", "Read", "Latin"))),
+                (("together", MUSIC, LATIN, ""), ("next", LATIN, MUSIC, ""),
+                 (rule("together", "", "Music", "Latin"), rule("next", "", "Latin", "Music"))),
+                (("together", CALC, LATIN, ""), ("not_same_day", LATIN, CALC, ""),
+                 (rule("together", "", "Calc", "Latin"), rule("not_same_day", "", "Latin", "Calc"))),
+                (("next", CALC, LATIN, ""), ("not_after", CALC, LATIN, ""),
+                 (rule("next", "", "Calc", "Latin"), rule("not_after", "", "Calc", "Latin")))):
+            with self.subTest(words):
+                self.change("DELETE FROM rules")
+                for type, a, b, choice in (one, other):
+                    self.add(type, "strict", a, b, choice)
+                self.assertIn(reasons.rules_together(words, "Red، Blue"), self.found())
+                with self.assertRaises(solve.Stopped):
+                    solve.Run(solve.read(self.db), 20).timetable()
+                self.change("UPDATE rules SET mode = 'preferred' WHERE id = (SELECT max(id) FROM rules)")
+                self.finds()
+
+    def test_a_session_that_fills_a_period_is_at_both_ends(self):
+        self.change("DELETE FROM rules", "UPDATE subjects SET max_per_day = 4 WHERE id = 1")
+        self.add("place", "strict", CALC, choice="first"), self.add("place", "strict", CALC, choice="last")
+        self.finds()
+
+    def test_a_day_without_school(self):
+        self.change("DELETE FROM rules")
+        self.add("days", "strict", LATIN)  # only day 3
+        self.finds()
+        self.change("UPDATE rule_days SET day_id = 4")
+        words = {"rule": wording.sentence("days", "", "Latin", days=["Festa"]), "shift": "Early"}
+        self.finds(*(reason("no_place", level=level, **words) for level in ("Red", "Blue")))
+
+    def test_fewer_lessons_than_exercises(self):
+        self.change("DELETE FROM rules")
+        self.add("together", "strict", LATIN, GREEK)
+        rule = wording.sentence("together", "", "Latin", "Greek")
+        self.finds(reason("few_before", level="Red", rule=rule, a="Latin", b="Greek", n=2, most=1))
+
+    def test_sentence_with_days_and_levels(self):
+        self.assertEqual(wording.sentence("days", "", "التاريخ", days=["الأحد", "الخميس"], levels=["السنة الأولى"]),
+                         "«التاريخ»: كل حصة في أحد هذه الأيام: الأحد، الخميس (السنة الأولى)")
+        self.add("days", "strict", LATIN, level=2)
+        self.assertEqual([*wording.of_school(self.db).values()][-1], "«Latin»: كل حصة يوم Tre (Blue)")
+
     def test_too_many_days_to_alternate(self):
         row = self.add("not_next_day", "strict", CALC, READ)
-        words = {"level": "Blue", "shift": "Early", "most": "يومان", "needed": "3 أيام"}
+        words = {"level": "Blue", "shift": "Early", "most": "يومان", "needed": "3 أيام",
+                 "rule": wording.sentence("not_next_day", "", "Calc", "Read")}
         self.finds(reason("alternate_days", subject="Calc", **words), reason("alternate_days", subject="Read", **words))
         self.change(f"UPDATE rules SET mode = 'preferred' WHERE id = {row}")
         self.finds()
@@ -174,30 +225,92 @@ class Solver(Tiny):
     def test_teacher(self):
         self.change("UPDATE groups SET shift_id = 1")
         self.count(1, MUSIC, 2), self.count(1, CALC, 3), self.count(2, MUSIC, 2), self.count(2, CALC, 4)
-        self.explains(reason("relax_free_day", kind="Kind 3"), reason("relax_teacher", teacher="Teacher 30", n="3 أفواج"))
+        self.explains(reason("relax_free_day", kind="Kind 3"), self.rule("place", "either", "Music"))
 
-    def rule(self, type, choice, a, b=None):
-        return reason("relax_rule", rule=api.rule_sentence(type, choice, a, b))
+    def rule(self, type, choice, a, b=None, who=""):
+        return reasons.rules_together([wording.sentence(type, choice, a, b)], who)
+
+    def forced(self):
+        """Music of Blue is longer than the others, and fits only into the first block of day 1. No rules yet."""
+        self.change("DELETE FROM rules", "UPDATE lines SET minutes = 70 WHERE id = 23", "UPDATE lines SET count = 4 WHERE id = 22",
+                    "UPDATE blocks SET end = 570 WHERE level_id = 2 AND shift_id = 1 AND day_id = 1 AND start = 500",
+                    "INSERT INTO sets VALUES (7, 'Others')",
+                    "INSERT INTO members (set_id, subject_id) VALUES (7, 1), (7, 2), (7, 5)")
+        solve.Run(solve.read(self.db), 20).timetable()
+
+    def test_each_type_alone(self):
+        """Each rule alone makes the timetable impossible: the search names it, and the quick checks nothing else."""
+        self.forced()
+        others = {"subject_b": None, "set_b": 7}
+        for type, choice, columns, a, b in (
+                ("together", "", {"subject_a": CALC, "subject_b": MUSIC}, "Calc", "Music"),
+                ("next", "", {"subject_a": CALC, "subject_b": MUSIC}, "Calc", "Music"),
+                ("not_same_day", "", {"subject_a": MUSIC, **others}, "Music", "Others"),
+                ("not_next_day", "", {"set_a": 7}, "Others", None),
+                ("part", "first", {"set_a": 7}, "Others", None),
+                ("part", "second", {"subject_a": MUSIC}, "Music", None),
+                ("place", "last", {"subject_a": MUSIC}, "Music", None),
+                ("not_after", "", {"subject_a": MUSIC, **others}, "Music", "Others"),
+                ("days", "", {"subject_a": MUSIC}, "Music", None)):
+            with self.subTest(type, choice=choice):
+                if choice == "first":
+                    self.change("UPDATE blocks SET period = 2 WHERE start = 610")
+                with self.db:
+                    self.db.execute("DELETE FROM rules")
+                    row = {"type": type, "mode": "strict", "choice": choice, "all_levels": 0, **columns}
+                    id = self.db.execute(
+                        f"INSERT INTO rules ({', '.join(row)}) VALUES ({', '.join('?' * len(row))}) RETURNING id",
+                        [*row.values()]).fetchone()[0]
+                    self.db.execute("INSERT INTO rule_levels VALUES (?, 2)", [id])
+                    if type == "days":
+                        self.db.execute("INSERT INTO rule_days VALUES (?, 3)", [id])
+                sentence = wording.sentence(type, choice, a, b, ["Tre"] * (type == "days"), ["Blue"])
+                self.explains(reasons.rules_together([sentence], "Blue A"))
+                for found in reasons.find(self.db):
+                    self.assertIn(f"Blue: لا يوجد حل مع القاعدة: {sentence}. ", found.sentence)
+                self.change("UPDATE rules SET mode = 'preferred'")
+                self.assertEqual(reasons.find(self.db), [])
+                solve.Run(solve.read(self.db), 20).timetable()
+                if choice == "first":
+                    self.change("UPDATE blocks SET period = 1")
+
+    def test_two_rules_that_clash(self):
+        """Each one alone is possible. The sentence of the search names both, and only them."""
+        self.forced()
+        self.add("place", "strict", LATIN, choice="either")  # not the reason
+        self.add("not_same_day", "strict", MUSIC, LATIN, level=2)
+        solve.Run(solve.read(self.db), 20).timetable()
+        row = self.add("next", "strict", MUSIC, LATIN, level=2)
+        both = [wording.sentence(type, "", "Music", "Latin", levels=["Blue"]) for type in ("not_same_day", "next")]
+        self.explains(reasons.rules_together(both, "Blue A"))
+        self.assertEqual(reasons.find(self.db), [reasons.rules_together(both, "Blue")])
+        self.change(f"UPDATE rules SET mode = 'preferred' WHERE id = {row}")
+        self.assertEqual(reasons.find(self.db), [])
+        solve.Run(solve.read(self.db), 20).timetable()
 
     def test_place(self):
         self.add("next", "strict", CALC, MUSIC), self.add("next", "strict", MUSIC, LATIN)  # in the middle of its day
-        self.explains(self.rule("place", "either", "Music"))
+        said = [wording.sentence("place", "either", "Music"), wording.sentence("next", "", "Calc", "Music"),
+                wording.sentence("next", "", "Music", "Latin")]
+        self.explains(reasons.rules_together(said, "Red A"))
 
     def test_hard_sessions(self):
         self.change("UPDATE blocks SET period = 2 WHERE start IN (610, 910)", f"DELETE FROM rules WHERE id <> {PLACE}")
         self.hard("strict", 15)  # Latin of Red has one session, always after another one that needs the second period
         self.add("part", "strict", GREEK, choice="second"), self.add("next", "strict", GREEK, LATIN)
-        self.explains(self.rule("part", "first", db.HARD))
+        said = [wording.sentence("part", "first", db.HARD), wording.sentence("part", "second", "Greek"),
+                wording.sentence("next", "", "Greek", "Latin")]
+        self.explains(reasons.rules_together(said, "Red A"))
 
     def test_same_day(self):
         self.change(f"DELETE FROM rules WHERE id = {NEXT_DAY}")
         self.count(1, LATIN, 2), self.count(1, CALC, 3)
-        self.explains(self.rule("not_same_day", "", "Greek", "Latin"))
+        self.explains(self.rule("not_same_day", "", "Greek", "Latin", "Red A"))
 
     def test_not_next_day(self):
         self.change(f"DELETE FROM rules WHERE id = {SAME_DAY}", "UPDATE kinds SET free_day = 'off'")
         self.count(1, GREEK, 3), self.count(1, CALC, 3)
-        self.explains(self.rule("not_next_day", "", "Greek", "Latin"))
+        self.explains(self.rule("not_next_day", "", "Greek", "Latin", "Red A"))
 
     def test_locked(self):
         self.by_hand()
@@ -237,8 +350,9 @@ class Solver(Tiny):
         self.explains(reason("relax_max_per_day"))
 
     def test_two_rules_at_once(self):
-        self.change(f"DELETE FROM rules WHERE id = {SAME_DAY}")
-        self.count(1, GREEK, 3), self.count(1, CALC, 3)
+        """Two types of teachers without a free day: no single rule is enough."""
+        self.change(f"DELETE FROM rules WHERE id <> {PLACE}")
+        self.count(1, GREEK, 3), self.count(1, LATIN, 3), self.count(1, CALC, 3), self.count(1, READ, 2)
         self.explains(reason("impossible"))
 
     def test_group_with_two_mistakes(self):

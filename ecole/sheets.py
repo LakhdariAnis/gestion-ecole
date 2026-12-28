@@ -5,7 +5,7 @@ Everything comes in one answer, so that the next sheet opens at once.
 from collections import Counter, defaultdict
 from contextlib import closing
 
-from ecole import api, db
+from ecole import api, db, wording
 from ecole.check import School, check, empty_minutes
 from ecole.generate import OLD, sentence
 from ecole.reasons import clock
@@ -71,7 +71,7 @@ def _answer(con):
         names = [t["name"] for t in teachers if t["homeroom"] and teacher_of.get((group["id"], t["kind_id"])) == t["id"]]
         mine = sessions[group["id"]]
         sheet = {
-            "group": group["id"], "title": of_name(group["title"]), "level": group["level"], "shift": group["shift"],
+            "group": group["id"], "title": wording.of_name(group["title"]), "level": group["level"], "shift": group["shift"],
             "teacher": teacher["name"] if teacher else "، ".join(names),
             **_week(days, blocks[group["level_id"], group["shift_id"]], mine, teacher and teacher["kind_id"]),
             "table": [{"name": j["name"], "color": j["color"], "other": bool(teacher) and j["kind_id"] != teacher["kind_id"],
@@ -179,11 +179,6 @@ def _by_head(some):
         if sheet:
             found.setdefault(head, []).append({"id": id, "name": name, "sheet": sheet})
     return [{"name": head, "items": items} for head, items in found.items()]
-
-
-def of_name(name):
-    """The name after "of": السنة الأولى أ gives للسنة الأولى أ."""
-    return "لل" + name[2:] if name.startswith("ال") else "ل" + name
 
 
 def _total(sessions):

@@ -7,7 +7,7 @@ import time
 import unittest
 from unittest import mock
 
-from ecole import assign, db, generate
+from ecole import assign, db, generate, wording
 from ecole.check import check
 from ecole.reasons import SENTENCES, reason
 from tests.test_check import CALC, GREEK, Tiny
@@ -221,10 +221,20 @@ class Generate(Tiny, Web):
         state = self.ended()
         self.assertEqual(state["made"], "تم إنشاء توقيت 3 أفواج")
         self.assertEqual(state["longer"], "120 ثانية")
-        self.assertEqual(len(state["wishes"]), len(check(self.db)))
-        self.assertIn("Red A: «Greek» يوم Due وفي اليوم الذي قبله.", state["wishes"])
-        self.assertIn("Teacher 40: بدون يوم راحة.", state["wishes"])
-        self.assertTrue(any("«Greek» و«Latin» في نفس اليوم" in wish for wish in state["wishes"]), state["wishes"])
+        self.assertEqual(sum(len(wish["places"]) for wish in state["wishes"]), len(check(self.db)))
+        wishes = {wish["sentence"]: wish for wish in state["wishes"]}
+        self.assertEqual(len(wishes), 5)  # one line for each rule: two rows, and the free day of three types of teachers
+        self.assertEqual(wishes["التناوب بين «Greek» و«Latin»: لا تأتي حصص أي منهما في يومين متتاليين"]["places"][:2],
+                         ["Red A: «Greek» يوم Due وفي اليوم الذي قبله.", "Red A: «Greek» يوم Tre وفي اليوم الذي قبله."])
+        self.assertEqual(wishes["يوم راحة في الأسبوع لKind 4"], {
+            "sentence": "يوم راحة في الأسبوع لKind 4", "kept": "محترمة 0 من 1", "places": ["Teacher 40: بدون يوم راحة."]})
+        self.assertEqual(wishes["«Greek» و«Latin»: لا تجتمع حصصهما في نفس اليوم"]["kept"], "محترمة 4 من 6")
+        some = [bool(wish["places"]) for wish in state["wishes"]]
+        self.assertEqual(some, sorted(some, reverse=True))  # those that are always kept come last
+        self.assertEqual(wishes["يوم راحة في الأسبوع لKind 3"]["kept"], "محترمة 1 من 1")
+        self.change("INSERT INTO busy (teacher_id, day_id, start, end, mode) VALUES (1, 1, 500, 550, 'preferred')")
+        busy = next(w for w in self.call("GET", "generate")[1]["wishes"] if w["sentence"] == wording.BUSY)
+        self.assertEqual((busy["kept"][:6], len(busy["places"]) < 2), ("محترمة", True))
 
     def test_empty_time_in_one_line(self):
         self.by_hand()

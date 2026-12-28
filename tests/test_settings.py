@@ -2,13 +2,13 @@ import sqlite3
 from contextlib import closing
 from unittest import mock
 
-from ecole import api, assign, db, settings, solve
+from ecole import api, assign, db, settings, solve, wording
 from ecole.check import check
 from tests.test_db import Case
 from tests.test_server import Web
 
 SCIENCE, SPORT, FRENCH, ENGLISH = 4, 9, 10, 11
-HARD = api.rule_sentence("part", "first", db.HARD, None)
+HARD = wording.sentence("part", "first", db.HARD)
 
 
 class Settings(Web):
@@ -45,11 +45,11 @@ class Rules(Settings):
     def test_sentences(self):
         self.assertEqual(self.rules(), {
             HARD: "preferred",
-            "التربية البدنية في أول الفترة أو آخرها": "strict",
-            "اللغة الفرنسية في أول الفترة أو آخرها": "strict",
-            "اللغة الإنجليزية في أول الفترة أو آخرها": "strict",
-            "اللغة الفرنسية واللغة الإنجليزية ليستا في نفس اليوم": "strict",
-            "التناوب بين اللغة الفرنسية واللغة الإنجليزية: لا تأتي أي منهما في يومين متتاليين": "preferred",
+            "«التربية البدنية»: كل حصة في أول الفترة أو آخرها": "strict",
+            "«اللغة الفرنسية»: كل حصة في أول الفترة أو آخرها": "strict",
+            "«اللغة الإنجليزية»: كل حصة في أول الفترة أو آخرها": "strict",
+            "«اللغة الفرنسية» و«اللغة الإنجليزية»: لا تجتمع حصصهما في نفس اليوم": "strict",
+            "التناوب بين «اللغة الفرنسية» و«اللغة الإنجليزية»: لا تأتي حصص أي منهما في يومين متتاليين": "preferred",
             "يوم راحة في الأسبوع لأستاذ التربية البدنية": "strict",
             "يوم راحة في الأسبوع لأستاذ اللغة الفرنسية": "strict",
             "يوم راحة في الأسبوع لأستاذ اللغة الإنجليزية": "strict",
@@ -80,7 +80,7 @@ class Rules(Settings):
         self.assertEqual(self.call("PUT", "kinds/2", {"no_holes": "strict"})[0], 409)
 
     def test_add_and_remove(self):
-        sentence = "التربية العلمية والتكنولوجية في أول الفترة أو آخرها"
+        sentence = "«التربية العلمية والتكنولوجية»: كل حصة في أول الفترة أو آخرها"
         rule = self.ok("POST", "rules", {"type": "place", "mode": "strict", "subject_a": SCIENCE, "choice": "either"})
         self.assertEqual(self.rules()[sentence], "strict")
         self.assertEqual([s["id"] for s in self.ok("GET", "settings/rules")["subjects"] if s["has_place"]],
@@ -90,7 +90,7 @@ class Rules(Settings):
         for type in ("not_same_day", "not_next_day"):
             self.refuses(409, api.SAME_RULE, "POST", "rules",
                          {"type": type, "mode": "strict", "subject_a": ENGLISH, "subject_b": FRENCH})
-        self.asks("حذف القاعدة: اللغة الفرنسية واللغة الإنجليزية ليستا في نفس اليوم؟", "DELETE", "rules/5")
+        self.asks("حذف القاعدة: «اللغة الفرنسية» و«اللغة الإنجليزية»: لا تجتمع حصصهما في نفس اليوم؟", "DELETE", "rules/5")
         self.assertEqual(len(self.rules()), 12)
 
 

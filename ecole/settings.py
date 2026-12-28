@@ -7,12 +7,7 @@ import sqlite3
 from collections import Counter
 from contextlib import closing
 
-from ecole import api, db
-from ecole.sheets import of_name
-
-FREE_DAY = "يوم راحة في الأسبوع {kind}"
-FREE_AFTERNOON = "مساء فارغ في الأسبوع {kind}"
-NO_HOLES = "ساعات موزعة على الأيام وبلا وقت فارغ {kind}"
+from ecole import api, db, wording
 
 SEASON = ("بداية الموسم الدراسي {year}؟ يحذف التوقيت الأسبوعي لكل الأفواج. "
           "يبقى الأساتذة والأفواج والحجرات وكل الإعدادات. تحفظ نسخة من كل شيء قبل ذلك.")
@@ -48,13 +43,12 @@ def rules(con):
     rows = api.rules(con)
     # shortcut: a rule about a set cannot be removed, he could not make it again. Until step 408, which adds rules about sets.
     found = [{"table": "rules", "id": r["id"], "field": "mode", "mode": r["mode"], "sentence": r["sentence"],
-              "removable": r["set_a"] is None} for r in rows if r["sentence"]]
+              "removable": r["set_a"] is None and r["set_b"] is None} for r in rows]
     # A teacher with one group works every day, the others have a whole day.
     for k in _rows(con, "SELECT * FROM kinds ORDER BY homeroom, id"):
-        for field, sentence in ([("free_afternoon", FREE_AFTERNOON)] if k["homeroom"] else
-                                [("free_day", FREE_DAY), ("no_holes", NO_HOLES)]):
+        for field in ("free_afternoon",) if k["homeroom"] else ("free_day", "no_holes"):
             found.append({"table": "kinds", "id": k["id"], "field": field, "mode": k[field],
-                          "sentence": sentence.format(kind=of_name(k["name"])), "removable": False})
+                          "sentence": wording.of_kind(field, k["name"]), "removable": False})
     for rule in found:  # some empty time always stays: the school has breaks
         rule["modes"] = [mode for mode in ("strict", "preferred", "off") if (rule["field"], mode) != ("no_holes", "strict")]
     placed = {r["subject_a"] for r in rows if (r["type"], r["choice"]) == ("place", "either")}

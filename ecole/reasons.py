@@ -47,12 +47,20 @@ SENTENCES = {
                                            "{time} مع يوم راحة. الحل: أعط بعض الأفواج لأستاذ آخر، أو أضف أستاذا."),
     "many_sessions": ("stop", "hours", "{level}، {subject}: {n} في الأسبوع، لكن {shift} فيه {days}، "
                                        "وفي اليوم {most} على الأكثر. الحل: أنقص عدد الحصص، أو ارفع العدد المسموح في اليوم."),
-    "two_subjects": ("stop", "rules", "{level}: {a} و{b} ليستا في نفس اليوم، فيلزم {needed}، لكن {shift} فيه {days}. "
-                                      "الحل: أنقص عدد الحصص، أو اجعل القاعدة «مفضلة»."),
-    "alternate_days": ("stop", "rules", "{level}، {subject}: لا تأتي في يومين متتاليين، وأكثر ما يمكن في {shift} هو {most}، "
-                                        "لكن حصصها تحتاج إلى {needed}. الحل: أنقص عدد الحصص، أو اجعل قاعدة التناوب «مفضلة»."),
-    "first_period": ("stop", "rules", "{level}: {a} {hours}، لكن الفترة الأولى في {shift} {time} فقط. "
-                                      "الحل: اجعل هذه القاعدة «مفضلة»، أو أنقص هذه الحصص."),
+    # Strict rules, for what can be counted
+    "two_subjects": ("stop", "rules", "{level}: لا يوجد حل مع القاعدة: {rule}. يلزم لها {needed}، لكن {shift} فيه {days}. "
+                                      "الحل: أنقص عدد الحصص، أو اجعل هذه القاعدة «مفضلة»."),
+    "alternate_days": ("stop", "rules", "{level}: لا يوجد حل مع القاعدة: {rule}. أكثر ما يمكن في {shift} هو {most}، "
+                                        "لكن حصص «{subject}» تحتاج إلى {needed}. "
+                                        "الحل: أنقص عدد الحصص، أو اجعل هذه القاعدة «مفضلة»."),
+    "few_places": ("stop", "rules", "{level}: لا يوجد حل مع القاعدة: {rule}. عدد حصصها {n}، لكن المكان في {shift} لا يكفي إلا لعدد {most}. "
+                                    "الحل: أنقص عدد الحصص، أو اجعل هذه القاعدة «مفضلة»."),
+    "no_place": ("stop", "rules", "{level}: لا يوجد حل مع القاعدة: {rule}. لا يوجد في {shift} أي مكان لهذه الحصص. "
+                                  "الحل: غيّر هذه القاعدة، أو اجعلها «مفضلة»."),
+    "few_before": ("stop", "rules", "{level}: لا يوجد حل مع القاعدة: {rule}. عدد حصص «{b}» {n}، لكن عدد حصص «{a}» {most} فقط. "
+                                    "الحل: صحّح عدد الحصص، أو اجعل هذه القاعدة «مفضلة»."),
+    # Quick when they say the opposite, else after the search. who: levels or a group, or nothing
+    "rules_together": ("stop", "rules", "{who}لا يوجد حل مع هذه القواعد معا:{rules}\nالحل: اجعل واحدة منها «مفضلة»."),
     "long": ("stop", "hours", "{level}، {subject}: مدة الحصة {minutes}، لكن أطول وقت بدون استراحة في {shift} {time}. "
                               "الحل: أنقص مدة الحصة، أو غيّر الأوقات."),
     "uneven": ("warning", "links", "«{kind}»: الساعات مختلفة كثيرا. {a}: {most}، {b}: {least}. "
@@ -73,14 +81,14 @@ SENTENCES = {
     "relax_free_afternoon": ("stop", "rules", "لا يوجد حل مع مساء فارغ لكل «{kind}». الحل: اجعل القاعدة «مفضلة»."),
     "relax_teacher": ("stop", "links", "لا يوجد حل مع كل أفواج {teacher} ({n}). "
                                        "الحل: أعط بعض الأفواج لأستاذ آخر، أو أضف أستاذا."),
-    "relax_rule": ("stop", "rules", "لا يوجد حل مع القاعدة: {rule}. الحل: اجعل القاعدة «مفضلة»."),
+    "relax_rule": ("stop", "rules", "{who}لا يوجد حل مع القاعدة: {rule}. الحل: اجعل هذه القاعدة «مفضلة»."),
     "relax_max_per_day": ("stop", "hours", "لا يوجد حل مع العدد المسموح لحصص كل مادة في اليوم. "
                                            "الحل: ارفع هذا العدد لبعض المواد."),
     # The solver stopped for another reason
     "impossible": ("stop", "rules", "لا يوجد حل مع كل القواعد الحالية، ولم نجد قاعدة واحدة يكفي تغييرها. "
                                     "الحل: أضف أساتذة، أو اجعل أكثر من قاعدة «مفضلة»."),
     "impossible_group": ("stop", "hours", "{group}: لا يوجد حل لهذا الفوج، حتى بدون الأفواج الأخرى. "
-                                          "الحل: راجع عدد حصصه ومدتها وأوقاته."),
+                                          "الحل: راجع عدد حصصه ومدتها وأوقاته، أو اجعل بعض القواعد «مفضلة»."),
     "locked": ("stop", "sheets", "{group}: الحصة المثبتة يوم {day} على {start} لا يمكن أن تبقى في مكانها. "
                                     "الحل: ألغ تثبيتها."),
     "time": ("stop", "generate", "انتهى الوقت ({seconds}) ولم نجد توقيتا كاملا. هذا لا يعني أن الحل غير موجود. "
@@ -118,6 +126,14 @@ def locked_together(sessions):
     """sessions: the group, day and start of each."""
     return reason("locked_one" if len(sessions) == 1 else "locked_together",
                   sessions=_names(f"{group} يوم {day} على {clock(start)}" for group, day, start in sessions))
+
+
+def rules_together(rules, who=""):
+    """The sentence for strict rules that are too much, one or more. rules: their sentences. who: a group, or levels."""
+    who = f"{who}: " if who else ""
+    if len(rules) == 1:
+        return reason("relax_rule", who=who, rule=rules[0])
+    return reason("rules_together", who=who, rules="".join(f"\n({n}) {rule}" for n, rule in enumerate(rules, 1)))
 
 
 def _names(names):
@@ -158,7 +174,8 @@ def find(con):
     found += _rooms(groups, by_id("rooms"), days, blocks)
     strict = {level: [r for r in some if r.mode == "strict"] for level, some in School(con).rules.items()}
     found += _sessions(timed, levels, shifts, subjects, strict, lines, blocks)
-    found += _first_period(timed, levels, shifts, strict, lines, blocks)
+    found += _few_places(timed, levels, shifts, subjects, strict, lines, blocks)
+    found += _opposite_rules(timed, levels, subjects, strict, lines, blocks)
     found += _homeroom(groups, by_id("teachers"), kinds, links)
     found += _teachers(timed, by_id("teachers"), shifts, subjects, kinds, links, strict, lines, blocks)
     return sorted(found, key=lambda r: r.level != "stop")
@@ -249,20 +266,95 @@ def _hours(timed, levels, shifts, lines, blocks):
                              shift=shifts[shift]["name"], time=hours(time[shift]))
 
 
-def _first_period(timed, levels, shifts, strict, lines, blocks):
+def _few_places(timed, levels, shifts, subjects, strict, lines, blocks):
+    """More sessions than a strict rule leaves places for. Not for the ends of the periods: sessions stand side by side
+    there, so their number proves nothing (sprint/rules.md). Then the search finds the rule."""
     for level, used in _used(timed, blocks).items():
-        time = {}
-        for shift in used:
-            first = {}
-            for b in blocks[level, shift]:
-                first[b["day_id"]] = min(b["period"], first.get(b["day_id"], b["period"]))
-            time[shift] = sum(b["end"] - b["start"] for b in blocks[level, shift] if b["period"] == first[b["day_id"]])
-        shift = min(used, key=time.get)  # what fits the worst shift fits the others
         for r in strict[level]:
-            minutes = sum(n["minutes"] * n["count"] for n in lines[level] if n["id"] in r.a)
-            if (r.type, r.choice) == ("part", "first") and minutes > time[shift]:
-                yield reason("first_period", level=levels[level]["name"], a=r.name_a, hours=hours(minutes),
-                             shift=shifts[shift]["name"], time=hours(time[shift]))
+            some, others = ([n for n in lines[level] if n["id"] in side] for side in (r.a, r.b))
+            count, before = sum(n["count"] for n in some), sum(n["count"] for n in others)
+            if r.type in ("together", "next") and before > count:
+                yield reason("few_before", level=levels[level]["name"], rule=r.text, a=r.name_a, b=r.name_b, n=before, most=count)
+            if r.type in ("part", "days"):
+                most = {shift: _fit(some, subjects, _allowed(r, blocks[level, shift])) for shift in used}
+                shift = min(used, key=most.get)  # what fits the worst shift fits the others
+                if most[shift] < count:
+                    yield reason("few_places" if most[shift] else "no_place", level=levels[level]["name"], rule=r.text,
+                                 shift=shifts[shift]["name"], n=count, most=most[shift])
+
+
+def _allowed(rule, blocks):
+    """The blocks in which a rule of the type part or days lets its sessions be."""
+    if rule.type == "days":
+        return [b for b in blocks if b["day_id"] in rule.days]
+    first = {}
+    for b in blocks:
+        first[b["day_id"]] = min(b["period"], first.get(b["day_id"], b["period"]))
+    return [b for b in blocks if (b["period"] == first[b["day_id"]]) == (rule.choice == "first")]
+
+
+def _fit(lines, subjects, blocks):
+    """Never more sessions of these lines than this fit into these blocks."""
+    lengths = sorted(n["minutes"] for n in lines for _ in range(n["count"]))
+    time = 0
+    for b in blocks:
+        sums = {0}  # what sessions side by side can fill
+        for t in range(1, b["end"] - b["start"] + 1):
+            if any(t - minutes in sums for minutes in set(lengths)):
+                sums.add(t)
+        time += max(sums)
+    count, days = Counter(), len({b["day_id"] for b in blocks})
+    for n in lines:
+        count[n["subject_id"]] += n["count"]
+    return min(sum(t <= time for t in itertools.accumulate(lengths)),
+               sum(min(n, days * subjects[s]["max_per_day"]) for s, n in count.items()))
+
+
+def _opposite_rules(timed, levels, subjects, strict, lines, blocks):
+    """Two strict rules that can never be kept together. One sentence for all levels where it is so."""
+    found = defaultdict(list)
+    for level, used in _used(timed, blocks).items():
+        shortest = min(sum(b["end"] - b["start"] for b in some) for shift in used for some in _periods(blocks[level, shift]))
+        for r, s in itertools.combinations(strict[level], 2):
+            ends = r.first | r.last | s.first | s.last
+            longest = {}
+            for n in lines[level]:
+                if n["id"] in ends:
+                    longest[n["subject_id"]] = max(n["minutes"], longest.get(n["subject_id"], 0))
+            # Sessions that may stand at the ends can fill a whole period: then one is at both ends.
+            whole = sum(minutes * subjects[subject]["max_per_day"] for subject, minutes in longest.items()) >= shortest
+            if _opposite(r, s, whole) or _opposite(s, r, whole):
+                found[r.text, s.text].append(levels[level]["name"])
+    for rules, some in found.items():
+        yield rules_together(rules, _names(some))
+
+
+def _periods(blocks):
+    """The blocks of each period of each day."""
+    found = defaultdict(list)
+    for b in blocks:
+        found[b["day_id"], b["period"]].append(b)
+    return found.values()
+
+
+def _opposite(r, s, whole):
+    """Whether no timetable of a level that has all these sessions can keep r and s. whole: a period can be filled with
+    sessions that may stand at its ends."""
+    if r.type == s.type == "part":
+        return bool(r.a & s.a) and r.choice != s.choice
+    if r.type == s.type == "days":
+        return bool(r.a & s.a) and not r.days & s.days
+    if r.type == s.type == "place":
+        return bool(r.a & s.a) and {r.choice, s.choice} == {"first", "last"} and not whole
+    if r.type not in ("together", "next"):
+        return False
+    if s.type in ("together", "next") and r.a <= s.b and s.a <= r.b:  # each before the other
+        return True
+    if s.type == "not_same_day":
+        return bool(r.a <= s.a and r.b & s.b or r.a <= s.b and r.b & s.a)
+    if r.type == "next":  # what is directly before a session of r.b
+        return bool(r.b & s.b) and (s.type == "next" and not r.a & s.a or s.type == "not_after" and r.a <= s.a)
+    return False
 
 
 def _rooms(groups, rooms, days, blocks):
@@ -305,12 +397,12 @@ def _sessions(timed, levels, shifts, subjects, strict, lines, blocks):
 
         for r in strict[level]:
             if r.type == "not_same_day" and least(r.a) + least(r.b) > days:
-                yield reason("two_subjects", **names, a=r.name_a, b=r.name_b,
+                yield reason("two_subjects", **names, rule=r.text,
                              needed=api.counted(least(r.a) + least(r.b), "days"), days=api.counted(days, "days"))
-        for name, some in dict.fromkeys(side for r in strict[level] if r.type == "not_next_day"
-                                        for side in ((r.name_a, r.a), (r.name_b, r.b)) if side[1]):
+        for name, some, rule in [(*side, r.text) for r in strict[level] if r.type == "not_next_day"
+                                 for side in ((r.name_a, r.a), (r.name_b, r.b)) if side[1]]:
             if least(some) > (days + 1) // 2:
-                yield reason("alternate_days", **names, subject=name,
+                yield reason("alternate_days", **names, subject=name, rule=rule,
                              most=api.counted((days + 1) // 2, "days"), needed=api.counted(least(some), "days", True))
         longest = {shift: max(b["end"] - b["start"] for b in blocks[level, shift]) for shift in used}
         shift = min(used, key=longest.get)

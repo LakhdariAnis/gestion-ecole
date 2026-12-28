@@ -153,7 +153,7 @@ function teachersTable({ name, teachers }) {
 const officeHead = title => box("office-head", element("span", "", data.school.name), element("h2", "", title),
   element("span", "", `${data.school.word_year}: ${data.school.year}`));
 
-// The word after "of", as of_name in ecole/sheets.py.
+// The word after "of", as of_name in ecole/wording.py.
 const of = word => word.startsWith("ال") ? `لل${word.slice(2)}` : `ل${word}`;
 
 function draw(sheet) {
