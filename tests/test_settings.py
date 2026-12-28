@@ -12,6 +12,17 @@ LEVELS = [1, 2, 3, 4, 5]
 HARD = wording.sentence("part", "first", db.HARD)
 
 
+INSPECTOR = {  # without the one about sport, which was always there
+    "«درس الرياضيات»: كل حصة في الفترة الأولى من اليوم": "preferred",
+    "«تطبيقات الرياضيات»: كل حصة بعد الفترة الأولى من اليوم": "preferred",
+    "«تطبيقات الرياضيات»: قبل كل حصة حصة خاصة بها من «درس الرياضيات» في نفس اليوم": "strict",
+    "«مواد الإيقاظ»: كل حصة في آخر الفترة": "preferred",
+    "«الرياضيات والتراكيب اللغوية»: لا تأتي أي حصة بعد «التربية الفنية» في نفس الفترة": "preferred",
+    "«التربية الإسلامية»: كل حصة في أول الفترة": "preferred",
+    "«التربية الإسلامية»: كل حصة في الفترة الأولى من اليوم": "preferred",
+    "«ألعاب رياضياتية»: كل حصة يوم الخميس": "preferred"}
+
+
 class Settings(Web):
     def ok(self, method, path, body=None):
         status, data = self.call(method, path, body)
@@ -29,6 +40,10 @@ class Settings(Web):
                 del row["id"]
         tables["hard"] = [tuple(r) for r in self.db.execute(
             f"SELECT level_id, subject_id, label, minutes, count FROM lines n WHERE {api.IS_HARD}")]
+        tables["members"] = [tuple(r) for r in self.db.execute("""
+            SELECT s.name, m.subject_id, n.level_id, n.subject_id, n.label, n.minutes
+            FROM members m JOIN sets s ON s.id = m.set_id LEFT JOIN lines n ON n.id = m.line_id""")]
+        tables["sentences"] = [r["sentence"] for r in api.rules(self.db)]
         return {t: sorted(map(repr, rows)) for t, rows in tables.items()}
 
     def session(self):
@@ -51,6 +66,7 @@ class Rules(Settings):
             "«اللغة الإنجليزية»: كل حصة في أول الفترة أو آخرها": "strict",
             "«اللغة الفرنسية» و«اللغة الإنجليزية»: لا تجتمع حصصهما في نفس اليوم": "strict",
             "التناوب بين «اللغة الفرنسية» و«اللغة الإنجليزية»: لا تأتي حصص أي منهما في يومين متتاليين": "preferred",
+            **INSPECTOR,
             "يوم راحة في الأسبوع لأستاذ التربية البدنية": "strict",
             "يوم راحة في الأسبوع لأستاذ اللغة الفرنسية": "strict",
             "يوم راحة في الأسبوع لأستاذ اللغة الإنجليزية": "strict",
@@ -63,7 +79,7 @@ class Rules(Settings):
         for rule in self.ok("GET", "settings/rules")["rules"]:
             self.ok("PUT", f"{rule['table']}/{rule['id']}", {rule["field"]: "off"})
         after = self.rules()
-        self.assertEqual((len(after), set(after.values())), (13, {"off"}))  # a rule that is off can come back
+        self.assertEqual((len(after), set(after.values())), (21, {"off"}))  # a rule that is off can come back
 
     def test_hard_sessions_go_back_with_the_rules_only(self):
         rule = next(r for r in self.ok("GET", "settings/rules")["rules"] if r["sentence"] == HARD)
@@ -117,7 +133,7 @@ class Rules(Settings):
                 self.ok("POST", "settings/rule", about)
                 self.assertEqual(self.rules()[sentence], "off")
                 self.asks(f"حذف القاعدة: {sentence}؟", "DELETE", f"rules/{id}")
-                self.assertEqual(len(self.rules()), 13)
+                self.assertEqual(len(self.rules()), 21)
 
     def test_refused_rules(self):
         same = self.ok("POST", "settings/set", {"name": "x", "subjects": [6], "lines": []})["id"]
@@ -159,7 +175,7 @@ class Rules(Settings):
     def test_the_sets_of_the_beginning_come_back(self):
         """Also when he changed them, but not a session that the beginning does not know."""
         before = self.school()
-        id = self.one("SELECT id FROM sets")
+        id = self.one("SELECT id FROM sets WHERE name = ?", db.HARD)
         self.ok("POST", "settings/set", {"id": id, "name": db.HARD, "subjects": [SPORT], "lines": []})
         self.save("place", set_a=id, choice="last", levels=[1])
         self.reset("rules")
@@ -171,7 +187,72 @@ class Rules(Settings):
         self.assertEqual(self.school(), before)
 
 
+class Inspector(Settings):
+    """The button «إضافة قواعد السيد المفتش»."""
+
+    def setUp(self):
+        super().setUp()
+        self.new = self.school()
+        with self.db:
+            self.before_inspector()
+
+    def press(self):
+        return self.ok("POST", "settings/inspector?sure=1", {})["added"]
+
+    def test_a_file_from_before_has_them_once(self):
+        before = self.rules()
+        status, data = self.call("POST", "settings/inspector", {})
+        self.assertEqual(status, 409)
+        for sentence, mode in INSPECTOR.items():
+            self.assertIn(f"• {sentence} ({settings.MODES[mode]})", data["question"])
+        self.assertIn("وتخرج حصص «تطبيقات الرياضيات» من", data["question"])
+        self.assertEqual(self.rules(), before)
+        self.assertEqual(self.press(), 8)
+        after = self.school()
+        for table in ("members", "sentences", "hard", "rule_days"):
+            if table in after:
+                self.assertEqual(after[table], self.new[table], table)
+        dump = list(self.db.iterdump())
+        self.assertEqual(self.ok("POST", "settings/inspector", {}), {"added": 0})  # and asks nothing
+        self.assertEqual(list(self.db.iterdump()), dump)
+
+    def test_what_he_chose_stays(self):
+        """His own rules, rules of the inspector that he changed, a set with another name. Only the removed one comes back."""
+        self.press()
+        with self.db:
+            for sql in ("UPDATE rules SET mode = 'off' WHERE type = 'together'",
+                        "UPDATE rules SET choice = 'last' WHERE subject_a = 3 AND type = 'place'",
+                        "UPDATE sets SET name = 'mine' WHERE name = 'درس الرياضيات'",
+                        "DELETE FROM rules WHERE type IN ('not_after', 'not_next_day')", "UPDATE rule_days SET day_id = 4"):
+                self.db.execute(sql)
+        before = self.rules()
+        self.assertEqual(self.press(), 1)
+        added = "«الرياضيات والتراكيب اللغوية»: لا تأتي أي حصة بعد «التربية الفنية» في نفس الفترة"
+        self.assertEqual(self.rules(), before | {added: "preferred"})
+        self.assertEqual(self.one("SELECT count(*) FROM sets"), 6)
+
+    def test_another_school(self):
+        """Another last day, a subject less, a level more, and too few lessons for the strict rule."""
+        with self.db:
+            for sql in ("UPDATE days SET active = 0 WHERE id = 5", "DELETE FROM lines WHERE subject_id = 8",
+                        "DELETE FROM subjects WHERE id = 8", "INSERT INTO levels (id, name, pos) VALUES (20, 'new', 9)",
+                        "UPDATE lines SET count = 2 WHERE subject_id = 2 AND minutes = 60",
+                        "INSERT INTO lines (level_id, subject_id, minutes, count) VALUES (20, 2, 60, 5)"):
+                self.db.execute(sql)
+        self.assertEqual(self.press(), 7)  # no art, so no rule about it
+        rules = self.rules()
+        self.assertIn("«ألعاب رياضياتية»: كل حصة يوم الأربعاء", rules)
+        self.assertEqual(rules["«تطبيقات الرياضيات»: قبل كل حصة حصة خاصة بها من «درس الرياضيات» في نفس اليوم"], "preferred")
+        self.assertEqual(self.one("""SELECT count(*) FROM members JOIN sets s ON s.id = set_id JOIN lines n ON n.id = line_id
+                                     WHERE s.name = 'درس الرياضيات' AND level_id = 20"""), 1)
+
+
 class Sets(Settings):
+    def setUp(self):
+        super().setUp()
+        with self.db:
+            self.before_inspector()  # one set to begin with
+
     def sets(self):
         return {row["name"]: row for row in self.ok("GET", "settings/sets")["rows"]}
 
@@ -284,6 +365,7 @@ class Sets(Settings):
         self.assertEqual(self.one("SELECT count(*) FROM members WHERE line_id = (SELECT max(id) FROM lines)"), 0)
 
     def test_the_beginning_has_none_of_his(self):
+        self.reset("rules")
         before = self.school()
         self.save("x", [1])
         self.reset("rules")

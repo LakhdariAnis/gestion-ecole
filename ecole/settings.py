@@ -33,6 +33,10 @@ NO_TIMETABLE = "لا يوجد توقيت بعد. يحترمها البرنامج
 IS_KEPT = "التوقيت الحالي يحترمها."
 IS_BROKEN = "التوقيت الحالي يخالفها في {places}. يحترمها البرنامج عندما تنشئ توقيتا جديدا."
 
+INSPECTOR = "إضافة قواعد السيد المفتش؟ قواعدك الموجودة تبقى كما هي. القواعد الجديدة:\n{rules}"
+NOT_HARD = "\nوتخرج حصص «{name}» من «{hard}»، لأن مكانها بعد الفترة الأولى."
+MODES = {"strict": "إجبارية", "preferred": "مفضلة", "off": "ملغاة"}
+
 
 def answer(method, parts, body=None, sure=False):
     with closing(db.connect()) as con:
@@ -344,10 +348,18 @@ def _reset_hours(con, start):
             missing[line] -= 1
         elif n["level_id"] in levels.values():
             api.remove_lines(con, "id = ?", [n["id"]])
+    names = {row["name"]: row["id"] for row in _rows(con, "SELECT * FROM sets")}
+    sets = {row["id"]: names[row["name"]] for row in _rows(start, "SELECT * FROM sets") if row["name"] in names}
+    in_sets = {}
+    for n in _rows(start, "SELECT n.*, m.set_id FROM lines n JOIN members m ON m.line_id = n.id"):
+        in_sets.setdefault((levels[n["level_id"]], subjects[n["subject_id"]], *(n[c] for c in columns[2:])), []).append(n["set_id"])
     for line in wanted:
         if missing[line]:
             missing[line] -= 1
-            api.set_hard(con, _insert(con, "lines", dict(zip(columns, line))), line[-1])
+            id = _insert(con, "lines", dict(zip(columns, line)))
+            api.set_hard(con, id, line[-1])
+            con.executemany("INSERT OR IGNORE INTO members (set_id, line_id) VALUES (?, ?)",
+                            [(sets[s], id) for s in in_sets.get(line[:-1], ()) if s in sets])
     _remove_added(con, "levels", levels)
     _remove_added(con, "subjects", subjects)
 
@@ -376,15 +388,87 @@ def _reset_rules(con, start):
     kinds = _put_back(con, "kinds", _rows(start, "SELECT * FROM kinds"), ("name", "homeroom", "free_day", "free_afternoon", "no_holes", "words"))
     _remove_added(con, "kinds", kinds)
     subjects = _match(con, "subjects", _rows(start, "SELECT * FROM subjects"))
-    sets = _put_back(con, "sets", _rows(start, "SELECT * FROM sets"))
+    sets = _put_back(con, "sets", _rows(start, "SELECT * FROM sets"), ("name",))
     _reset_members(con, start, sets)
     con.execute("DELETE FROM rules")
     for r in _rows(start, "SELECT * FROM rules ORDER BY id"):
-        here = {side: ids.get(r[side]) for side, ids in (("subject_a", subjects), ("subject_b", subjects),
-                                                         ("set_a", sets), ("set_b", sets)) if r[side]}
-        if all(here.values()):  # else he removed the subject
-            _insert(con, "rules", r | here | {"id": None})
+        _start_rule(con, start, r, subjects, sets)
     _remove_added(con, "sets", sets)
+
+
+def _start_rule(con, start, r, subjects, sets):
+    """Insert this rule of the beginning, with the ids of here. Returns its id, or None when he removed the subject."""
+    here = {side: ids.get(r[side]) for side, ids in (("subject_a", subjects), ("subject_b", subjects),
+                                                     ("set_a", sets), ("set_b", sets)) if r[side]}
+    if not all(here.values()):
+        return None
+    id = _insert(con, "rules", r | here | {"id": None})
+    # Counted from the end of the week: the inspector says "the last study day", not its name.
+    week = "SELECT id FROM days WHERE active ORDER BY pos DESC, id DESC"
+    days = dict(zip((row[0] for row in start.execute(week)), (row[0] for row in con.execute(week).fetchall())))
+    for day, in start.execute("SELECT day_id FROM rule_days WHERE rule_id = ?", [r["id"]]):
+        if day in days:
+            con.execute("INSERT INTO rule_days VALUES (?, ?)", [id, days[day]])
+    return id
+
+
+def _inspector(con, body, sure):
+    """Add the rules on the sheet of the inspector that are not here yet. A rule of the same type about the same sessions
+    is there already, also when he changed its mode, its place or its days. added: how many."""
+    with closing(db.start_values()) as start:
+        before = _clashes(con)
+        subjects = _match(con, "subjects", _rows(start, "SELECT * FROM subjects"))
+        rules = [r for r in _rows(start, "SELECT * FROM rules ORDER BY id") if r["id"] in db.of_inspector()]
+        last = con.execute("SELECT coalesce(max(id), 0) FROM sets").fetchone()[0]
+        sets = {id: _start_set(con, start, id, subjects) for r in rules for id in (r["set_a"], r["set_b"]) if id}
+
+        def about(r, sets, subjects):
+            return r["type"], *(_lines_of(con, sets.get(r[f"set_{side}"]), subjects.get(r[f"subject_{side}"])) for side in "ab")
+
+        same = {table: {row["id"]: row["id"] for row in _rows(con, f"SELECT id FROM {table}")} for table in ("sets", "subjects")}
+        there = [about(r, **same) for r in _rows(con, "SELECT * FROM rules")]
+        added, moved = [], ""
+        for r in rules:
+            type, a, b = new = about(r, sets, subjects)
+            if new in there or not a or type in check.TWO and not b:  # without sessions it would say nothing
+                continue
+            id = _start_rule(con, start, r, subjects, sets)
+            added.append(id)
+            if r["mode"] == "strict" and set(_clashes(con)) - set(before):
+                con.execute("UPDATE rules SET mode = 'preferred' WHERE id = ?", [id])
+            if r["choice"] == "second":  # the box «في الفترة الأولى» would ask for the opposite
+                for line in a & {row[0] for row in con.execute(f"SELECT id FROM lines n WHERE {api.IS_HARD}")}:
+                    api.set_hard(con, line, 0)
+                    moved = NOT_HARD.format(name=r["set_a"] and con.execute(
+                        "SELECT name FROM sets WHERE id = ?", [sets[r["set_a"]]]).fetchone()[0], hard=db.HARD)
+    con.execute("""DELETE FROM sets WHERE id > ? AND NOT EXISTS (SELECT 1 FROM rules WHERE sets.id IN (set_a, set_b))""", [last])
+    if added and not sure:
+        sentences = [f"• {rule['sentence']} ({MODES[rule['mode']]})" for rule in api.rules(con) if rule["id"] in added]
+        raise api.Question(INSPECTOR.format(rules="\n".join(sentences)) + moved)
+    return {"added": len(added)}
+
+
+def _start_set(con, start, id, subjects):
+    """The set here for this one of the beginning: with its name, else with the same sessions, else a new one."""
+    name, = start.execute("SELECT name FROM sets WHERE id = ?", [id]).fetchone()
+    here = con.execute("SELECT id FROM sets WHERE name = ?", [name]).fetchone()
+    if here:
+        return here[0]
+    whole = [subjects[row[0]] for row in start.execute("SELECT subject_id FROM members WHERE set_id = ? AND subject_id", [id])
+             if row[0] in subjects]
+    # The session is the same in every level, also in one that he added.
+    sessions = {(subjects.get(n["subject_id"]), n["label"], n["minutes"]) for n in _rows(
+        start, f"SELECT n.* FROM lines n JOIN members m ON m.line_id = n.id WHERE m.set_id = {id}")}
+    lines = [n["id"] for n in _rows(con, "SELECT * FROM lines WHERE level_id IS NOT NULL")
+             if (n["subject_id"], n["label"], n["minutes"]) in sessions]
+    made = _insert(con, "sets", {"name": name})
+    con.executemany("INSERT INTO members (set_id, subject_id) VALUES (?, ?)", [(made, s) for s in whole])
+    con.executemany("INSERT INTO members (set_id, line_id) VALUES (?, ?)", [(made, n) for n in lines])
+    for other, in con.execute("SELECT id FROM sets WHERE id < ? ORDER BY id", [made]).fetchall():
+        if _lines_of(con, other, None) == _lines_of(con, made, None) != set():
+            con.execute("DELETE FROM sets WHERE id = ?", [made])
+            return other
+    return made
 
 
 def _reset_members(con, start, sets):
@@ -395,8 +479,12 @@ def _reset_members(con, start, sets):
     known = {n["id"]: here.get((levels.get(n["level_id"]), subjects.get(n["subject_id"]), n["label"], n["minutes"]))
              for n in _rows(start, "SELECT * FROM lines")}
     for first, id in sets.items():
+        whole = {subjects.get(row[0]) for row in start.execute("SELECT subject_id FROM members WHERE set_id = ? AND subject_id", [first])} - {None}
         lines = {known[line] for line in _lines_of(start, first, None)} | (_lines_of(con, id, None) - set(known.values()))
+        for subject in whole:
+            lines -= _lines_of(con, None, subject)
         con.execute("DELETE FROM members WHERE set_id = ?", [id])
+        con.executemany("INSERT INTO members (set_id, subject_id) VALUES (?, ?)", [(id, subject) for subject in sorted(whole)])
         con.executemany("INSERT INTO members (set_id, line_id) VALUES (?, ?)", [(id, line) for line in sorted(lines - {None})])
 
 
@@ -406,4 +494,5 @@ def _reset_school(con, start):
 
 
 PAGES = {"rules": rules, "kinds": kinds, "sets": sets}
-ACTIONS = {"season": _season, "reset": _reset, "set": _save_set, "rule": _save_rule, "try-rule": _try_rule}
+ACTIONS = {"season": _season, "reset": _reset, "set": _save_set, "rule": _save_rule, "try-rule": _try_rule,
+           "inspector": _inspector}

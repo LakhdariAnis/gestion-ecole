@@ -140,16 +140,26 @@ def _clean():
         half.unlink(missing_ok=True)
 
 
+def _seed():
+    return json.loads((HERE / "seed.json").read_text(encoding="utf-8"))
+
+
+def of_inspector():
+    """The ids of the starting rules that are on the sheet of the inspector."""
+    return [rule["id"] for rule in _seed()["rules"] if rule.get("inspector")]
+
+
 def _create(db):
     db.execute("BEGIN IMMEDIATE")
     if _version(db) == 0:  # another process may have made it while this one waited
         db.executescript((HERE / "schema.sql").read_text(encoding="utf-8"))
-        for table, rows in json.loads((HERE / "seed.json").read_text(encoding="utf-8")).items():
+        for table, rows in _seed().items():
             for row in rows:
-                in_set = row.pop("set_id", None)  # of a line: the set that it is in
+                row.pop("inspector", None)
+                in_sets = row.pop("set_id", []) if table == "lines" else []  # one or a list
                 last = db.execute(f"SELECT coalesce(max(rowid), 0) FROM {table}").fetchone()[0]
                 _insert(db, table, row)
-                if in_set:
+                for in_set in in_sets if isinstance(in_sets, list) else [in_sets]:
                     db.execute("INSERT INTO members (set_id, line_id) SELECT ?, id FROM lines WHERE id > ?", [in_set, last])
         db.execute(f"PRAGMA user_version = {VERSION}")
     db.execute("COMMIT")
@@ -180,7 +190,7 @@ def _upgrade(db, first=copy):
         db.execute("PRAGMA user_version = 5")
     if _version(db) == 5:
         db.execute("ALTER TABLE kinds ADD COLUMN words TEXT NOT NULL DEFAULT ''")
-        for kind in json.loads((HERE / "seed.json").read_text(encoding="utf-8"))["kinds"]:
+        for kind in _seed()["kinds"]:
             db.execute("UPDATE kinds SET words = ? WHERE name = ?", [kind["words"], kind["name"]])
         db.execute("PRAGMA user_version = 6")
     if _version(db) == 6:
@@ -243,7 +253,7 @@ def _upgrade(db, first=copy):
         db.execute("INSERT OR IGNORE INTO school VALUES ('morning', 'preferred')")
         db.execute("PRAGMA user_version = 13")
     if _version(db) == 13:
-        for row in json.loads((HERE / "seed.json").read_text(encoding="utf-8"))["school"]:
+        for row in _seed()["school"]:
             if row["key"].startswith("word_"):
                 db.execute("INSERT OR IGNORE INTO school VALUES (?, ?)", [row["key"], row["value"]])
         db.execute("PRAGMA user_version = 14")

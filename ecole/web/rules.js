@@ -250,5 +250,13 @@ place("add").onclick = async () => {
   await refresh(saved.id);
   say("تمت الإضافة");
 };
+// The server asks first, with the rules that are missing.
+place("inspector").onclick = async () => {
+  const done = await api("POST", "settings/inspector", {});
+  if (!done) return;
+  if (!done.added) return say("كل قواعد السيد المفتش موجودة من قبل.");
+  await refresh();
+  say("تمت الإضافة. يحترمها البرنامج عندما تنشئ التوقيت من جديد.");
+};
 sign(place("add"), "add");
 refresh();

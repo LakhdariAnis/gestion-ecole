@@ -625,6 +625,8 @@ Object.assign(WAYS, {
     program.python(`
 from ecole import db
 c = db.connect()
+c.execute("DELETE FROM rules WHERE id > 6")  # as in a file from before the rules of the inspector
+c.execute("DELETE FROM sets WHERE id > 1")
 for name, sql in (("درس الرياضيات", "subject_id = 2 AND minutes = 60"), ("تطبيقات الرياضيات", "subject_id = 2 AND minutes = 30 AND label = ''")):
     id = c.execute("INSERT INTO sets (name) VALUES (?) RETURNING id", [name]).fetchone()[0]
     c.execute(f"INSERT INTO members (set_id, line_id) SELECT ?, id FROM lines WHERE level_id AND {sql}", [id])
@@ -635,6 +637,27 @@ c.commit()`);
     await t.go("القواعد");
     await t.shot("list");
     const before = rows();
+    await page.locator("#inspector").click();
+    await window_.waitFor();
+    await t.pause(1500);
+    await t.shot("inspector");
+    await t.fits("the rules of the inspector");
+    t.check("all its lines are on show", await window_.evaluate(d => d.scrollHeight <= d.clientHeight + 1));
+    await t.yes();
+    await said("تمت الإضافة");
+    t.check("the rules of the inspector are added", rows().length === before.length + 8);
+    await t.pause(1500);
+    await t.shot("inspector-added");
+    await page.locator("#inspector").click();
+    await said("كل قواعد السيد المفتش موجودة");
+    t.check("nothing twice", rows().length === before.length + 8);
+    program.python(`
+from ecole import db
+c = db.connect()
+c.execute("DELETE FROM rules WHERE id > 6")
+c.execute("DELETE FROM sets WHERE id > 3")
+c.commit()`);
+    await page.reload({ waitUntil: "networkidle" });
     await page.locator("#add").click();
     await t.shot("types");
     await t.fits("the types");
@@ -775,9 +798,9 @@ c.commit()`);
     await t.shot("25-rules-end");
     await page.locator("[data-reset]").click();
     await t.yes();
-    await page.waitForFunction(n => document.querySelector("#rules ul")?.children.length === n, before.length);
-    t.check("back to the beginning", JSON.stringify(rows().map(row => row.slice(1))) === JSON.stringify(before.map(row => row.slice(1)))
-      && program.sql("SELECT count(*) FROM sets")[0][0] === 1);
+    await page.waitForFunction(() => document.querySelector("#rules ul")?.children.length === 14);
+    t.check("back to the beginning", JSON.stringify(rows().slice(0, 6).map(row => row.slice(1))) === JSON.stringify(before.map(row => row.slice(1)))
+      && program.sql("SELECT count(*) FROM sets")[0][0] === 6);
 
     return t;
   },

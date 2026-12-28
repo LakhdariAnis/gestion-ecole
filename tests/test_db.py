@@ -16,6 +16,9 @@ SESSIONS = [29, 30, 29, 32, 30]
 START = [("part", "preferred", db.HARD, None, "first"),
          *(("place", "strict", subject, None, "either") for subject in (9, 10, 11)),
          ("not_same_day", "strict", 10, 11, ""), ("not_next_day", "preferred", 10, 11, "")]
+INSPECTOR = [("part", "preferred", "درس الرياضيات", None, "first"), ("part", "preferred", "تطبيقات الرياضيات", None, "second"),
+             ("place", "preferred", "مواد الإيقاظ", None, "last"), ("place", "preferred", 3, None, "first"),
+             ("part", "preferred", 3, None, "first"), ("days", "preferred", "ألعاب رياضياتية", None, "")]  # without those with a set B
 
 
 class Case(unittest.TestCase):
@@ -35,8 +38,19 @@ class Case(unittest.TestCase):
     def one(self, sql, *args):
         return self.db.execute(sql, args).fetchone()[0]
 
+    def before_inspector(self):
+        """The starting rules as they were before those of the inspector."""
+        if not self.one("SELECT count(*) FROM sets"):  # a school of its own: see tests/test_check.py
+            return
+        hard = {row[0] for row in self.db.execute("""SELECT line_id FROM members WHERE set_id = 1 UNION
+                                                     SELECT id FROM lines WHERE subject_id = 2 AND label = ''""")}
+        for sql in ("DELETE FROM rules WHERE id > 6", "DELETE FROM sets WHERE id > 1", "DELETE FROM members"):
+            self.db.execute(sql)
+        self.db.executemany("INSERT INTO members (set_id, line_id) VALUES (1, ?)", [(line,) for line in sorted(hard)])
+
     def old_rules(self):
         """The rules in the columns of version 15 too, as until then."""
+        self.before_inspector()
         for sql in (
             "ALTER TABLE subjects ADD COLUMN edge TEXT NOT NULL DEFAULT 'off' CHECK (edge IN ('strict', 'preferred', 'off'))",
             "ALTER TABLE subjects ADD COLUMN edge_rule INTEGER NOT NULL DEFAULT 0 CHECK (edge_rule IN (0, 1))",
@@ -188,9 +202,12 @@ class File(Case):
         self.assertEqual(self.members(), [])  # version 1 knew no hard sessions
 
     def test_new_file_has_the_rules_of_today(self):
-        self.assertEqual(self.rules(), START)
+        self.assertEqual(self.rules(), START + INSPECTOR)
         self.assertGreater(len(self.members()), 10)
         self.assertEqual(self.one("SELECT count(*) FROM members JOIN lines n ON n.id = line_id WHERE n.subject_id > 2"), 0)
+        self.assertEqual(self.one("""SELECT count(*) FROM members JOIN lines n ON n.id = line_id JOIN sets s ON s.id = set_id
+                                     WHERE s.name = ? AND n.subject_id = 2 AND minutes < 60""", db.HARD), 0)
+        self.assertEqual(self.one("SELECT group_concat(day_id) FROM rule_days"), "5")
 
     def upgraded_from_14(self, *changes):
         """The school after these changes in version 0.4.0. Nothing else may differ, and there is a copy."""
@@ -211,6 +228,7 @@ class File(Case):
         self.assertEqual(self.db.execute("PRAGMA foreign_key_check").fetchall(), [])
 
     def test_file_of_version_14_has_the_same_tables(self):
+        self.before_inspector()
         new = self.content()
         self.upgraded_from_14()
         self.assertEqual(self.content(), new)
@@ -269,6 +287,7 @@ class File(Case):
 
     def test_file_of_version_8_opens_and_keeps_its_data(self):
         self.db.execute("INSERT INTO kinds (name, homeroom) VALUES ('One group', 1), ('Several groups', 0)")
+        self.before_inspector()
         new = self.content()
         self.drop_rules()
         self.db.execute("DROP TABLE busy")  # of version 12
@@ -308,6 +327,7 @@ class File(Case):
             self.assertEqual(list(con.iterdump()), old)
 
     def test_file_of_version_11_opens_and_keeps_its_data(self):
+        self.before_inspector()
         new = self.content()
         self.drop_rules()
         self.db.execute("DROP TABLE busy")
@@ -323,6 +343,7 @@ class File(Case):
             self.assertEqual(list(con.iterdump()), old)
 
     def test_file_of_version_12_opens_and_keeps_its_data(self):
+        self.before_inspector()
         new = self.content()
         self.drop_rules()
         self.db.execute("DELETE FROM school WHERE key = 'morning'")
@@ -338,6 +359,7 @@ class File(Case):
             self.assertEqual(list(con.iterdump()), old)
 
     def test_file_of_version_13_opens_and_keeps_its_data(self):
+        self.before_inspector()
         new = self.content()
         self.drop_rules()
         self.db.execute("DELETE FROM school WHERE key LIKE 'word_%'")
@@ -442,7 +464,7 @@ class Checks(Case):
         self.refused("INSERT INTO members (set_id) VALUES (7)")
         self.db.execute("INSERT INTO rules (type, mode, set_a) VALUES ('days', 'strict', 7)")
         self.db.execute("DELETE FROM sets WHERE id = 7")
-        self.assertEqual(self.one("SELECT count(*) FROM rules WHERE type = 'days'"), 0)
+        self.assertEqual(self.one("SELECT count(*) FROM rules WHERE type = 'days' AND mode = 'strict'"), 0)
         self.assertEqual(self.one("SELECT count(*) FROM members WHERE set_id = 7"), 0)
 
     def test_link_needs_a_teacher_of_that_kind(self):
