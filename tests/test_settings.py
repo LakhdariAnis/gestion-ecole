@@ -8,6 +8,7 @@ from tests.test_db import Case
 from tests.test_server import Web
 
 SCIENCE, SPORT, FRENCH, ENGLISH = 4, 9, 10, 11
+LEVELS = [1, 2, 3, 4, 5]
 HARD = wording.sentence("part", "first", db.HARD)
 
 
@@ -66,7 +67,6 @@ class Rules(Settings):
 
     def test_hard_sessions_go_back_with_the_rules_only(self):
         rule = next(r for r in self.ok("GET", "settings/rules")["rules"] if r["sentence"] == HARD)
-        self.assertFalse(rule["removable"])
         self.ok("PUT", f"rules/{rule['id']}", {"mode": "strict"})
         self.assertNotEqual(self.call("PUT", f"rules/{rule['id']}", {"mode": "often"})[0], 200)
         self.reset("school")
@@ -79,19 +79,96 @@ class Rules(Settings):
             self.assertEqual("strict" in rule["modes"], rule["field"] != "no_holes")
         self.assertEqual(self.call("PUT", "kinds/2", {"no_holes": "strict"})[0], 409)
 
-    def test_add_and_remove(self):
-        sentence = "«التربية العلمية والتكنولوجية»: كل حصة في أول الفترة أو آخرها"
-        rule = self.ok("POST", "rules", {"type": "place", "mode": "strict", "subject_a": SCIENCE, "choice": "either"})
-        self.assertEqual(self.rules()[sentence], "strict")
-        self.assertEqual([s["id"] for s in self.ok("GET", "settings/rules")["subjects"] if s["has_place"]],
-                         [SCIENCE, SPORT, FRENCH, ENGLISH])
-        self.asks(f"حذف القاعدة: {sentence}؟", "DELETE", f"rules/{rule['id']}")
-        self.assertNotIn(sentence, self.rules())
-        for type in ("not_same_day", "not_next_day"):
-            self.refuses(409, api.SAME_RULE, "POST", "rules",
-                         {"type": type, "mode": "strict", "subject_a": ENGLISH, "subject_b": FRENCH})
-        self.asks("حذف القاعدة: «اللغة الفرنسية» و«اللغة الإنجليزية»: لا تجتمع حصصهما في نفس اليوم؟", "DELETE", "rules/5")
-        self.assertEqual(len(self.rules()), 12)
+    def save(self, type, **values):
+        return self.ok("POST", "settings/rule", {"type": type, "levels": LEVELS, **values})["id"]
+
+    def test_add_change_and_remove(self):
+        """One rule of each type: added, read back, changed, each mode, removed."""
+        for type, values, sentence, change, after in (
+                ("together", {"subject_a": 2, "subject_b": SCIENCE}, "«التربية العلمية والتكنولوجية»: قبل كل حصة حصة خاصة بها من «الرياضيات» في نفس اليوم",
+                 {"subject_b": 6}, "«التاريخ»: قبل كل حصة حصة خاصة بها من «الرياضيات» في نفس اليوم"),
+                ("next", {"subject_a": 1, "subject_b": 6}, "«التاريخ»: كل حصة مباشرة بعد حصة من «اللغة العربية» في نفس الفترة",
+                 {"subject_a": 2}, "«التاريخ»: كل حصة مباشرة بعد حصة من «الرياضيات» في نفس الفترة"),
+                ("not_same_day", {"subject_a": 6, "subject_b": 7}, "«التاريخ» و«الجغرافيا»: لا تجتمع حصصهما في نفس اليوم",
+                 {"levels": [4]}, "«التاريخ» و«الجغرافيا»: لا تجتمع حصصهما في نفس اليوم (السنة الرابعة)"),
+                ("not_next_day", {"subject_a": 6}, "«التاريخ»: لا تأتي الحصص في يومين متتاليين",
+                 {"subject_b": 7}, "التناوب بين «التاريخ» و«الجغرافيا»: لا تأتي حصص أي منهما في يومين متتاليين"),
+                ("part", {"subject_a": 6, "choice": "second"}, "«التاريخ»: كل حصة بعد الفترة الأولى من اليوم",
+                 {"choice": "first"}, "«التاريخ»: كل حصة في الفترة الأولى من اليوم"),
+                ("place", {"set_a": 1, "choice": "first"}, f"«{db.HARD}»: كل حصة في أول الفترة",
+                 {"choice": "last"}, f"«{db.HARD}»: كل حصة في آخر الفترة"),
+                ("not_after", {"subject_a": 7, "set_b": 1}, f"«{db.HARD}»: لا تأتي أي حصة بعد «الجغرافيا» في نفس الفترة",
+                 {"subject_a": 6}, f"«{db.HARD}»: لا تأتي أي حصة بعد «التاريخ» في نفس الفترة"),
+                ("days", {"subject_a": 6, "days": [5]}, "«التاريخ»: كل حصة يوم الخميس",
+                 {"days": [4, 5]}, "«التاريخ»: كل حصة في أحد هذه الأيام: الأربعاء، الخميس")):
+            with self.subTest(type):
+                tried = self.ok("POST", "settings/try-rule", {"type": type, "levels": LEVELS, **values})
+                self.assertEqual(tried, {"sentence": sentence, "now": settings.NO_TIMETABLE, "isKept": True})
+                self.assertNotIn(sentence, self.rules())
+                id = self.save(type, **values)
+                self.assertEqual(self.rules()[sentence], "strict")
+                about = next(r["about"] for r in self.ok("GET", "settings/rules")["rules"] if (r["table"], r["id"]) == ("rules", id))
+                self.assertEqual(about["levels"], LEVELS)
+                self.ok("PUT", f"rules/{id}", {"mode": "off"})
+                self.assertEqual(self.ok("POST", "settings/try-rule", about | change)["now"], settings.NO_TIMETABLE)
+                self.assertEqual(self.ok("POST", "settings/rule", about | change)["id"], id)
+                self.assertNotIn(sentence, self.rules())
+                self.assertEqual(self.rules()[after], "off")  # the mode stays
+                self.ok("POST", "settings/rule", about)
+                self.assertEqual(self.rules()[sentence], "off")
+                self.asks(f"حذف القاعدة: {sentence}؟", "DELETE", f"rules/{id}")
+                self.assertEqual(len(self.rules()), 13)
+
+    def test_refused_rules(self):
+        same = self.ok("POST", "settings/set", {"name": "x", "subjects": [6], "lines": []})["id"]
+        before = list(self.db.iterdump())
+        good = {"type": "not_same_day", "subject_a": 6, "subject_b": 7, "levels": LEVELS}
+        for change, status, sentence in (
+                ({"subject_a": FRENCH, "subject_b": ENGLISH}, 409, settings.SAME_RULE),
+                ({"subject_a": ENGLISH, "subject_b": FRENCH}, 409, settings.SAME_RULE),
+                ({"type": "place", "subject_a": SPORT, "subject_b": None, "choice": "either"}, 409, settings.SAME_RULE),
+                ({"subject_b": 6}, 409, settings.SAME_SESSIONS), ({"subject_b": None, "set_b": same}, 409, settings.SAME_SESSIONS),
+                ({"subject_a": None}, 409, settings.NOT_CHOSEN), ({"subject_b": None}, 409, settings.NOT_CHOSEN),
+                ({"levels": []}, 409, settings.NO_LEVELS), ({"type": "days", "subject_b": None}, 409, settings.NO_DAYS),
+                ({"levels": [99]}, 409, api.STALE), ({"subject_b": 99}, 409, api.STALE), ({"id": 99}, 404, api.GONE),
+                ({"days": [1]}, 409, api.INCOMPLETE), ({"choice": "first"}, 409, api.INCOMPLETE), ({"set_a": 1}, 409, api.INCOMPLETE),
+                ({"type": "often"}, 409, api.INCOMPLETE), ({"type": None}, 409, api.INCOMPLETE), ({"levels": 1}, 400, api.INCOMPLETE),
+                ({"levels": ["1"]}, 400, api.INCOMPLETE), ({"subject_a": [6]}, 400, api.INCOMPLETE), ({"mode": "off"}, 400, api.INCOMPLETE)):
+            with self.subTest(change):
+                self.refuses(status, sentence, "POST", "settings/rule", good | change)
+                status, data = self.call("POST", "settings/try-rule", good | change)
+                self.assertIn(sentence, (data.get("problem"), data.get("error")))
+        for body in (None, [], {}, "x"):
+            self.assertEqual(self.call("POST", "settings/rule", body)[0], 400)
+        self.assertEqual(list(self.db.iterdump()), before)
+        self.save("not_same_day", subject_a=FRENCH, subject_b=ENGLISH, levels=[4])  # for other levels it is another rule
+
+    def test_the_opposite_of_a_strict_rule(self):
+        self.save("days", subject_a=6, days=[1])
+        body = {"type": "days", "subject_a": 6, "days": [5], "levels": LEVELS}
+        problem = self.ok("POST", "settings/try-rule", body)["problem"]
+        self.assertIn("(1) «التاريخ»: كل حصة يوم الأحد\n(2) «التاريخ»: كل حصة يوم الخميس", problem)
+        self.asks(settings.AS_PREFERRED.format(reason=problem), "POST", "settings/rule", body)
+        self.assertEqual(self.rules()["«التاريخ»: كل حصة يوم الخميس"], "preferred")
+
+    def test_a_rule_without_sessions(self):
+        self.ok("POST", "settings/set", {"name": "x", "subjects": [], "lines": []})
+        body = {"type": "place", "set_a": self.one("SELECT max(id) FROM sets"), "choice": "last", "levels": LEVELS}
+        self.assertEqual(self.ok("POST", "settings/try-rule", body)["now"], settings.NO_SESSIONS)
+
+    def test_the_sets_of_the_beginning_come_back(self):
+        """Also when he changed them, but not a session that the beginning does not know."""
+        before = self.school()
+        id = self.one("SELECT id FROM sets")
+        self.ok("POST", "settings/set", {"id": id, "name": db.HARD, "subjects": [SPORT], "lines": []})
+        self.save("place", set_a=id, choice="last", levels=[1])
+        self.reset("rules")
+        self.assertEqual(self.school(), before)
+        with self.db:
+            self.db.execute("UPDATE lines SET minutes = 50 WHERE id = (SELECT min(line_id) FROM members)")
+        before = self.school()
+        self.reset("rules")
+        self.assertEqual(self.school(), before)
 
 
 class Sets(Settings):
@@ -391,3 +468,14 @@ class Timetable(Case):
         self.make("UPDATE rules SET mode = 'strict' WHERE type = 'not_next_day'",
                   f"INSERT INTO rules (type, mode, subject_a, choice) VALUES ('place', 'strict', {SCIENCE}, 'either')")
         self.assertEqual([b for b in check(self.db) if b.mode == "strict" or b.rule == "not_next_day"], [])
+        # What the window of a new rule says about this timetable.
+        body = {"type": "place", "choice": "either", "levels": [1, 2, 3, 4, 5]}
+        with closing(db.connect()) as con:
+            self.assertEqual(settings._try_rule(con, body | {"id": self.one("SELECT max(id) FROM rules"), "subject_a": SCIENCE}, False)["now"],
+                             settings.IS_KEPT)
+            body |= {"type": "days", "choice": "", "subject_a": SPORT, "days": [1, 2, 3]}
+            wrong = self.one(f"""SELECT count(*) FROM sessions s JOIN lines n ON n.id = s.line_id
+                                 WHERE n.subject_id = {SPORT} AND s.day_id > 3""")
+            tried = settings._try_rule(con, body, False)
+        self.assertIn(api.counted(wrong, "places", after_in=True), tried["now"])
+        self.assertFalse(tried["isKept"])

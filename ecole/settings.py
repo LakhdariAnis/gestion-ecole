@@ -7,7 +7,7 @@ import sqlite3
 from collections import Counter
 from contextlib import closing
 
-from ecole import api, db, wording
+from ecole import api, check, db, reasons, wording
 
 SEASON = ("بداية الموسم الدراسي {year}؟ يحذف التوقيت الأسبوعي لكل الأفواج. "
           "يبقى الأساتذة والأفواج والحجرات وكل الإعدادات. تحفظ نسخة من كل شيء قبل ذلك.")
@@ -17,10 +17,21 @@ BUSY = "البرنامج ينشئ التوقيت الآن. انتظر حتى ي�
 RESET = {
     "hours": "إعادة المستويات والمواد وكل الحصص إلى القيم الأصلية؟ تضيع تغييراتك في صفحتي المستويات والمواد.",
     "times": "إعادة الأوقات والأيام والدوام إلى القيم الأصلية؟ تضيع تغييراتك في صفحتي أوقات الدراسة والأيام والدوام.",
-    "rules": "إعادة القواعد وأنواع الأساتذة إلى القيم الأصلية؟ تضيع تغييراتك في هاتين الصفحتين، وتحذف مجموعات الحصص التي أضفتها.",
+    "rules": "إعادة القواعد وأنواع الأساتذة ومجموعات الحصص إلى القيم الأصلية؟ تضيع تغييراتك في هذه الصفحات الثلاث.",
     "school": "إعادة معلومات المؤسسة إلى القيم الأصلية؟ تضيع النصوص التي كتبتها. الموسم الدراسي يبقى كما هو.",
 }
 WHAT_STAYS = " ما أضفته أنت يحذف، إلا إذا كان مستعملا. الأساتذة والأفواج والتوقيت الحالي لا يحذف منها شيء."
+
+NOT_CHOSEN = "اختر مادة أو مجموعة في كل خانة."
+NO_DAYS = "اختر يوما واحدا على الأقل."
+NO_LEVELS = "اختر مستوى واحدا على الأقل."
+SAME_SESSIONS = "اخترت الحصص نفسها في الخانتين. اختر حصصا مختلفة."
+SAME_RULE = "توجد هذه القاعدة من قبل. غيّر القاعدة الموجودة."
+AS_PREFERRED = "{reason}\n\nهل تحفظ القاعدة الجديدة «مفضلة»؟"
+NO_SESSIONS = "لا توجد الآن حصص لهذه القاعدة في المستويات المختارة، فلا تغيّر شيئا."
+NO_TIMETABLE = "لا يوجد توقيت بعد. يحترمها البرنامج عندما تنشئ التوقيت."
+IS_KEPT = "التوقيت الحالي يحترمها."
+IS_BROKEN = "التوقيت الحالي يخالفها في {places}. يحترمها البرنامج عندما تنشئ توقيتا جديدا."
 
 
 def answer(method, parts, body=None, sure=False):
@@ -37,22 +48,129 @@ def _rows(con, sql):
 
 
 def rules(con):
-    """rules: sentence, mode, and where it is saved: table, id, field; modes: the ones to choose; removable
-    subjects: id, name, has_place (whether the first form can still add its rule)"""
-    rows = api.rules(con)
-    # shortcut: a rule about a set cannot be removed, he could not make it again. Until step 408, which adds rules about sets.
-    found = [{"table": "rules", "id": r["id"], "field": "mode", "mode": r["mode"], "sentence": r["sentence"],
-              "removable": r["set_a"] is None and r["set_b"] is None} for r in rows]
+    """rules: sentence, mode, and where it is saved: table, id, field; modes: the ones to choose;
+              about: what _save_rule() takes, None for a rule of a type of teacher
+    sets, subjects, days, levels: id, name: what a rule can be about"""
+    levels = _rows(con, "SELECT id, name FROM levels WHERE has_timetable ORDER BY pos, id")
+    found = []
+    for r in api.rules(con):
+        chosen = {table: [row[0] for row in con.execute(f"SELECT {column} FROM {table} WHERE rule_id = ?", [r["id"]])]
+                  for table, column in (("rule_days", "day_id"), ("rule_levels", "level_id"))}
+        about = {key: r[key] for key in RULE} | {
+            "days": chosen["rule_days"], "levels": [n["id"] for n in levels] if r["all_levels"] else chosen["rule_levels"]}
+        found.append({"table": "rules", "id": r["id"], "field": "mode", "mode": r["mode"], "sentence": r["sentence"], "about": about})
     # A teacher with one group works every day, the others have a whole day.
     for k in _rows(con, "SELECT * FROM kinds ORDER BY homeroom, id"):
         for field in ("free_afternoon",) if k["homeroom"] else ("free_day", "no_holes"):
             found.append({"table": "kinds", "id": k["id"], "field": field, "mode": k[field],
-                          "sentence": wording.of_kind(field, k["name"]), "removable": False})
+                          "sentence": wording.of_kind(field, k["name"]), "about": None})
     for rule in found:  # some empty time always stays: the school has breaks
         rule["modes"] = [mode for mode in ("strict", "preferred", "off") if (rule["field"], mode) != ("no_holes", "strict")]
-    placed = {r["subject_a"] for r in rows if (r["type"], r["choice"]) == ("place", "either")}
-    return {"rules": found, "subjects": [s | {"has_place": s["id"] in placed}
-                                         for s in _rows(con, "SELECT id, name FROM subjects ORDER BY id")]}
+    return {"rules": found, "levels": levels,
+            "sets": _rows(con, "SELECT id, name FROM sets ORDER BY id"),
+            "subjects": _rows(con, "SELECT id, name FROM subjects ORDER BY id"),
+            "days": _rows(con, "SELECT id, name FROM days WHERE active OR id IN (SELECT day_id FROM rule_days) ORDER BY pos, id")}
+
+
+RULE = ("id", "type", "choice", "set_a", "subject_a", "set_b", "subject_b")
+
+
+def _write_rule(con, body):
+    """A new rule, which is strict, or with an id other values for this one, which keeps its mode. days, levels: ids.
+    Returns its row."""
+    api.cleaned_keys(body, (*RULE, "days", "levels"))
+    values = dict.fromkeys(RULE) | {"choice": ""} | api.cleaned({key: body.get(key) for key in ("type", *body) if key in RULE}, RULE)
+    chosen = [body.get(key, []) for key in ("days", "levels")]
+    if not all(isinstance(ids, list) and all(type(id) is int for id in ids) for ids in chosen):
+        raise api.Refused(400, api.INCOMPLETE)
+    days, levels = map(set, chosen)
+    id = values.pop("id")
+    a, b = ((values[f"set_{side}"], values[f"subject_{side}"]) for side in "ab")
+    if a == (None, None) or b == (None, None) and values["type"] in check.TWO:
+        raise api.Refused(409, NOT_CHOSEN)
+    if values["type"] == "days" and not days:
+        raise api.Refused(409, NO_DAYS)
+    if not levels:
+        raise api.Refused(409, NO_LEVELS)
+    if a == b or _lines_of(con, *b) and _lines_of(con, *b) <= _lines_of(con, *a):
+        raise api.Refused(409, SAME_SESSIONS)
+    timed = {row[0] for row in con.execute("SELECT id FROM levels WHERE has_timetable")}
+    values["all_levels"] = int(levels >= timed)
+    if id is None:
+        id = _insert(con, "rules", values | {"mode": "strict"})
+    else:
+        for table in ("rule_days", "rule_levels"):
+            con.execute(f"DELETE FROM {table} WHERE rule_id = ?", [id])
+        if not con.execute(f"UPDATE rules SET {', '.join(f'{key} = ?' for key in values)} WHERE id = ?",
+                           [*values.values(), id]).rowcount:
+            raise api.Refused(404, api.GONE)
+    con.executemany("INSERT INTO rule_days VALUES (?, ?)", [(id, day) for day in sorted(days)])
+    if not values["all_levels"]:
+        con.executemany("INSERT INTO rule_levels VALUES (?, ?)", [(id, level) for level in sorted(levels)])
+    says = _what_rules_say(con)
+    if list(says.values()).count(says[id]) > 1:
+        raise api.Refused(409, SAME_RULE)
+    return con.execute("SELECT * FROM rules WHERE id = ?", [id]).fetchone()
+
+
+def _lines_of(con, set_id, subject_id):
+    """The ids of the lines of a set or a subject, in all levels."""
+    return {row[0] for row in con.execute("""SELECT id FROM lines n WHERE level_id IS NOT NULL AND (subject_id = ? OR EXISTS (
+        SELECT 1 FROM members m WHERE m.set_id = ? AND (m.line_id = n.id OR m.subject_id = n.subject_id)))""", [subject_id, set_id])}
+
+
+def _what_rules_say(con):
+    """{id of a rule: something that is equal when two rules say the same, whatever their mode}"""
+    found = {}
+    for r in _rows(con, "SELECT * FROM rules"):
+        sides = [(r[f"set_{side}"], r[f"subject_{side}"]) for side in "ab"]
+        more = [frozenset(row[0] for row in con.execute(sql, [r["id"]])) for sql in (
+            "SELECT day_id FROM rule_days WHERE rule_id = ?", "SELECT level_id FROM rule_levels WHERE rule_id = ?")]
+        turned = r["type"] in ("not_same_day", "not_next_day")  # A and B can change places
+        found[r["id"]] = r["type"], r["choice"], frozenset(sides) if turned else tuple(sides), *more, r["all_levels"]
+    return found
+
+
+def _clashes(con):
+    """What strict rules make impossible, as far as it can be counted: sentences."""
+    return [r.sentence for r in reasons.find(con) if (r.level, r.page) == ("stop", "rules")]
+
+
+def _save_rule(con, body, sure):
+    before = _clashes(con)
+    rule = _write_rule(con, body)
+    new = [text for text in _clashes(con) if text not in before] if rule["mode"] == "strict" else []
+    if new and not sure:
+        raise api.Question(AS_PREFERRED.format(reason=new[0]))
+    if new:
+        con.execute("UPDATE rules SET mode = 'preferred' WHERE id = ?", [rule["id"]])
+    return {"id": rule["id"]}
+
+
+def _try_rule(con, body, sure):
+    """What _save_rule() would save. sentence: of the rule, now: what the saved timetable says, isKept; or problem"""
+    try:
+        before = _clashes(con)
+        rule = _write_rule(con, body)
+        id = rule["id"]
+        found = {"sentence": wording.of_school(con)[id], "isKept": False}
+        if rule["mode"] == "off":  # nothing counts a rule that is off
+            con.execute("UPDATE rules SET mode = 'preferred' WHERE id = ?", [id])
+        kept, n = check.kept(con, check.check(con)).get(id, (0, None))
+        new = [text for text in _clashes(con) if text not in before]
+        if new:
+            return found | {"problem": new[0]}
+        if n is None:
+            return found | {"now": NO_SESSIONS}
+        if not con.execute("SELECT 1 FROM sessions").fetchone():
+            return found | {"now": NO_TIMETABLE, "isKept": True}
+        if kept == n:
+            return found | {"now": IS_KEPT, "isKept": True}
+        return found | {"now": IS_BROKEN.format(places=api.counted(n - kept, "places", after_in=True))}
+    except api.Refused as error:
+        return {"problem": str(error)}
+    finally:
+        con.rollback()
 
 
 def kinds(con):
@@ -259,6 +377,7 @@ def _reset_rules(con, start):
     _remove_added(con, "kinds", kinds)
     subjects = _match(con, "subjects", _rows(start, "SELECT * FROM subjects"))
     sets = _put_back(con, "sets", _rows(start, "SELECT * FROM sets"))
+    _reset_members(con, start, sets)
     con.execute("DELETE FROM rules")
     for r in _rows(start, "SELECT * FROM rules ORDER BY id"):
         here = {side: ids.get(r[side]) for side, ids in (("subject_a", subjects), ("subject_b", subjects),
@@ -268,10 +387,23 @@ def _reset_rules(con, start):
     _remove_added(con, "sets", sets)
 
 
+def _reset_members(con, start, sets):
+    """The sessions of these sets as in the beginning. A session that the beginning does not know stays where it is."""
+    subjects, levels = (_match(con, table, _rows(start, f"SELECT * FROM {table}")) for table in ("subjects", "levels"))
+    here = {(n["level_id"], n["subject_id"], n["label"], n["minutes"]): n["id"]
+            for n in _rows(con, "SELECT * FROM lines WHERE level_id IS NOT NULL ORDER BY id DESC")}
+    known = {n["id"]: here.get((levels.get(n["level_id"]), subjects.get(n["subject_id"]), n["label"], n["minutes"]))
+             for n in _rows(start, "SELECT * FROM lines")}
+    for first, id in sets.items():
+        lines = {known[line] for line in _lines_of(start, first, None)} | (_lines_of(con, id, None) - set(known.values()))
+        con.execute("DELETE FROM members WHERE set_id = ?", [id])
+        con.executemany("INSERT INTO members (set_id, line_id) VALUES (?, ?)", [(id, line) for line in sorted(lines - {None})])
+
+
 def _reset_school(con, start):
     con.executemany("INSERT OR REPLACE INTO school VALUES (?, ?)",
                     [tuple(row) for row in start.execute("SELECT key, value FROM school WHERE key <> 'year'")])
 
 
 PAGES = {"rules": rules, "kinds": kinds, "sets": sets}
-ACTIONS = {"season": _season, "reset": _reset, "set": _save_set}
+ACTIONS = {"season": _season, "reset": _reset, "set": _save_set, "rule": _save_rule, "try-rule": _try_rule}
