@@ -1,5 +1,7 @@
 """Test of step 401: ways to keep the general rules of sprint/rules.md. Changes nothing in ecole/.
 
+Since step 404 the way named is in ecole/solve.py. The ways named, lines and both need the program of commit fac59c9.
+
 Run: uv run python spike/rules.py <way> [--seed 1] [--seconds 60] [--threads 2] [--save FILE]
 
 today: the program as it is, with its own rules. The rules of the inspector are only counted afterwards.

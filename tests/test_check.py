@@ -68,6 +68,18 @@ class Tiny(Case):
                         self.db.execute("""INSERT INTO sessions (group_id, line_id, day_id, start, minutes)
                                            VALUES (?, ?, ?, ?, 50)""", (group, level * 10 + subject, day, start))
 
+    def add(self, type, mode, a, b=None, choice="", level=None, copied=0):
+        with self.db:
+            row = self.db.execute("""INSERT INTO rules (type, mode, subject_a, subject_b, choice, all_levels, copied)
+                                     VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id""", (
+                type, mode, a, b if type in ("together", "next", "not_same_day", "not_next_day", "not_after") else None,
+                choice, level is None, copied)).fetchone()[0]
+            if level:
+                self.db.execute("INSERT INTO rule_levels VALUES (?, ?)", (row, level))
+            if type == "days":
+                self.db.execute("INSERT INTO rule_days VALUES (?, 3)", (row,))
+        return row
+
 
 class Check(Tiny):
     def setUp(self):
@@ -258,18 +270,6 @@ class Rows(Tiny):
         with self.db:
             self.db.execute("DELETE FROM rules")
             self.add(type, mode, a, b, choice, level, copied)
-
-    def add(self, type, mode, a, b=None, choice="", level=None, copied=0):
-        with self.db:
-            row = self.db.execute("""INSERT INTO rules (type, mode, subject_a, subject_b, choice, all_levels, copied)
-                                     VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id""", (
-                type, mode, a, b if type in ("together", "next", "not_same_day", "not_next_day", "not_after") else None,
-                choice, level is None, copied)).fetchone()[0]
-            if level:
-                self.db.execute("INSERT INTO rule_levels VALUES (?, ?)", (row, level))
-            if type == "days":
-                self.db.execute("INSERT INTO rule_days VALUES (?, 3)", (row,))
-        return row
 
     def week(self, group, days):
         level, times = {1: (1, EARLY), 2: (1, LATE), 3: (2, EARLY)}[group]

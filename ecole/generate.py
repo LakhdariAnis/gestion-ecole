@@ -16,7 +16,8 @@ from contextlib import closing
 from ecole import api, copies, db, reasons
 from ecole.check import check, empty_time
 
-INPUT = ("days", "kinds", "subjects", "pairs", "levels", "lines", "blocks", "groups", "teachers", "links", "busy")
+INPUT = ("days", "kinds", "subjects", "pairs", "levels", "lines", "blocks", "groups", "teachers", "links", "busy",
+         "members", "rules", "rule_levels", "rule_days")
 
 COMMAND = ("-m", "ecole.solve")
 REPLACE = "يوجد توقيت من قبل. كل الحصص غير المثبتة ستتغير. هل تريد إنشاء توقيت جديد؟"
