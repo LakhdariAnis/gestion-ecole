@@ -74,7 +74,7 @@ class Generate(Tiny, Web):
         before = self.call("GET", "generate")[1]
         self.assertEqual((before["made"], before["old"], before["checks"], before["found"]), (None, None, [], []))
         self.assertTrue(self.post()["running"])
-        self.assertEqual(os.getpriority(os.PRIO_PROCESS, self.server.generator.process.pid), 10)
+        self.assertEqual(os.getpriority(os.PRIO_PROCESS, self.server.generator.process.pid), max(10, os.getpriority(os.PRIO_PROCESS, 0)))
         state = self.ended()
         self.assertEqual((state["made"], state["wishes"], state["longer"]), ("تم إنشاء توقيت 3 أفواج", [], None))
         self.assertEqual(check(self.db), [])

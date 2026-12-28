@@ -10,7 +10,7 @@ from contextlib import closing
 
 from ecole import api, db, exchange
 from ecole.check import School, check_group, check_teacher, empty_minutes, longest_day, uses_of_teachers
-from ecole.generate import KEPT, MORE_EMPTY, OLD, remember, sentence
+from ecole.generate import AND_RULE, KEPT, MORE_EMPTY, OLD, remember, sentence
 from ecole.reasons import clock
 
 # What a move can never do, also when he insists. The other strict rules are rules of the school.
@@ -22,7 +22,7 @@ LOCKED = "هذه الحصة مثبتة في مكانها. الحل: ألغ تث�
 OTHER_LOCKED = "حصة «{name}» يوم {day} على {time} مثبتة في مكانها. الحل: ألغ تثبيتها أولا."
 SAME = "هنا نفس الحصة، فلا يتغير شيء."
 LENGTH = "مدة هذه الحصة {minutes}، ومدة الحصة التي اخترتها {wanted}، فلا يمكن التبديل بينهما."
-FORCE = "هذا النقل يخالف قاعدة من قواعد المدرسة. {reasons} هل تريد النقل رغم ذلك؟"
+FORCE = "هذا النقل يخالف قواعد المدرسة:\n{reasons}\nهل تريد النقل رغم ذلك؟"
 NOTHING = "لا يوجد نقل يمكن التراجع عنه."
 NOT_BACK = "لا يمكن التراجع عن هذا النقل الآن. {reasons}"
 
@@ -191,6 +191,8 @@ def _name(school, session):
 
 
 def _reason(broken, group):
+    if broken.text:  # he sees the place: only the rule is new to him
+        return AND_RULE.format(rule=broken.text).strip()
     if broken.rule != "teacher_twice":
         return sentence(broken)
     others = [title for title in broken.group.split(" + ") if title != group["title"]]
@@ -207,11 +209,10 @@ def move(con, body, sure):
                   if (p["day_id"], p["start"], p["with"]) == (body["day_id"], body["start"], body["with"])), None)
     if not place:  # the timetable is not the one that the page shows
         raise api.Refused(409, api.STALE)
-    reasons = " ".join(place["reasons"])
     if place["grade"] == "no" and not place["force"]:
-        raise api.Refused(409, reasons)
+        raise api.Refused(409, " ".join(place["reasons"]))
     if place["force"] and not sure:
-        raise api.Question(FORCE.format(reasons=reasons))
+        raise api.Question(FORCE.format(reasons="\n".join(place["reasons"])))
     before = [[row["id"], row["day_id"], row["start"]] for row in con.execute("SELECT * FROM sessions ORDER BY id")
               if row["id"] in place["to"]]
     _put(con, [(id, *at) for id, at in place["to"].items()])

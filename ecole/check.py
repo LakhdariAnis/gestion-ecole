@@ -1,6 +1,6 @@
 """Proves a saved timetable: lists every broken rule. Run: uv run python -m ecole.check
 
-It shares no code with the solver, so a mistake there cannot hide here.
+It takes no code from the solver, so a mistake there cannot hide here.
 """
 import itertools
 import sys

@@ -357,7 +357,6 @@ def _reset_hours(con, start):
         if missing[line]:
             missing[line] -= 1
             id = _insert(con, "lines", dict(zip(columns, line)))
-            api.set_hard(con, id, line[-1])
             con.executemany("INSERT OR IGNORE INTO members (set_id, line_id) VALUES (?, ?)",
                             [(sets[s], id) for s in in_sets.get(line[:-1], ()) if s in sets])
     _remove_added(con, "levels", levels)

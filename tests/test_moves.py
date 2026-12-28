@@ -62,7 +62,7 @@ class Moves(Tiny, Web):
         calc = self.id(1, 1, 550)
         late = self.places(calc)[1, 610]
         self.assertEqual((late["grade"], late["force"]), ("no", True))
-        self.assertIn("Red A: Calc يوم Uno على 10:10. القاعدة: «الحصص الصعبة»: كل حصة في الفترة الأولى من اليوم.",
+        self.assertIn("القاعدة: «الحصص الصعبة»: كل حصة في الفترة الأولى من اليوم.",
                       late["reasons"])
 
     def test_longer_day_is_a_warning(self):
@@ -75,9 +75,10 @@ class Moves(Tiny, Web):
     def test_strict_rule_is_forced_after_a_question(self):
         music = self.id(1, 3, 660)
         place = self.places(music)[3, 610]
-        sentence = "Red A: Music يوم Tre على 10:10. القاعدة: «Music»: كل حصة في أول الفترة أو آخرها."
-        self.assertEqual((place["grade"], place["force"], place["reasons"]), ("no", True, [sentence]))
-        self.asks(moves.FORCE.format(reasons=sentence), "POST", "moves", self.body(music, 3, 610))
+        rule = "القاعدة: «Music»: كل حصة في أول الفترة أو آخرها."
+        sentence = f"Red A: Music يوم Tre على 10:10. {rule}"
+        self.assertEqual((place["grade"], place["force"], place["reasons"]), ("no", True, [rule]))
+        self.asks(moves.FORCE.format(reasons=rule), "POST", "moves", self.body(music, 3, 610))
         sheets = self.call("GET", "sheets")[1]
         self.assertEqual((sheets["problem"], sheets["undo"]), (None, True))
         self.assertEqual(sheets["broken"], [{"sentence": sentence, "strict": True, "session": music, "teacher": None}])
@@ -89,17 +90,18 @@ class Moves(Tiny, Web):
     def test_a_row_of_the_rules(self):
         self.change("INSERT INTO rules (type, mode, subject_a, subject_b) VALUES ('next', 'strict', 2, 3)")
         music = self.id(1, 3, 660)  # directly after Read
-        sentence = "Red A: Music يوم Tre على 8:20. القاعدة: «Music»: كل حصة مباشرة بعد حصة من «Read» في نفس الفترة."
+        rule = "القاعدة: «Music»: كل حصة مباشرة بعد حصة من «Read» في نفس الفترة."
+        sentence = f"Red A: Music يوم Tre على 8:20. {rule}"
         place = self.places(music)[3, 500]
-        self.assertEqual((place["grade"], place["force"], place["reasons"]), ("no", True, [sentence]))
-        self.asks(moves.FORCE.format(reasons=sentence), "POST", "moves", self.body(music, 3, 500))
+        self.assertEqual((place["grade"], place["force"], place["reasons"]), ("no", True, [rule]))
+        self.asks(moves.FORCE.format(reasons=rule), "POST", "moves", self.body(music, 3, 500))
         sheets = self.call("GET", "sheets")[1]
         self.assertIn({"sentence": sentence, "strict": True, "session": music, "teacher": None}, sheets["broken"])
         self.assertEqual(sheets["problem"], None)
         self.assertEqual(self.call("POST", "moves/undo", {})[0], 200)
         self.change("UPDATE rules SET mode = 'preferred' WHERE type = 'next'")
         place = self.places(music)[3, 500]
-        self.assertEqual((place["grade"], place["force"], place["reasons"]), ("warning", False, [sentence]))
+        self.assertEqual((place["grade"], place["force"], place["reasons"]), ("warning", False, [rule]))
         self.change("UPDATE rules SET mode = 'off' WHERE type = 'next'")
         self.assertEqual(self.places(music)[3, 500]["grade"], "good")
 

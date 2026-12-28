@@ -20,9 +20,10 @@
   .guide :is(header, .message, .closed) { display: none; }
   .guide main { padding: 0; border: 0; }
   .guide h1 { font-size: 20pt; }
-  .guide h2 { margin: 2.5mm 0 1.5mm; }
+  .guide h2 { margin: 2mm 0 1mm; }
+  .guide ul { margin-top: 1mm; }
   .guide .wide { grid-template-columns: 1fr 1fr; }
   .guide .columns { gap: 2.5mm 6mm; margin-bottom: 2mm; }
-  .guide .columns img { height: 33mm; }
+  .guide .columns img { height: 25mm; }
   .guide * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
 }
