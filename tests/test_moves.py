@@ -86,6 +86,23 @@ class Moves(Tiny, Web):
         self.change("UPDATE subjects SET edge = 'preferred' WHERE id = 3")
         self.assertEqual(self.places(music)[3, 660]["grade"], "good")
 
+    def test_a_row_of_the_rules(self):
+        self.change("INSERT INTO rules (type, mode, subject_a, subject_b) VALUES ('next', 'strict', 2, 3)")
+        music = self.id(1, 3, 660)  # directly after Read
+        sentence = "Red A: Music يوم Tre على 8:20، وليست مباشرة بعد «Read»."
+        place = self.places(music)[3, 500]
+        self.assertEqual((place["grade"], place["force"], place["reasons"]), ("no", True, [sentence]))
+        self.asks(moves.FORCE.format(reasons=sentence), "POST", "moves", self.body(music, 3, 500))
+        sheets = self.call("GET", "sheets")[1]
+        self.assertIn({"sentence": sentence, "strict": True, "session": music, "teacher": None}, sheets["broken"])
+        self.assertEqual(sheets["problem"], None)
+        self.assertEqual(self.call("POST", "moves/undo", {})[0], 200)
+        self.change("UPDATE rules SET mode = 'preferred'")
+        place = self.places(music)[3, 500]
+        self.assertEqual((place["grade"], place["force"], place["reasons"]), ("warning", False, [sentence]))
+        self.change("UPDATE rules SET mode = 'off'")
+        self.assertEqual(self.places(music)[3, 500]["grade"], "good")
+
     def test_busy_time_is_forced_after_a_question(self):
         music = self.id(1, 3, 660)
         self.change("UPDATE subjects SET edge = 'off' WHERE id = 3",
@@ -228,6 +245,13 @@ class RealSchool(Case):
         return [tuple(r) for r in self.db.execute(f"SELECT * FROM sessions {where} ORDER BY id")]
 
     def test_every_move_of_three_groups(self):
+        with self.db:  # rules that the timetable was not made for: many are broken
+            self.db.executemany("INSERT INTO rules (type, mode, subject_a, subject_b, choice) VALUES (?, ?, ?, ?, ?)", [
+                ("together", "strict", 1, 2, ""), ("next", "preferred", 1, 2, ""), ("not_same_day", "preferred", 2, 3, ""),
+                ("not_next_day", "preferred", 3, None, ""), ("part", "strict", 2, None, "first"),
+                ("place", "preferred", 3, None, "last"), ("not_after", "preferred", 1, 2, "")])
+            self.db.execute("INSERT INTO rules (type, mode, subject_a) VALUES ('days', 'preferred', 2)")
+            self.db.execute("INSERT INTO rule_days SELECT max(rules.id), days.id FROM rules, days WHERE days.id = 1")
         groups = [self.one("SELECT min(id) FROM groups WHERE level_id = ? AND shift_id = ?", *key) for key in ((1, 1), (4, 2), (5, 3))]
         tried, slowest, before, was = Counter(), 0, self.rows(), Counter(check(self.db))
         waited = dict(empty_time(self.db))

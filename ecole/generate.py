@@ -47,6 +47,18 @@ RULES = {
     "free_afternoon": "{teacher}: بدون مساء فارغ في الأسبوع.",
     "busy": "{teacher}: له حصة مع {group} يوم {day} على {time}، وهو وقت لا يعمل فيه.",
     "chosen_day": "{teacher}: له حصص يوم {day}، وهو يوم الراحة الذي اخترته.",
+    # The rows of the table rules. detail: the session or the set, other: the other set.
+    "together": "{group}: {detail} يوم {day} على {time}، وليس قبلها في نفس اليوم حصة «{other}» خاصة بها.",
+    "next": "{group}: {detail} يوم {day} على {time}، وليست مباشرة بعد «{other}».",
+    "not_same_day": "{group}: «{detail}» و«{other}» في نفس اليوم ({day}).",
+    "not_next_day": "{group}: «{detail}» يوم {day} وفي اليوم الذي قبله.",
+    "part_first": "{group}: {detail} يوم {day} على {time}، وليست في الفترة الأولى.",
+    "part_second": "{group}: {detail} يوم {day} على {time}، وهي في الفترة الأولى.",
+    "place_first": "{group}: {detail} يوم {day} على {time}، وليست في أول الفترة.",
+    "place_last": "{group}: {detail} يوم {day} على {time}، وليست في آخر الفترة.",
+    "place_either": "{group}: {detail} يوم {day} على {time}، وليست في أول الفترة أو آخرها.",
+    "not_after": "{group}: {detail} يوم {day} على {time}، وهي بعد «{other}» في نفس الفترة.",
+    "days": "{group}: {detail} يوم {day} على {time}، وهو ليس من الأيام المختارة لها.",
 }
 
 
@@ -353,9 +365,11 @@ def _empty(teachers):
 def sentence(broken):
     """What the checker found, for the director."""
     rule = "chosen_day" if broken.rule == "free_day" and broken.day else broken.rule
+    if rule in ("part", "place"):
+        rule = f"{rule}_{broken.other}"
     return RULES[rule].format(group=broken.group, teacher=broken.teacher, day=broken.day,
                               time="" if broken.start is None else reasons.clock(broken.start),
-                              detail=broken.detail.replace(" + ", " و"))
+                              detail=broken.detail.replace(" + ", " و"), other=broken.other)
 
 
 def _shown(reason):
