@@ -8,8 +8,8 @@ from ecole import db, wording
 from ecole.check import SCHOOL_RULES, School, check, free_afternoons, uses_of_teachers
 
 # The tables a page may read and change. The timetable is not here: it changes only under the rules of the solver.
-TABLES = ("school", "days", "kinds", "subjects", "rules", "levels", "lines", "shifts", "blocks", "rooms",
-          "groups", "teachers", "links", "busy")
+TABLES = ("school", "days", "kinds", "subjects", "sets", "rules", "levels", "lines", "shifts", "blocks",
+          "rooms", "groups", "teachers", "links", "busy")
 
 UNKNOWN = "هذا الطلب غير معروف. ارجع إلى الصفحة الرئيسية ثم حاول من جديد."
 INCOMPLETE = "بعض المعلومات ناقصة أو غير صحيحة. راجعها ثم احفظ من جديد."
@@ -29,6 +29,9 @@ REMOVE_LINE = "حذف حصة «{name}» من {level}؟"
 AND_ITS_LINES = " تحذف معه حصصه وأوقاته."
 AND_ITS_TIMES = " تحذف معه أوقاته."
 REMOVE_RULE = "حذف القاعدة: {rule}؟"
+REMOVE_SET = "حذف مجموعة الحصص «{name}»؟ الحصص نفسها تبقى في المستويات."
+AND_ONE_RULE = " تحذف معها القاعدة التي تستعملها:\n{rules}"
+AND_RULES = " تحذف معها القواعد التي تستعملها:\n{rules}"
 AND_ITS_RULES = " تحذف معها قاعدتها مع: {names}."
 STAYS = " التوقيت الحالي يبقى كما هو حتى تنشئ توقيتا جديدا."
 DAY_OFF = "إيقاف الدراسة يوم {name}؟ تبقى أوقاته محفوظة، وترجع إذا أرجعته يوم دراسة."
@@ -54,6 +57,9 @@ NOT_SECONDS = f"المدة يجب أن تكون من {SECONDS[0]} إلى {SECOND
 LAST_HOMEROOM = "يجب أن يبقى نوع واحد على الأقل لكل أستاذ منه فوج واحد، لأنه يدرّس كل ما ليس له أستاذ خاص."
 
 SAME_RULE = "توجد هذه القاعدة من قبل. غيّر القاعدة الموجودة."
+
+KEEP_HARD = (f"«{db.HARD}» هي مجموعة الخانة «في الفترة الأولى» في صفحة المستويات، فلا يتغير اسمها ولا تحذف. "
+             "يمكنك أن تغيّر ما فيها، أو أن تجعل قاعدتها «ملغاة» في صفحة القواعد.")
 
 # Whether a line n is in the set of the hard sessions.
 IS_HARD = f"""EXISTS (SELECT 1 FROM members m JOIN sets s ON s.id = m.set_id
@@ -160,6 +166,8 @@ def answer(method, parts, body=None, sure=False):
         if row_id and len(ids) != len(keys):
             raise Refused(404, GONE)
         if method == "DELETE":
+            if table == "sets":
+                keep_hard(con, *ids)
             question = None if sure else _question(con, table, ids)
             if table in FREED:
                 con.execute(FREED[table][1], ids)
@@ -180,6 +188,8 @@ def answer(method, parts, body=None, sure=False):
         elif table == "kinds" and "homeroom" in values:
             values["free_afternoon"] = "off"
             values.setdefault("no_holes", "preferred")
+        if table == "sets" and method == "PUT" and "name" in values:
+            keep_hard(con, *ids, values["name"])
         if table == "rules" and method == "POST":
             _refuse_same_rule(con, values)
         if table == "teachers":
@@ -212,9 +222,25 @@ def answer(method, parts, body=None, sure=False):
             raise Refused(404, GONE)
         if table == "kinds":
             _keep_homeroom(con)
+        if table == "lines" and method == "POST":
+            _join_sets(con, rows[0]["id"])
         if hard is not None:
             set_hard(con, rows[0]["id"], hard)
         return dict(rows[0])
+
+
+def keep_hard(con, id, name=None):
+    """The page hours finds the set of the hard sessions by its name. name: the new one, None: it is deleted."""
+    if name != db.HARD and con.execute("SELECT 1 FROM sets WHERE id = ? AND name = ?", [id, db.HARD]).fetchone():
+        raise Refused(409, KEEP_HARD)
+
+
+def _join_sets(con, line):
+    """A set is the same for all levels: a new line is in the sets that have this session in all other levels."""
+    same = """FROM lines n JOIN lines x USING (subject_id, label, minutes) LEFT JOIN members m ON m.line_id = x.id AND m.set_id = s.id
+              WHERE n.id = :line AND x.id <> n.id AND x.level_id IS NOT NULL"""
+    con.execute(f"""INSERT INTO members (set_id, line_id) SELECT s.id, :line FROM sets s
+                    WHERE EXISTS (SELECT 1 {same}) AND NOT EXISTS (SELECT 1 {same} AND m.id IS NULL)""", {"line": line})
 
 
 def set_hard(con, line, hard):
@@ -333,6 +359,10 @@ def _question(con, table, ids):
         for rule in rules(con):
             if str(rule["id"]) == ids[0]:
                 return REMOVE_RULE.format(rule=rule["sentence"])
+    elif table == "sets":
+        for row in con.execute("SELECT id, name FROM sets WHERE id = ?", ids):
+            lost = [rule["sentence"] for rule in rules(con) if row["id"] in (rule["set_a"], rule["set_b"])]
+            return REMOVE_SET.format(**row) + (AND_ONE_RULE if len(lost) == 1 else AND_RULES if lost else "").format(rules="\n".join(lost))
     elif table in (*FREED, "levels", "subjects", "shifts", "days", "kinds"):
         for row in con.execute(f'SELECT name FROM "{table}" WHERE id = ?', ids):
             lost = {"levels": AND_ITS_LINES, "shifts": AND_ITS_TIMES, "days": "", "kinds": ""}.get(table)
