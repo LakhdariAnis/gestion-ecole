@@ -121,8 +121,6 @@ class Data(Web):
             ("rooms", {"name": "  "}, "الاسم فارغ"),
             ("rooms", {"name": None}, "الاسم فارغ"),
             ("rooms", {"name": "الحجرة 1"}, "موجود من قبل"),
-            ("rules", {"type": "not_same_day", "mode": "off", "subject_a": 11, "subject_b": 10}, "توجد هذه القاعدة"),
-            ("rules", {"type": "not_same_day", "mode": "strict", "subject_a": 1, "subject_b": 1}, "مرتين"),
             ("blocks", {**block, "start": 500, "end": 700}, "يتداخل"),
             ("blocks", {**block, "start": 900, "end": 800}, "وقت النهاية"),
             ("lines", {"level_id": 1, "subject_id": 1, "minutes": 60, "count": 0}, "أكبر من 0"),
@@ -141,6 +139,8 @@ class Data(Web):
                              ("DELETE", "rooms"), ("DELETE", "sessions/1"), ("DELETE", "home")):
             self.refuses(404, api.UNKNOWN, method, path)
         self.refuses(404, api.UNKNOWN, "POST", 'rooms"--', {"name": "س"})
+        self.refuses(404, api.UNKNOWN, "POST", "rules", {"type": "place", "mode": "off", "subject_a": 1, "choice": "last"})
+        self.refuses(400, api.INCOMPLETE, "PUT", "rules/2", {"choice": "last"})
 
     def test_unknown_column(self):
         for row in ({"name": "س", "colour": 1}, {'name") --': "س"}, {}):

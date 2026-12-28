@@ -1,5 +1,5 @@
 // Try the pages in a real browser without a window, as the director would, on a slow PC. It fails when something is wrong.
-//   PLAYWRIGHT=<folder of playwright> node tools/try_pages.mjs [year] [day] [bad] [long] [closed] [disk] [power] [exchange] [saved] [wishes] [absent] [change] [cut] [gone] [full] [old]
+//   PLAYWRIGHT=<folder of playwright> node tools/try_pages.mjs [year] [day] [bad] [long] [closed] [disk] [power] [exchange] [saved] [wishes] [absent] [change] [cut] [gone] [full] [rules] [kept] [old]
 // year: the way of a new school year. day: a teacher leaves. bad: a school that cannot work, two clicks.
 // exchange: two teachers change their groups.
 // saved: timetables saved under names, and opened again.
@@ -7,6 +7,7 @@
 // absent: a teacher is away today: who takes the sessions, and the printed sheet.
 // change: Sprint 3 as a whole: save, move, exchange, compare, print what changed, go back; then an absent teacher, a busy time, a hard session.
 // cut: closed in the middle of an exchange with repair. gone: a saved table whose teacher and level are gone. full: the disk is full while a table is saved.
+// rules: a rule of each type is added, changed, switched and removed, with the mouse and with the keys. kept: a timetable with a new rule.
 // old: a school file of version 0.3.0 with a timetable.
 // long: very long names. closed: the program is closed while a page is open. disk: the disk is full. power: the power goes while a timetable is made.
 // CHROMIUM=<program>: another browser than the one of playwright.
@@ -615,6 +616,216 @@ Object.assign(WAYS, {
       t.check("the page stays", page.url() === from);
       await program.start();
     }
+    return t;
+  },
+
+  // Every type of rule, with the mouse. Then one with the keys only, and 25 rules in the list.
+  async rules(program) {
+    invent(program, 30);
+    program.python(`
+from ecole import db
+c = db.connect()
+for name, sql in (("درس الرياضيات", "subject_id = 2 AND minutes = 60"), ("تطبيقات الرياضيات", "subject_id = 2 AND minutes = 30 AND label = ''")):
+    id = c.execute("INSERT INTO sets (name) VALUES (?) RETURNING id", [name]).fetchone()[0]
+    c.execute(f"INSERT INTO members (set_id, line_id) SELECT ?, id FROM lines WHERE level_id AND {sql}", [id])
+c.commit()`);
+    const t = await open(program, { video: true }), { page } = t;
+    const { window_, fill, result, rows, line, said, write, yes, add } = ruleWindow(t);
+    await t.go("الإعدادات");
+    await t.go("القواعد");
+    await t.shot("list");
+    const before = rows();
+    await page.locator("#add").click();
+    await t.shot("types");
+    await t.fits("the types");
+    t.check("all types are on show without scrolling", await window_.evaluate(d => d.scrollHeight <= d.clientHeight + 1));
+    await page.keyboard.press("Escape");
+    const lesson = "درس الرياضيات", exercise = "تطبيقات الرياضيات", history = "التاريخ", geography = "الجغرافيا", art = "التربية الفنية";
+    const subjects = program.sql("SELECT name FROM subjects").flat();
+    const some = subjects.find(name => name.includes("العلمية")), other = subjects.find(name => /فنية|تشكيلية|موسيق/.test(name)) ?? art;
+    for (const [at, first, more, sentence, second, evenMore, after] of [
+      [0, [exercise, lesson], [], `«${exercise}»: قبل كل حصة حصة خاصة بها من «${lesson}»`, [history], [], `«${history}»: قبل كل حصة`],
+      [1, [exercise, lesson], [], `«${exercise}»: كل حصة مباشرة بعد`, [history], [], `«${history}»: كل حصة مباشرة بعد`],
+      [2, [history, geography], [], `«${history}» و«${geography}»: لا تجتمع`, [some], [], `«${some}» و«${geography}»: لا تجتمع`],
+      [3, [history], [], `«${history}»: لا تأتي الحصص في يومين`, ["", geography], [], `التناوب بين «${history}» و«${geography}»`],
+      [4, [exercise, "بعد الفترة الأولى من اليوم"], [], `«${exercise}»: كل حصة بعد الفترة الأولى`, ["", "في الفترة الأولى من اليوم"], [], `«${exercise}»: كل حصة في الفترة الأولى`],
+      [5, [some, "في آخر الفترة"], [], `«${some}»: كل حصة في آخر الفترة`, ["", "في أول الفترة أو آخرها"], [], `«${some}»: كل حصة في أول الفترة أو آخرها`],
+      [6, [lesson, other], [], `«${lesson}»: لا تأتي أي حصة بعد «${other}»`, [exercise], [], `«${exercise}»: لا تأتي أي حصة بعد`],
+      [7, [history], ["الخميس"], `«${history}»: كل حصة يوم الخميس`, [], ["الأربعاء", "السنة الخامسة"], `«${history}»: كل حصة في أحد هذه الأيام: الأربعاء، الخميس (`],
+    ]) {
+      await add(at);
+      await write(first, more, sentence);
+      t.check("the sentence as it will be", (await result.innerText()).includes(sentence), (await result.innerText()).replace(/\n+/g, " / "));
+      await t.pause(400);
+      if (at === 0) await t.shot("window");
+      await yes();
+      await said("تمت الإضافة");
+      const row = line(sentence);
+      t.check("added, strict", await row.locator("[aria-pressed=true]").textContent() === "إجبارية");
+      await row.getByRole("button", { name: "تعديل" }).click();
+      await write(second, evenMore, after);
+      await yes();
+      await said("تم الحفظ");
+      for (const [mode, name] of [["preferred", "مفضلة"], ["off", "ملغاة"], ["strict", "إجبارية"]]) {
+        await line(after).getByRole("button", { name, exact: true }).click();
+        await said("تم الحفظ");
+        t.check(`changed, ${mode}`, rows().at(-1)[2] === mode && rows().length === before.length + 1);
+      }
+      await line(after).getByRole("button", { name: "حذف" }).click();
+      await t.yes();
+      await said("تم الحذف");
+      t.check("removed", JSON.stringify(rows()) === JSON.stringify(before));
+    }
+
+    // Refused, with a sentence: a rule that is there, a rule about itself. Then the opposite of a strict one.
+    await add(2);
+    for (const [at, label] of ["اللغة الإنجليزية", "اللغة الفرنسية"].entries()) await fill.nth(at).selectOption({ label });
+    await result.locator(".refused").waitFor();
+    t.check("the same twice", (await result.innerText()).includes("توجد هذه القاعدة من قبل"));
+    await fill.nth(1).selectOption({ label: "اللغة الإنجليزية" });
+    await page.waitForFunction(() => document.querySelector(".result").textContent.includes("الحصص نفسها"));
+    await yes();
+    await result.locator(".refused").waitFor();
+    t.check("about itself: not saved, the window stays", (await result.innerText()).includes("الحصص نفسها") && rows().length === before.length);
+    await window_.locator(".other").click();
+    await window_.locator(".rule-types button").nth(7).click();
+    await write([history], ["الأحد"], "يوم الأحد");
+    await yes();
+    await said("تمت الإضافة");
+    await add(7);
+    await fill.first().selectOption({ label: history });
+    await window_.locator(".ticks label").filter({ hasText: "الخميس" }).click();
+    await result.locator(".refused").waitFor();
+    await t.shot("opposite");
+    await yes();
+    await page.waitForFunction(() => document.querySelectorAll("dialog").length === 2 || document.querySelector("dialog:not(:has(.rule))"));
+    await t.yes();
+    await said("تمت الإضافة");
+    t.check("the opposite of a strict rule is only preferred", rows().at(-1)[2] === "preferred");
+
+    // The keys only.
+    const focused = () => page.evaluate(() => {
+      const item = document.activeElement;
+      return item.getAttribute("aria-label") ?? (item.closest("label") ?? item.querySelector("b") ?? item).textContent.trim();
+    });
+    const tab = async (what, key = "Tab") => {
+      for (let at = 0; at < 150; at++) {
+        if ((await focused()).startsWith(what)) return;
+        await page.keyboard.press(key);
+      }
+      throw new Error(`no way with the keys to ${what}`);
+    };
+    const letters = async (name, label) => {
+      const at = await page.evaluate(label => [...document.activeElement.options].findIndex(o => o.text === label), label);
+      for (let n = 0; n < at; n++) await page.keyboard.press("ArrowDown");
+      t.check(`with the keys: ${name}`, await page.evaluate(() => document.activeElement.selectedOptions[0].text) === label);
+    };
+    await page.reload({ waitUntil: "networkidle" });
+    await tab("إضافة قاعدة");
+    await page.keyboard.press("Enter");
+    await window_.waitFor();
+    await tab("حصة مباشرة بعد");
+    await page.keyboard.press("Enter");
+    await fill.first().waitFor();
+    await letters("the first box", exercise);
+    await page.keyboard.press("Tab");
+    await letters("the second box", lesson);
+    await tab("حفظ");
+    await page.keyboard.press("Enter");
+    await said("تمت الإضافة");
+    t.check("the new rule has the focus", (await focused()).startsWith(`تعديل: «${exercise}»`), await focused());
+    await page.keyboard.press("Enter");
+    await window_.waitFor();
+    await tab("السنة الأولى");
+    await page.keyboard.press("Space");
+    await result.locator(".sentence", { hasText: "(" }).waitFor();
+    await tab("حفظ");
+    await page.keyboard.press("Enter");
+    await said("تم الحفظ");
+    t.check("changed with the keys", rows().at(-1)[4] === 0);
+    await tab("مفضلة", "Shift+Tab");
+    await page.keyboard.press("Enter");
+    await said("تم الحفظ");
+    t.check("its mode with the keys", rows().at(-1)[2] === "preferred");
+    await tab(`حذف: «${exercise}»`);
+    await page.keyboard.press("Enter");
+    await window_.waitFor();
+    await tab("حذف", "Shift+Tab");
+    await page.keyboard.press("Enter");
+    await said("تم الحذف");
+    t.check("removed with the keys", !rows().some(([, type]) => type === "next"));
+
+    // 25 rules, then back to the beginning.
+    program.python(`
+from ecole import db
+c = db.connect()
+free = [id for id, in c.execute("SELECT id FROM subjects WHERE id NOT IN (SELECT subject_a FROM rules WHERE subject_a AND type = 'place')")]
+for n in range(25 - c.execute("SELECT count(*) FROM rules").fetchone()[0]):
+    type, choice = (("part", "first"), ("place", "last"), ("not_next_day", ""))[n % 3]
+    c.execute("INSERT INTO rules (type, mode, subject_a, choice) VALUES (?, ?, ?, ?)",
+              [type, ("preferred", "off", "strict")[n // 3 % 3], free[n // 3 % len(free)], choice])
+c.commit()`);
+    await page.reload({ waitUntil: "networkidle" });
+    t.check("25 rules, nothing outside of the window", await page.locator("#rules ul").first().locator("li").count() === 25);
+    await t.fits("25 rules");
+    await t.shot("25-rules");
+    await page.locator("#rules ul").first().locator("li").last().scrollIntoViewIfNeeded();
+    t.check("no row over another one", await page.locator("#rules li").evaluateAll(all =>
+      all.every(row => row.scrollHeight <= row.clientHeight + 1 && row.clientWidth === all[0].clientWidth)));
+    await t.shot("25-rules-end");
+    await page.locator("[data-reset]").click();
+    await t.yes();
+    await page.waitForFunction(n => document.querySelector("#rules ul")?.children.length === n, before.length);
+    t.check("back to the beginning", JSON.stringify(rows().map(row => row.slice(1))) === JSON.stringify(before.map(row => row.slice(1)))
+      && program.sql("SELECT count(*) FROM sets")[0][0] === 1);
+
+    return t;
+  },
+
+  // The window says how the timetable of now is with a new rule. The next timetable keeps it, also on the sheet.
+  async kept(program) {
+    invent(program, 30);
+    const t = await open(program, { video: true }), { page } = t, history = "التاريخ";
+    const { window_, result, write, yes, add } = ruleWindow(t);
+    await t.go("توزيع الأساتذة والحجرات");
+    await t.propose();
+    await t.home();
+    await t.go("إنشاء التوقيت");
+    t.check("a timetable is made", await t.make());
+    await t.home();
+    await t.go("الإعدادات");
+    await t.go("القواعد");
+    t.log("VIDEO from");
+    await add(7);
+    await t.pause(700);
+    await write([history], ["الخميس"], "يوم الخميس");
+    await t.pause(700);
+    await write([], ["الأربعاء"], "الأربعاء، الخميس");
+    t.check("it says how the timetable of now is", /التوقيت الحالي (يخالفها في|يحترمها)/.test(await result.innerText()), (await result.innerText()).replace(/\n+/g, " / "));
+    await t.pause(1500);
+    await t.shot("window-now");
+    await yes();
+    await t.said("تمت الإضافة");
+    await t.pause(1200);
+    await t.shot("added");
+    t.log("VIDEO to");
+    await t.home();
+    await t.go("إنشاء التوقيت");
+    t.check("a timetable with the new rule", await t.make());
+    t.check("the checker finds nothing", !program.wrong().length, program.wrong()[0]);
+    const days = program.sql(`SELECT d.name, count(*) FROM sessions s JOIN days d ON d.id = s.day_id JOIN lines n ON n.id = s.line_id
+      JOIN subjects j ON j.id = n.subject_id WHERE j.name = '${history}' GROUP BY d.id`);
+    t.check("its sessions are on these days", days.length > 0 && days.every(([day]) => /الأربعاء|الخميس/.test(day)), days.join(" "));
+    await t.go("عرض وطباعة");
+    const at = program.sql(`SELECT g.id FROM groups g JOIN levels l ON l.id = g.level_id WHERE l.has_timetable ORDER BY l.pos, g.id`)
+      .findIndex(([id]) => program.sql(`SELECT count(*) FROM sessions s JOIN lines n ON n.id = s.line_id JOIN subjects j ON j.id = n.subject_id
+        WHERE s.group_id = ${id} AND j.name = '${history}'`)[0][0]);
+    await page.goto(new URL(`sheets.html#groups-${at}`, program.url).href);
+    await page.reload({ waitUntil: "networkidle" }); // only the end of the address changed
+    await t.shot("sheet");
+    const on = await page.evaluate(name => [...document.querySelectorAll("#paper .week .line:not(.titles)")]
+      .filter(row => row.textContent.includes(name)).map(row => row.querySelector(".day").textContent), history);
+    t.check("the sheet keeps it", on.length > 0 && on.every(day => /الأربعاء|الخميس/.test(day)), on.join(" "));
     return t;
   },
 
@@ -1242,6 +1453,30 @@ async function finished(t, seconds = 60) {
     ready: () => window_.locator(".buttons .main", { hasText: /^حفظ$/ }).waitFor({ timeout: 90000 }),
   };
   return { all, of, saved, exchange };
+}
+
+// The window of a rule, on القواعد.
+function ruleWindow(t) {
+  const { program, page } = t;
+  const window_ = page.locator("dialog"), fill = window_.locator(".fill select"), result = window_.locator(".result");
+  return {
+    window_, fill, result,
+    rows: () => program.sql("SELECT id, type, mode, choice, all_levels FROM rules ORDER BY id"),
+    line: text => page.locator("#rules li").filter({ hasText: text }),
+    said: async text => { await t.said(text); await page.evaluate(() => say("")); },
+    // The boxes of the sentence, then days and levels to click, until it says this.
+    async write(values, ticks, sentence) {
+      for (const [at, label] of values.entries()) if (label) await fill.nth(at).selectOption({ label });
+      for (const name of ticks) await window_.locator(".ticks label").filter({ hasText: name }).click();
+      await result.filter({ hasText: sentence }).waitFor();
+    },
+    yes: () => window_.locator(".buttons button").first().click(),
+    async add(at) {
+      await page.locator("#add").click();
+      await window_.locator(".rule-types button").nth(at).click();
+      await result.waitFor();
+    },
+  };
 }
 
 // حفظ PDF of what is chosen in the list, and how many pages it has.

@@ -183,7 +183,7 @@ class Generator:
                 cwd=db.HERE.parent,
                 env={**os.environ, "ECOLE_DATA": str(db.path().parent.resolve())}, **low)
             if os.name != "nt":
-                os.setpriority(os.PRIO_PROCESS, self.process.pid, 10)
+                os.setpriority(os.PRIO_PROCESS, self.process.pid, max(10, os.getpriority(os.PRIO_PROCESS, 0)))  # it cannot go up
             self.began, self.phase, self.best, self.cancelled = time.monotonic(), "", None, False
             self.found, self.longer, self.hold, self.held = [], False, hold, None
             self.change, self.base, self.saved = change, base, None

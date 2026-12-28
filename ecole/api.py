@@ -56,8 +56,6 @@ SECONDS = range(10, 3601)
 NOT_SECONDS = f"المدة يجب أن تكون من {SECONDS[0]} إلى {SECONDS[-1]} ثانية."
 LAST_HOMEROOM = "يجب أن يبقى نوع واحد على الأقل لكل أستاذ منه فوج واحد، لأنه يدرّس كل ما ليس له أستاذ خاص."
 
-SAME_RULE = "توجد هذه القاعدة من قبل. غيّر القاعدة الموجودة."
-
 KEEP_HARD = (f"«{db.HARD}» هي مجموعة الخانة «في الفترة الأولى» في صفحة المستويات، فلا يتغير اسمها ولا تحذف. "
              "يمكنك أن تغيّر ما فيها، أو أن تجعل قاعدتها «ملغاة» في صفحة القواعد.")
 
@@ -75,7 +73,6 @@ SUBJECT_IN_TIMETABLE = "لا يمكن حذف هذه المادة لأنها في
 REFUSED = (
     (r"trim\(name\)|NOT NULL.*\.name$", "الاسم فارغ. اكتب الاسم ثم احفظ من جديد."),
     (r"UNIQUE.*\.name$", "هذا الاسم موجود من قبل. اكتب اسما آخر."),
-    (r"subject_a <> subject_b", "اخترت المادة نفسها مرتين. اختر مادتين مختلفتين."),
     (r"blocks overlap", "هذا الوقت يتداخل مع وقت آخر في اليوم نفسه. غيّر البداية أو النهاية."),
     (r"start < end", "وقت النهاية قبل وقت البداية. غيّر أحدهما."),
     (r"(minutes|count|max_per_day) > 0|(INTEGER column|NOT NULL.*) \w+\.(minutes|count|max_per_day)$",
@@ -176,6 +173,10 @@ def answer(method, parts, body=None, sure=False):
                 raise Question(question)
             return done
 
+        if table == "rules":  # all else of a rule is saved by ecole/settings.py
+            if method == "POST":
+                raise Refused(404, UNKNOWN)
+            columns = ["mode"]
         values = cleaned(body, [*columns, "hard"] if table == "lines" else columns)
         hard = values.pop("hard", None) if table == "lines" else None
         if hard not in (None, 0, 1):
@@ -190,8 +191,6 @@ def answer(method, parts, body=None, sure=False):
             values.setdefault("no_holes", "preferred")
         if table == "sets" and method == "PUT" and "name" in values:
             keep_hard(con, *ids, values["name"])
-        if table == "rules" and method == "POST":
-            _refuse_same_rule(con, values)
         if table == "teachers":
             if not sure:
                 _ask_same_name(con, ids, values)
@@ -269,17 +268,6 @@ def rules(con):
     for r in found:
         r["sentence"] = sentences[r["id"]]
     return found
-
-
-def _refuse_same_rule(con, values):
-    """The same type about the same subjects, for all levels."""
-    a, b = values.get("subject_a"), values.get("subject_b")
-    turned = values.get("type") in ("not_same_day", "not_next_day")  # A and B can change places
-    if con.execute("""SELECT 1 FROM rules WHERE type = ? AND choice = ? AND all_levels AND set_a IS ? AND set_b IS ?
-                      AND (subject_a IS ? AND subject_b IS ? OR ? AND subject_a IS ? AND subject_b IS ?)""",
-                   [values.get("type"), values.get("choice", ""), values.get("set_a"), values.get("set_b"),
-                    a, b, turned, b, a]).fetchone():
-        raise Refused(409, SAME_RULE)
 
 
 def run(action, con, body, sure):
