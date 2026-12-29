@@ -8,7 +8,7 @@
 
 <p align="center"><a href="https://github.com/LakhdariAnis/gestion-ecole/releases/latest/download/gestion-ecole.zip"><img src="docs/download.webp" width="420" alt="تحميل البرنامج"></a></p>
 
-<p align="center">Windows 10 أو 11 · حوالي 55 ميغابايت</p>
+<p align="center">يعمل على Windows 10 أو 11 · حوالي 55 ميغابايت</p>
 
 ## كيف تشغل البرنامج؟
 
