@@ -95,6 +95,8 @@ body::before { content: ""; }
 .card b { display: block; color: var(--ink); font-size: 23px; line-height: 1.35; }
 .card:hover { border-color: var(--accent); background: var(--tint); }
 .card .icon { width: 56px; height: 56px; padding: 13px; border-radius: 14px; background: var(--tint); color: var(--accent); }
+.home footer { color: var(--soft); font-size: 16px; text-align: center; }
+.home footer a { color: var(--accent); }
 .next { width: 100%; padding: 12px 20px; border-radius: 10px; background: var(--tint); font-size: 20px; }
 
 /* Messages */

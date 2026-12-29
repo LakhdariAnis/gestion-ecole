@@ -544,6 +544,8 @@ def _week(con):
 
 def _next(con, one, counts):
     """The one thing to do now, in the order of the work, and the page for it."""
+    if not one("SELECT count(*) FROM school WHERE key = 'name' AND value <> ''"):
+        return "اكتب اسم مدرستك. اضغط على «معلومات المؤسسة».", "school"
     if not counts["groups"]:
         return "لا توجد أفواج. اضغط على «الأفواج» وأضفها.", "groups"
     if not counts["teachers"]:

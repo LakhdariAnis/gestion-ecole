@@ -202,7 +202,7 @@ addEventListener("click", event => {
 // When the program is closed, a link would lead to a page of the browser that does not say what to do.
 addEventListener("click", async event => {
   const link = event.target.closest("a[href]");
-  if (!link || event.defaultPrevented) return;
+  if (!link || link.target || event.defaultPrevented) return; // target: a page of the internet, in its own window
   event.preventDefault();
   await load("ping");
   location.href = link.href;

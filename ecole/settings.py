@@ -18,7 +18,7 @@ RESET = {
     "hours": "إعادة المستويات والمواد وكل الحصص إلى القيم الأصلية؟ تضيع تغييراتك في صفحتي المستويات والمواد.",
     "times": "إعادة الأوقات والأيام والدوام إلى القيم الأصلية؟ تضيع تغييراتك في صفحتي أوقات الدراسة والأيام والدوام.",
     "rules": "إعادة القواعد وأنواع الأساتذة ومجموعات الحصص إلى القيم الأصلية؟ تضيع تغييراتك في هذه الصفحات الثلاث.",
-    "school": "إعادة معلومات المؤسسة إلى القيم الأصلية؟ تضيع النصوص التي كتبتها. الموسم الدراسي يبقى كما هو.",
+    "school": "إعادة معلومات المؤسسة إلى القيم الأصلية؟ تضيع النصوص التي كتبتها. لا تتغير أسماء المؤسسة والمديرية والمقاطعة والمدير، ولا الموسم الدراسي.",
 }
 WHAT_STAYS = " ما أضفته أنت يحذف، إلا إذا كان مستعملا. الأساتذة والأفواج والتوقيت الحالي لا يحذف منها شيء."
 
@@ -488,8 +488,9 @@ def _reset_members(con, start, sets):
 
 
 def _reset_school(con, start):
+    # What is empty in the beginning is about his school alone: nothing can give it back.
     con.executemany("INSERT OR REPLACE INTO school VALUES (?, ?)",
-                    [tuple(row) for row in start.execute("SELECT key, value FROM school WHERE key <> 'year'")])
+                    [tuple(row) for row in start.execute("SELECT key, value FROM school WHERE key <> 'year' AND value <> ''")])
 
 
 PAGES = {"rules": rules, "kinds": kinds, "sets": sets}
