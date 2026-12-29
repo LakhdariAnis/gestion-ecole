@@ -15,6 +15,8 @@ from tests.test_db import Case
 class Web(Case):
     def setUp(self):
         super().setUp()
+        with self.db:
+            self.db.execute("UPDATE school SET value = 'مدرسة التجربة' WHERE key = 'name'")
         self.server = self.serve(Server(0))
         self.port = self.server.server_port
 
@@ -286,6 +288,12 @@ class Home(Web):
     def run_sql(self, sql):
         with self.db:
             self.db.execute(sql)
+
+    def test_a_new_school_asks_for_its_name(self):
+        self.run_sql("UPDATE school SET value = '' WHERE key = 'name'")
+        self.assertEqual(self.call("GET", "home")[1]["page"], "school")
+        self.call("PUT", "school/name", {"value": "مدرسة الأمل"})
+        self.assertEqual(self.call("GET", "home")[1]["page"], "links")
 
     def test_counts_and_next_step(self):
         self.assertEqual(self.call("GET", "home")[1]["counts"],

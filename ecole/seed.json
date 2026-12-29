@@ -2,9 +2,9 @@
   "school": [
     {"key": "header_1", "value": "الجمهورية الجزائرية الديمقراطية الشعبية"},
     {"key": "header_2", "value": "وزارة التربية الوطنية"},
-    {"key": "directorate", "value": "التجربة"},
-    {"key": "district", "value": "التجربة 01"},
-    {"key": "name", "value": "مدرسة التجربة"},
+    {"key": "directorate", "value": ""},
+    {"key": "district", "value": ""},
+    {"key": "name", "value": ""},
     {"key": "year", "value": "2026/2027"},
     {"key": "director", "value": ""},
     {"key": "sign_teacher", "value": "توقيع الأستاذ(ة)"},

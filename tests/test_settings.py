@@ -532,7 +532,7 @@ class Reset(Settings):
                 "INSERT INTO rules (type, mode, subject_a, subject_b) VALUES ('together', 'strict', 1, 2)",
                 "DELETE FROM members WHERE line_id IN (SELECT id FROM lines WHERE level_id = 4)",
                 # school
-                "UPDATE school SET value = 'other' WHERE key <> 'year'",
+                "UPDATE school SET value = 'other' WHERE key NOT IN ('year', 'name') AND value <> ''",
             ):
                 self.db.execute(sql)
         for page in settings.RESET:
@@ -541,6 +541,13 @@ class Reset(Settings):
         for table in before:
             self.assertEqual(after[table], before[table], table)
         self.assertEqual(self.one("SELECT line_id FROM sessions"), line)
+
+    def test_the_names_of_his_school_stay(self):
+        names = {"name": "مدرسة الأمل", "directorate": "التجربة", "district": "1", "director": "سمير التجريبي"}
+        for key, value in names.items():
+            self.ok("PUT", f"school/{key}", {"value": value})
+        self.reset("school")
+        self.assertEqual({row["key"]: row["value"] for row in self.ok("GET", "school") if row["key"] in names}, names)
 
     def test_removed_rows_come_back(self):
         """A level without groups, a language with its rule and its type, a day and a shift."""

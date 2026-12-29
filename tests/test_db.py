@@ -107,6 +107,10 @@ class Seed(Case):
                     self.assertEqual(self.one(
                         "SELECT sum(end - start) FROM blocks WHERE level_id = ? AND shift_id = ?", level, shift), minutes)
 
+    def test_no_real_school(self):
+        self.assertEqual({self.one("SELECT value FROM school WHERE key = ?", key)
+                          for key in ("directorate", "district", "name", "director")}, {""})
+
     def test_number_of_sessions(self):
         found = [self.one("SELECT sum(count) FROM lines JOIN levels l ON l.id = level_id WHERE l.name = ?", name)
                  for name in YEARS]

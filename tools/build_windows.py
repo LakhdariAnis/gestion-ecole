@@ -1,4 +1,4 @@
-"""Make dist/gestion-ecole-<version>.zip, which runs on Windows without installing anything:
+"""Make dist/gestion-ecole-<version>.zip and the same file as dist/gestion-ecole.zip, which runs on Windows without installing anything:
 uv run python tools/build_windows.py
 
 Needs the internet, the command cabextract (for the DLL of Microsoft) and Chromium (for the guide).
@@ -131,6 +131,7 @@ def main():
         (folder / "اقرأني.txt").write_text(README.format(version=version), encoding="utf-8-sig", newline="\r\n")
         file = ROOT / "dist" / f"{FOLDER}-{version}.zip"
         pack(folder, file)
+        shutil.copyfile(file, file.with_name(f"{FOLDER}.zip"))  # the button of README.md downloads this name
         unpacked = sum(path.stat().st_size for path in folder.rglob("*") if path.is_file())
     print(f"{file}: {file.stat().st_size / 1e6:.0f} MB, unpacked {unpacked / 1e6:.0f} MB")
 
