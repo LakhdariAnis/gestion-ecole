@@ -49,7 +49,7 @@ class Tiny(Case):
         super().setUp()
         self.db.execute("PRAGMA foreign_keys = OFF")
         with self.db:
-            for table in ("school", "sessions", "members", "rule_days", "sets", *TINY):
+            for table in ("school", "sessions", "members", "rule_days", "sets", "cards", "boxes", "orders", *TINY):
                 # The words of the printed sheets and the name stay: every school has them.
                 self.db.execute(f"DELETE FROM {table}" + " WHERE key NOT LIKE 'word_%' AND key <> 'name'" * (table == "school"))
             for table, rows in TINY.items():
@@ -70,6 +70,15 @@ class Tiny(Case):
                 api.set_hard(self.db, line, 1)
             return self.db.execute("""INSERT INTO rules (type, mode, set_a, choice) SELECT 'part', ?, id, 'first' FROM sets
                                       WHERE name = ? RETURNING id""", (mode, db.HARD)).fetchone()[0]
+
+    A, B, C, D = 101, 102, 103, 104
+
+    def four_lines(self):
+        """Calc of Red has the lines A to D: 8 sessions, 3 on a day at most."""
+        self.change("UPDATE kinds SET free_day = 'off'", "UPDATE subjects SET max_per_day = 3 WHERE id = 1",
+                    "UPDATE lines SET count = 1 WHERE level_id = 1 AND subject_id <> 1", "DELETE FROM lines WHERE id = 11")
+        for id in (self.A, self.B, self.C, self.D):
+            self.change(f"INSERT INTO lines (id, level_id, subject_id, label, minutes, count) VALUES ({id}, 1, 1, '{id}', 50, 2)")
 
     def by_hand(self):
         with self.db:
@@ -368,3 +377,125 @@ class Rows(Tiny):
         self.assertEqual(sentence(self.found()[0]), "Red A: يوم Due. القاعدة: «One» و«Two»: لا تجتمع حصصهما في نفس اليوم.")
         self.week(3, ("CRGG", "GGGG", "GGGG"))  # line 12 is of the other level
         self.assertEqual([(b.day, b.start) for b in self.found()], [("Uno", 550)])
+
+
+class InTheWeek(Tiny):
+    """The order in the week, by the examples of sprint/rules.md. The lines A to D are of one subject, o is of another."""
+    LINES = {"A": 101, "B": 102, "C": 103, "D": 104, "o": 105}
+
+    def setUp(self):
+        super().setUp()
+        self.change("DELETE FROM rules", "UPDATE days SET pos = 4, active = 1 WHERE id = 4", "DELETE FROM blocks WHERE level_id = 1",
+                    """INSERT INTO blocks (level_id, shift_id, day_id, period, start, end)
+                       SELECT 1, 1, d.id, p.period, p.start, p.start + 300 FROM days d,
+                       (SELECT 1 AS period, 500 AS start UNION SELECT 2, 900) p""")
+        for letter, id in self.LINES.items():
+            self.change(f"""INSERT INTO lines (id, level_id, subject_id, label, minutes, count)
+                            VALUES ({id}, 1, {MUSIC if letter == "o" else CALC}, '{letter}', 50, 9)""")
+
+    def week(self, days):
+        """The days with , between them, in a day | is the noon pause and / a break."""
+        self.db.commit()
+        with self.db:
+            self.db.execute("DELETE FROM sessions")
+            for day, text in enumerate(days.split(","), 1):
+                start = 500
+                for letter in text.split():
+                    if letter in self.LINES:
+                        self.db.execute("INSERT INTO sessions (group_id, line_id, day_id, start, minutes) VALUES (1, ?, ?, ?, 50)",
+                                        (self.LINES[letter], day, start))
+                    start = 900 if letter == "|" else start + (10 if letter == "/" else 50)
+
+    def put(self, arrows, *boxes, mode="strict", free=""):
+        """boxes: letters. The lines get as many sessions as are in the boxes and in free."""
+        with self.db:
+            self.db.execute("DELETE FROM orders")
+            for letter in "ABCD":
+                n = "".join(boxes).count(letter) + free.count(letter)
+                self.db.execute("UPDATE lines SET count = ? WHERE id = ?", (max(n, 1), self.LINES[letter]))
+        return self.order(mode, arrows, *({self.LINES[c]: box.count(c) for c in box} for box in boxes))
+
+    def out(self, days):
+        """What is broken: (name, day, start)."""
+        self.week(days)
+        found = [b for b in check(self.db) if b.rule == "order"]
+        cards = self.one("SELECT sum(count) FROM cards")
+        self.assertEqual(kept(self.db, found), {("order", self.one("SELECT id FROM orders")): (cards - len(found), cards)})
+        return [(b.detail, b.day, b.start) for b in found]
+
+    def test_any_time_later(self):
+        self.put(["any"], "A", "B")
+        self.assertEqual(self.out("A o | B"), [])
+        self.assertEqual(self.out("A, o, B"), [])
+        self.assertEqual(self.out("B o, A"), [("A", "Due", 500)])
+
+    def test_same_day(self):
+        self.put(["day"], "A", "B")
+        self.assertEqual(self.out("A o | B"), [])
+        self.assertEqual(self.out("A o, B"), [("B", "Due", 500)])
+
+    def test_directly_after(self):
+        self.put(["next"], "A", "B")
+        self.assertEqual(self.out("o A B"), [])
+        self.assertEqual(self.out("o A / B"), [])
+        self.assertEqual(self.out("A o B"), [("B", "Uno", 600)])
+        self.assertEqual(self.out("A | B"), [("B", "Uno", 900)])
+        self.assertEqual(len(self.out("B A")), 1)
+
+    def test_an_arrow_is_only_about_two_sessions(self):
+        self.put(["next"], "A", "BC")
+        self.assertEqual(self.out("A B, C"), [])
+
+    def test_four_boxes(self):
+        self.put(["any"] * 3, "AB", "C", "DD", "DA")
+        self.assertEqual(self.out("B A, C D, D, A D"), [])
+        self.assertEqual(self.out("C B A, D D, A D"), [("C", "Uno", 500)])
+
+    def test_one_is_counted_once(self):
+        self.put(["next", "next"], "A", "B", "C")
+        self.assertEqual(self.out("A o B o C"), [("B", "Uno", 600)])
+        self.put(["any"] * 3, "AB", "C", "DD", "D")
+        self.assertEqual(self.out("B C, D D, D A"), [("A", "Tre", 550)])  # not all that it stands behind
+
+    def test_free_sessions(self):
+        self.put(["next"], "A", "B", free="A")
+        self.assertEqual(self.out("A, A B"), [])  # the one that suits best is in the box
+        self.assertEqual(self.out("A B, A"), [])
+        self.assertEqual(self.out("A, B, A"), [("B", "Due", 500)])
+        self.put(["next"], "A", "B", free="C")
+        self.assertEqual(self.out("A C B"), [("B", "Uno", 600)])  # a free one between them
+
+    def test_one_box_is_always_kept(self):
+        self.put([], "ABC")
+        self.assertEqual(self.out("C, o B, A"), [])
+
+    def test_modes(self):
+        for mode in ("strict", "preferred"):
+            self.put(["any"], "A", "B", mode=mode)
+            self.week("B, A")
+            self.assertEqual([(b.mode, b.group, b.teacher) for b in check(self.db) if b.rule == "order"], [(mode, "Red A", "Teacher 1")])
+        self.put(["any"], "A", "B", mode="off")
+        self.assertEqual(kept(self.db, check(self.db)), {})
+        self.assertNotIn("order", {b.rule for b in check(self.db)})
+
+    def test_sentences_name_both_sessions(self):
+        def says(arrow, days):
+            self.put([arrow], "A", "B")
+            self.week(days)
+            [found] = [b for b in check(self.db) if b.rule == "order"]
+            return sentence(found)
+
+        self.assertEqual(says("any", "B, A"), "Red A: A يوم Due على 8:20. القاعدة: حصة «A» تأتي قبل حصة «B» (يوم Uno على 8:20) في ترتيب الأسبوع.")
+        self.assertEqual(says("day", "A, B"), "Red A: B يوم Due على 8:20. القاعدة: حصة «B» تأتي في نفس يوم حصة «A» (يوم Uno على 8:20).")
+        self.assertEqual(says("next", "A o B"),
+                         "Red A: B يوم Uno على 10:00. القاعدة: حصة «B» تأتي مباشرة بعد حصة «A» (يوم Uno على 8:20) في نفس الفترة.")
+        self.put(["any", "any"], "A", "B", "C")
+        self.week("C, A, B")
+        self.assertIn("حصة «C» تأتي بعد حصة «B» (يوم Tre على 8:20)", sentence(next(b for b in check(self.db) if b.rule == "order")))
+
+    def test_missing_sessions_are_not_out_of_order(self):
+        self.put(["any"], "AA", "B")
+        self.week("A")
+        found = check(self.db)
+        self.assertNotIn("order", {b.rule for b in found})
+        self.assertEqual([*kept(self.db, found).values()], [(1, 1)])

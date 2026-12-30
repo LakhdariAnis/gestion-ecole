@@ -11,7 +11,7 @@
 <main>
 <section class="hero">
 <div>
-<h1>الخطوة التالية</h1>
+<h1 id="where"></h1>
 <p id="next"></p>
 <a class="button main big" id="go" hidden></a>
 </div>
@@ -22,7 +22,15 @@
 <a class="card" href="groups.html" data-icon="groups"><b data-count="groups"></b></a>
 <a class="card" href="rooms.html" data-icon="rooms"><b data-count="rooms"></b></a>
 </nav>
-<footer>تطوير: <a href="https://github.com/LakhdariAnis" target="_blank" rel="noopener"><bdi>Lakhdari Anis Charaf Eddine</bdi></a></footer>
+<section class="update" id="update" aria-labelledby="newer" hidden>
+<div>
+<b id="newer"></b>
+<p>أغلق البرنامج وانتظر 5 دقائق. اسحب المجلد <bdi>gestion-ecole</bdi> من الملف الجديد إلى مكان المجلد القديم، ووافق على استبدال الملفات. ثم افتح البرنامج من جديد، وتبقى معلوماتك.</p>
+</div>
+<a class="button main" id="download" target="_blank" rel="noopener">تنزيل</a>
+<button class="button" id="later">لاحقا</button>
+</section>
+<footer>تطوير: <a href="https://github.com/LakhdariAnis" target="_blank" rel="noopener"><bdi>Lakhdari Anis Charaf Eddine</bdi></a><span id="version"></span></footer>
 </main>
 <script src="app.js"></script>
 <script>
@@ -42,14 +50,34 @@ function picture(days) {
   });
 }
 
+// The question to GitHub runs beside the program, for 5 seconds at most: look again while it does.
+async function showUpdate(method = "GET", path = "update", body) {
+  const { version, new: newer, asking } = await api(method, path, body);
+  const number = element("bdi", "", version);
+  document.getElementById("version").replaceChildren(" · النسخة ", number);
+  const section = document.getElementById("update");
+  section.hidden = !newer;
+  if (newer) {
+    document.getElementById("newer").textContent = `توجد نسخة جديدة (${newer.version})`;
+    document.getElementById("download").href = newer.url;
+  }
+  if (asking) setTimeout(showUpdate, 2000);
+}
+document.getElementById("later").onclick = () => showUpdate("POST", "update/later", {});
+showUpdate();
+
+showUnsaved();
 load("home").then(home => {
-  document.getElementById("next").textContent = home.next;
+  showStages(home);
+  const at = STAGES.findIndex(([page]) => page === home.next), isDone = home.stages[at].state === "done";
+  document.getElementById("where").textContent = home.stages.every(({ state }) => state === "done") ? "تمت كل المراحل" : `المرحلة ${at + 1} من ${STAGES.length}: ${STAGES[at][1]}`;
+  document.getElementById("next").textContent = home.sentence;
   for (const place of document.querySelectorAll("[data-count]"))
     place.textContent = home.counts[place.dataset.count];
   const go = document.getElementById("go");
-  go.href = home.page + ".html";
-  go.textContent = MENU.find(line => line[0] === home.page)?.[1] ?? "معلومات المؤسسة"; // the only one that is not in the menu
-  sign(go, home.page).hidden = false;
+  go.href = home.next + ".html";
+  go.textContent = (isDone ? "" : "واصل: ") + STAGES[at][1];
+  sign(go, home.next).hidden = false;
   if (home.week.length) document.getElementById("week").append(...picture(home.week));
   else document.getElementById("week").innerHTML = LOGO;
 });

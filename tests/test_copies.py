@@ -186,7 +186,7 @@ class Previous(Tiny, Web):
         super().setUp()
         self.by_hand()
         self.first = self.rows()
-        self.change("DELETE FROM sessions", "INSERT INTO school VALUES ('solver_seconds', '60')")
+        self.change("DELETE FROM sessions", "INSERT INTO school VALUES ('search_minutes', '10')")
         self.make(self.first)
         self.assertFalse(self.offered())  # there was none before
         days = {1: 3, 3: 1, 2: 2}
@@ -206,6 +206,18 @@ class Previous(Tiny, Web):
         self.refuses(409, copies.NO_PREVIOUS, "POST", "copies/previous", {})
         self.call("POST", "copies/restore?sure=1", {"file": db.copies()[0].name})
         self.assertEqual(self.rows(), self.second)
+
+    def test_the_order_comes_back_with_a_copy_only(self):
+        self.order("strict", [], {11: 2})
+        before = self.orders()
+        db.copy("day")
+        self.change("UPDATE lines SET count = 1 WHERE id = 11", "UPDATE orders SET mode = 'off'")
+        after = self.orders()
+        self.assertEqual(after[0][2:4], ("off", [{11: 1}]))
+        self.assertEqual(self.call("POST", "copies/previous?sure=1", {}), (200, {}))
+        self.assertEqual((self.rows(), self.orders()), (self.first, after))
+        self.assertEqual(self.call("POST", "copies/restore?sure=1", {"file": next(f.name for f in db.copies() if "-day" in f.name)}), (200, {}))
+        self.assertEqual((self.rows(), self.orders()), (self.second, before))
 
     def test_a_removed_line_comes_back_with_its_sessions(self):
         self.change("DELETE FROM sessions")

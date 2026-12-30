@@ -5,7 +5,7 @@ from collections import defaultdict
 from contextlib import closing
 
 from ecole import db, wording
-from ecole.check import SCHOOL_RULES, School, check, free_afternoons, uses_of_teachers
+from ecole.check import SCHOOL_RULES, School, free_afternoons, uses_of_teachers
 
 # The tables a page may read and change. The timetable is not here: it changes only under the rules of the solver.
 TABLES = ("school", "days", "kinds", "subjects", "sets", "rules", "levels", "lines", "shifts", "blocks",
@@ -49,15 +49,13 @@ FREED = {
 RULES_BROKEN = ("التوقيت يخالف قواعد المدرسة في {places}. الحل: انقل حصصا في صفحة «عرض وطباعة»، "
                 "أو أنشئ التوقيت من جديد.")
 
-NAMED = 4  # the home page names the groups up to this many
-
 NO_SCHOOL_NAME = "اسم المؤسسة فارغ. اكتبه ثم احفظ من جديد."
-SECONDS = range(10, 3601)
-NOT_SECONDS = f"المدة يجب أن تكون من {SECONDS[0]} إلى {SECONDS[-1]} ثانية."
+MINUTES = range(1, 121)  # without a better timetable: then the search ends
+NOT_MINUTES = f"المدة يجب أن تكون من {MINUTES[0]} إلى {MINUTES[-1]} دقيقة."
 LAST_HOMEROOM = "يجب أن يبقى نوع واحد على الأقل لكل أستاذ منه فوج واحد، لأنه يدرّس كل ما ليس له أستاذ خاص."
 
 KEEP_HARD = (f"«{db.HARD}» هي مجموعة الخانة «في الفترة الأولى» في صفحة المستويات، فلا يتغير اسمها ولا تحذف. "
-             "يمكنك أن تغيّر ما فيها، أو أن تجعل قاعدتها «ملغاة» في صفحة القواعد.")
+             "يمكنك أن تغيّر ما فيها، أو أن تجعل قاعدتها «ملغاة».")
 
 # Whether a line n is in the set of the hard sessions.
 IS_HARD = f"""EXISTS (SELECT 1 FROM members m JOIN sets s ON s.id = m.set_id
@@ -101,8 +99,10 @@ NOUNS = {
     "subjects": ("مادة واحدة", "مادتان", "مادة واحدة", "مادتين", "مواد", "مادة", "مادة"),
     "sessions": ("حصة واحدة", "حصتان", "حصة واحدة", "حصتين", "حصص", "حصة", "حصة"),
     "places": ("موضع واحد", "موضعان", "موضع واحد", "موضعين", "مواضع", "موضعا", "موضع"),
+    "rules": ("قاعدة واحدة", "قاعدتان", "قاعدة واحدة", "قاعدتين", "قواعد", "قاعدة", "قاعدة"),
     "days": ("يوم واحد", "يومان", "يوما واحدا", "يومين", "أيام", "يوما", "يوم"),
     "seconds": ("ثانية واحدة", "ثانيتان", "ثانية واحدة", "ثانيتين", "ثوان", "ثانية", "ثانية"),
+    "minutes": ("دقيقة واحدة", "دقيقتان", "دقيقة واحدة", "دقيقتين", "دقائق", "دقيقة", "دقيقة"),
 }
 
 
@@ -133,6 +133,13 @@ def counted(n, noun, after_in=False):
     return f"{n} {few if n == 0 or 3 <= rest <= 10 else many if rest > 10 else hundred}"
 
 
+def lasting(seconds, after_in=False):
+    """How long something takes: 10 دقائق، دقيقتان و5 ثوان."""
+    minutes, rest = divmod(round(seconds), 60)
+    return " و".join([counted(minutes, "minutes", after_in)] * (minutes > 0)
+                     + [counted(rest, "seconds", after_in)] * (rest > 0 or not minutes))
+
+
 def hours(minutes):
     """As on the sheets: 22 سا و30 د."""
     whole, rest = divmod(minutes, 60)
@@ -144,8 +151,6 @@ def answer(method, parts, body=None, sure=False):
 
     sure: the director said yes to the Question that the same call gave before."""
     with closing(db.connect()) as con, con:
-        if method == "GET" and parts == ["home"]:
-            return home(con)
         if method == "GET" and len(parts) == 2 and parts[0] == "list" and parts[1] in LISTS:
             return LISTS[parts[1]](con)
         table, *row_id = parts
@@ -301,8 +306,8 @@ def _refuse_values(table, values, ids):
         key, value = values.get("key", *ids), values.get("value")
         if key == "name" and value == "":
             raise Refused(409, NO_SCHOOL_NAME)
-        if key == "solver_seconds" and not (re.fullmatch("[0-9]{1,9}", str(value)) and int(value) in SECONDS):
-            raise Refused(409, NOT_SECONDS)
+        if key == "search_minutes" and not (re.fullmatch("[0-9]{1,9}", str(value)) and int(value) in MINUTES):
+            raise Refused(409, NOT_MINUTES)
     minutes, color = values.get("minutes"), str(values.get("color"))
     if table == "lines" and isinstance(minutes, int) and minutes % STEP:
         raise Refused(409, NOT_A_STEP)
@@ -321,21 +326,21 @@ def _first_word(values, ids):
         values["value"] = row["value"] if row else ""
 
 
-def _titles(con, rest, ids=()):
+def titles(con, rest, ids=()):
     """The groups with their level, in the order of the school: السنة الأولى أ."""
     return [row[0] for row in con.execute(f"""SELECT l.name || ' ' || g.name FROM groups g
         JOIN levels l ON l.id = g.level_id {rest} ORDER BY l.pos, g.id""", ids)]
 
 
 def _lost(con, table, ids):
-    groups = _titles(con, FREED[table][0], ids)
+    groups = titles(con, FREED[table][0], ids)
     return FREED[table][2].format(groups="، ".join(groups)) if groups else ""
 
 
 def _question(con, table, ids):
     """What to ask before the row is deleted, or None."""
     if table == "groups":
-        for name in _titles(con, "WHERE g.id = ?", ids):
+        for name in titles(con, "WHERE g.id = ?", ids):
             timetable = con.execute("SELECT 1 FROM sessions WHERE group_id = ?", ids).fetchone()
             return REMOVE_GROUP.format(name=name) + AND_TIMETABLE * bool(timetable)
     elif table == "lines":
@@ -503,7 +508,7 @@ def _groups(con):
 def _rooms(con):
     rows = _rows(con, "SELECT id, name FROM rooms ORDER BY id")
     for row in rows:
-        row["groups"] = _titles(con, FREED["rooms"][0], [row["id"]])
+        row["groups"] = titles(con, FREED["rooms"][0], [row["id"]])
     return {"rows": rows}
 
 
@@ -516,83 +521,9 @@ def _subjects(con):
 LISTS = {"teachers": _teachers, "groups": _groups, "rooms": _rooms, "subjects": _subjects}
 
 
-def home(con):
-    def one(sql):
-        return con.execute(sql).fetchone()[0]
-
-    school = dict(con.execute("SELECT key, value FROM school").fetchall())
-    counts = {table: one(f'SELECT count(*) FROM "{table}"') for table in ("teachers", "groups", "rooms")}
-    return {
-        "name": school.get("name", ""),
-        "year": school.get("year", ""),
-        "counts": {table: counted(n, table) for table, n in counts.items()},
-        **dict(zip(("next", "page"), _next(con, one, counts))),
-        "week": _week(con),
-    }
-
-
-def _week(con):
-    """The timetable of the first group, as a picture for the home page: for each day [{start, minutes, color}]."""
-    days = {}
-    for s in con.execute("""
-            SELECT s.day_id, s.start, s.minutes, j.color FROM sessions s JOIN days d ON d.id = s.day_id
-            JOIN lines n ON n.id = s.line_id JOIN subjects j ON j.id = n.subject_id
-            WHERE d.active AND s.group_id = (SELECT min(group_id) FROM sessions) ORDER BY d.pos, d.id, s.start"""):
-        days.setdefault(s["day_id"], []).append({"start": s["start"], "minutes": s["minutes"], "color": s["color"]})
-    return [*days.values()]
-
-
-def _next(con, one, counts):
-    """The one thing to do now, in the order of the work, and the page for it."""
-    if not one("SELECT count(*) FROM school WHERE key = 'name' AND value <> ''"):
-        return "اكتب اسم مدرستك. اضغط على «معلومات المؤسسة».", "school"
-    if not counts["groups"]:
-        return "لا توجد أفواج. اضغط على «الأفواج» وأضفها.", "groups"
-    if not counts["teachers"]:
-        return "لا يوجد أساتذة. اضغط على «الأساتذة» وأضفهم.", "teachers"
-    if not counts["rooms"]:
-        return "لا توجد حجرات. اضغط على «الحجرات» وأضفها.", "rooms"
-    # A group needs a teacher, and one for each type of teacher among its subjects.
-    no_teacher = _titles(con, """
-        WHERE NOT EXISTS (SELECT 1 FROM links WHERE group_id = g.id) OR l.has_timetable AND EXISTS (
-            SELECT 1 FROM lines n JOIN subjects s ON s.id = n.subject_id WHERE n.level_id = g.level_id
-            AND NOT EXISTS (SELECT 1 FROM links k WHERE k.group_id = g.id AND k.kind_id = s.kind_id))""")
-    missing = []
-    for groups, text in ((_titles(con, "WHERE g.room_id IS NULL"), "بدون حجرة"),
-                         (no_teacher, {1: "ينقصه أستاذ", 2: "ينقصهما أستاذ"}.get(len(no_teacher), "ينقصها أستاذ"))):
-        if groups:
-            names = f" ({'، '.join(groups)})" if len(groups) <= NAMED else ""
-            missing.append(f"{counted(len(groups), 'groups')} {text}{names}")
-    if missing:
-        return f"{'، و'.join(missing)}. اضغط على «توزيع الأساتذة والحجرات».", "links"
-    no_timetable = one("""
-        SELECT count(*) FROM groups g JOIN levels l ON l.id = g.level_id
-        WHERE l.has_timetable AND NOT EXISTS (SELECT 1 FROM sessions WHERE group_id = g.id)""")
-    if no_timetable:
-        return f"{counted(no_timetable, 'groups')} بدون توقيت. اضغط على «إنشاء التوقيت».", "generate"
-    broken = [b for b in check(con) if b.mode == "strict"]
-    if broken and only_school_rules(broken):
-        return rules_broken(broken), "sheets"
-    if broken:
-        return f"{_outdated(con, [b.group for b in broken])} لم يعد يوافق معلومات المدرسة. اضغط على «إنشاء التوقيت».", "generate"
-    return "التوقيت جاهز. اضغط على «عرض وطباعة».", "sheets"
-
-
 def only_school_rules(broken):
     return all(b.rule in SCHOOL_RULES for b in broken if b.mode == "strict")
 
 
 def rules_broken(broken):
     return RULES_BROKEN.format(places=counted(sum(b.mode == "strict" for b in broken), "places", after_in=True))
-
-
-def _outdated(con, broken):
-    """The timetable of which groups. broken: what the checker says: a group, two groups as "a + b", or none."""
-    names = {name for both in broken for name in both.split(" + ")}
-    groups = [row for row in con.execute("""SELECT l.name AS level, l.name || ' ' || g.name AS title FROM groups g
-                                            JOIN levels l ON l.id = g.level_id ORDER BY l.pos, g.id""")
-              if row["title"] in names]
-    if not groups:  # only a teacher
-        return "التوقيت"
-    shown = [g["title"] for g in groups] if len(groups) <= NAMED else dict.fromkeys(g["level"] for g in groups)
-    return f"توقيت {counted(len(groups), 'groups', len(groups) == 2)} ({'، '.join(shown)})"

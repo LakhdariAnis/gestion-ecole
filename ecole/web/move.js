@@ -30,7 +30,7 @@ function sessionOf(id) {
 function arm() {
   chosen = null;
   placeOf.clear();
-  const can = data.made && (list === "groups" || list === "teachers");
+  const can = data.made && !isBest && (list === "groups" || list === "teachers");
   const active = editing && can;
   document.body.classList.toggle("editing", active);
   place("edit").hidden = !can;

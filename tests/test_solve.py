@@ -257,6 +257,39 @@ class Solve(SolveCase):
         self.assertEqual(len(searches), 3)  # the early start, the rules, then the days
         self.assertEqual(self.broken(), {("not_next_day", "preferred"): cost})
 
+    def test_quiet_ends_the_search(self):
+        """Without a better timetable for so long, however long it has searched. It is proven only when it is."""
+        self.change("UPDATE kinds SET no_holes = 'preferred' WHERE id > 1", "UPDATE rules SET mode = 'preferred'")
+        data, real = solve.read(self.db), solve.Run.search
+        run = solve.Run(data, quiet=600)
+        run.timetable()
+        self.assertTrue(run.proven)
+        goals = []
+
+        def slow(run, m, seconds, use, fixed=False):  # as a big school: no search comes to its end
+            goals.append(seconds)
+            real(run, m, seconds, use, fixed)
+            solve.time.sleep(max(0, min(seconds, run.left())))
+            return solve.cp_model.FEASIBLE
+
+        with mock.patch.object(solve.Run, "search", slow), mock.patch.object(solve.Run, "left", lambda run: run.newest + run.quiet - solve.time.monotonic()):
+            run = solve.Run(data, quiet=1)
+            began = solve.time.monotonic()
+            run.timetable()
+        self.assertFalse(run.proven)
+        self.assertLess(solve.time.monotonic() - began, 10)
+        self.assertGreaterEqual(goals.count(0.5), 2)  # the rules, then the days of the teachers
+
+    def test_goes_on_from_a_timetable(self):
+        self.change("UPDATE kinds SET no_holes = 'preferred' WHERE id > 1")
+        data, found = solve.read(self.db), []
+        begin, _ = solve.Run(data, quiet=600).timetable()
+        run = solve.Run(data, quiet=600, begin=begin, report=lambda phase, best, **more: found.append((phase, more.get("sessions"))))
+        run.timetable()
+        self.assertEqual([phase for phase, _ in found], ["shared", "better"])  # nothing is better than the best
+        self.assertEqual(sorted(found[-1][1]), sorted(begin))
+        self.assertTrue(run.proven)
+
     def no_holes(self, **options):
         """Make a timetable with the rule; return what was reported: [(rules, minutes of empty time)]."""
         self.change("UPDATE kinds SET no_holes = 'preferred' WHERE id > 1")
@@ -658,11 +691,154 @@ class RuleRows(SolveCase):
         self.assertEqual(self.broken(), {})
 
 
+class Orders(SolveCase):
+    """The order in the week. Calc of Red has the lines A to D: 8 sessions, on 3 days of 4."""
+    def setUp(self):
+        super().setUp()
+        self.four_lines()
+
+    def fits(self, mode):
+        """One A is free, the other in the last box: nobody says which."""
+        return self.order(mode, ["day", "any", "next"], {self.D: 1, self.B: 2}, {self.C: 1}, {self.D: 1}, {self.C: 1, self.A: 1})
+
+    def too_long(self, mode):
+        """Four boxes on one day, and only three sessions of Calc fit there: one of each group is out."""
+        return self.order(mode, ["day"] * 3, {self.D: 1}, {self.C: 1}, {self.B: 1}, {self.A: 1})
+
+    def test_strict_preferred_off(self):
+        for mode in ("strict", "preferred"):
+            self.fits(mode)
+            for seed in (1, 2):
+                self.assertEqual(self.solve(seed=seed, threads=2), 0)
+                self.assertEqual(self.broken(), {})
+            self.change("DELETE FROM orders")
+        order = self.too_long("strict")
+        self.stops("impossible")
+        self.change(f"UPDATE orders SET mode = 'preferred' WHERE id = {order}")
+        self.assertEqual(self.solve(threads=2), 2)  # once for each session, not for all that it stands before
+        self.assertEqual(self.broken(), {("order", "preferred"): 2})
+        self.change(f"UPDATE orders SET mode = 'off' WHERE id = {order}")
+        self.assertEqual(self.solve(threads=2), 0)
+        self.assertEqual(self.broken(), {})
+
+    def test_subject_of_a_shared_teacher(self):
+        self.change("UPDATE lines SET count = 1 WHERE id = 104", "UPDATE lines SET label = 'First' WHERE id = 14",
+                    "INSERT INTO lines (id, level_id, subject_id, label, minutes, count) VALUES (99, 1, 4, 'Second', 50, 1)")
+        for mode in ("strict", "preferred"):
+            self.order(mode, ["any"], {14: 1}, {99: 1}, subject=GREEK)
+            self.assertEqual(self.solve(threads=2), 0)
+            self.assertEqual(self.broken(), {})
+            self.change("DELETE FROM orders")
+        order = self.order("strict", ["day"], {14: 1}, {99: 1}, subject=GREEK)  # Greek is once a day
+        self.stops("impossible")
+        self.change(f"UPDATE orders SET mode = 'preferred' WHERE id = {order}")
+        self.assertEqual(self.solve(threads=2), 2)
+        self.assertEqual(self.broken(), {("order", "preferred"): 2})
+
+    def test_with_rules_busy_times_and_another_level(self):
+        self.fits("strict")
+        self.change("INSERT INTO lines (id, level_id, subject_id, label, minutes, count) VALUES (98, 2, 2, 'Last', 50, 1)",
+                    "UPDATE lines SET count = 4 WHERE id = 22")
+        self.order("preferred", ["next"], {22: 4}, {98: 1}, level=2, subject=READ)
+        self.add("next", "strict", CALC, LATIN)
+        self.add("place", "preferred", READ, choice="last")
+        self.change("INSERT INTO busy (teacher_id, day_id, start, end, mode) VALUES (1, 1, 500, 550, 'strict'), (2, 2, 800, 850, 'preferred')")
+        self.assertEqual(self.solve(threads=2), 0)
+        self.assertEqual(self.broken(), {})
+
+    def test_locked_sessions(self):
+        for mode in ("strict", "preferred"):
+            self.order(mode, ["any", "any"], {self.A: 1}, {self.B: 2}, {self.C: 2})
+            with self.db:  # both B on the first day
+                self.db.executemany("INSERT INTO sessions (group_id, line_id, day_id, start, minutes, locked) VALUES (1, ?, 1, ?, 50, 1)",
+                                    [(self.B, 610), (self.B, 660)])
+            self.assertEqual(self.solve(threads=2), 0)
+            self.assertEqual(self.broken(), {})
+            self.assertEqual(self.one("SELECT count(*) FROM sessions WHERE locked AND line_id = 102 AND day_id = 1"), 2)
+            self.assertEqual(self.one("SELECT count(*) FROM sessions WHERE group_id = 1 AND line_id = 101 AND day_id = 1"), 1)
+            self.change("DELETE FROM orders", "DELETE FROM sessions")
+        # The last one of box 1 at the end of the week.
+        self.order("strict", ["any"], {self.A: 2}, {self.B: 2})
+        self.change("INSERT INTO sessions (group_id, line_id, day_id, start, minutes, locked) VALUES (1, 101, 3, 660, 50, 1)")
+        self.stops("impossible")
+
+    def test_few_sessions_move(self):
+        self.solve(threads=2)
+        for mode in ("strict", "preferred"):
+            order = self.fits(mode)
+            self.assertLess(self.again(threads=2), 18)  # of 36
+            self.assertEqual(self.broken(), {})
+            before = sorted(places(self.db))
+            self.assertEqual(self.again(threads=2), 0)
+            self.assertEqual(sorted(places(self.db)), before)
+            self.change(f"DELETE FROM orders WHERE id = {order}")
+            self.solve(threads=2, seed=3)
+
+    def test_without_an_order_the_model_is_the_same(self):
+        def model():
+            return str(solve.Shared(solve.School(solve.read(self.db))).m.proto)
+
+        before = model()
+        order = self.fits("off")
+        self.assertEqual(model(), before)
+        self.change(f"UPDATE orders SET mode = 'preferred' WHERE id = {order}")
+        self.assertEqual(model(), before)
+        self.change(f"UPDATE orders SET mode = 'strict' WHERE id = {order}")
+        self.assertNotEqual(model(), before)
+
+    def test_conditions_against_the_checker(self):
+        """Any week of a group: the model allows it exactly when the checker finds the order kept, at the same cost."""
+        self.change("UPDATE blocks SET period = 2 WHERE start IN (610, 910) AND day_id < 3", "DELETE FROM rules",
+                    "UPDATE subjects SET max_per_day = 4")
+        dice, seen = random.Random(1), Counter()
+        lines = [n for n, count in self.db.execute("SELECT id, count FROM lines WHERE level_id = 1") for _ in range(count)]
+        places = [(day, start) for day in (1, 2, 3) for start in EARLY]
+        for _ in range(150):
+            dice.shuffle(lines)
+            boxes = [Counter()]  # the week cut into boxes, with some free sessions
+            for line in lines:
+                if line > 100 and dice.random() < 0.8:
+                    if boxes[-1] and dice.random() < 0.5:
+                        boxes.append(Counter())
+                    boxes[-1][line] += 1
+            if not boxes[-1]:
+                continue
+            week, mode = list(lines), dice.choice(("strict", "preferred"))
+            if dice.random() < 0.5:
+                a, b = dice.sample(range(12), 2)
+                week[a], week[b] = week[b], week[a]
+            with self.db:
+                self.db.execute("DELETE FROM orders")
+                self.db.execute("DELETE FROM sessions")
+                self.db.executemany("INSERT INTO sessions (group_id, line_id, day_id, start, minutes) VALUES (1, ?, ?, ?, 50)",
+                                    [(line, *at) for line, at in zip(week, places, strict=True)])
+            self.order(mode, dice.choices(("any", "any", "any", "day", "next"), k=len(boxes) - 1), *boxes)
+            found = [b for b in check(self.db) if b.rule == "order"]
+            school, cost = solve.School(solve.read(self.db), early=dice.random() < 0.5, ordered=True), []
+            group = school.groups[0]
+            m, x = solve.group_model(school, group, cost=cost)
+            chosen = {(group.key(line), *at) for line, at in zip(week, places)}
+            for at, v in x.items():
+                m.add(v == (at in chosen))
+            m.minimize(solve.cp_model.LinearExpr.sum(cost))
+            solver = solve.cp_model.CpSolver()
+            solver.parameters.num_workers = 1
+            possible = solver.solve(m) == solve.cp_model.OPTIMAL
+            self.assertEqual(possible, mode == "preferred" or not found)
+            if possible:
+                self.assertEqual(solver.objective_value, len(found))
+            seen[mode, bool(found)] += 1
+        self.assertGreater(min(seen[mode, some] for mode in ("strict", "preferred") for some in (True, False)), 10, seen)
+
+
 class RealSchool(Case):
     SEEDS = (1, 2, 3)
 
     def test_three_seeds(self):
-        """The starting values, two threads, one search after the other. Prints seconds, empty time and memory."""
+        """The starting values without the orders, two threads, one search after the other. Prints seconds, empty time and memory.
+        With the orders 50 s are too short for these numbers: step 510 measured 4 broken and 4 h 45 after 171 s."""
+        with self.db:
+            self.db.execute("DELETE FROM orders")
         assign.assign(self.db, save=True)
         folder = solve.db.path().parent
         self.db.close()

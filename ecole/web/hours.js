@@ -1,12 +1,12 @@
-// The page المستويات والحجم الساعي. The lines of a level are a list of table.js; the rest of the page is here.
-// The address keeps the choice: hours.html#3 is the level with the id 3.
+// The page المستويات. The lines of a level are a list of table.js, its rules are in rules.js; the rest of the page is here.
+// The address keeps the choice: hours.html#3 is the level with the id 3, #3-rules its rules, #3-order its order in the week,
+// #rules the rules of the first level. The order is in order.js.
 "use strict";
-
-const place = id => document.getElementById(id);
 
 let page; // what GET hours gave: see page() in ecole/hours.py
 let chosen; // the id of the level on show
 let list; // the lines, see table.js
+let part = "hours"; // the part that is open. Only one is, so that the page is complete at 1366x768
 
 const current = () => page.levels.find(level => level.id === chosen);
 
@@ -14,20 +14,30 @@ function show() {
   place("levels").replaceChildren(...page.levels.map(level => {
     const button = element("button", "button", level.name);
     button.setAttribute("aria-pressed", level.id === chosen);
-    if (level.has_timetable) button.append(element("b", level.fits ? "fine" : "stop", level.fits ? "✓" : "!"));
+    if (level.has_timetable && (level.ready || !level.fits)) {
+      button.append(element("b", level.fits ? "fine" : "stop", level.fits ? "✓" : "!"));
+      button.title = level.fits ? "رأيت هذا المستوى" : "مجموع الحصص لا يساوي وقت الدراسة";
+    }
     button.onclick = () => choose(level.id);
     const item = document.createElement("li");
     item.append(button);
     return item;
   }));
-  const level = current();
+  const level = current(), next = nextLevel();
+  nextButton.textContent = next ? `هذا المستوى جاهز ← ${next.name}` : `التالي: ${STAGES[STAGE + 1][1]}`;
   place("level").hidden = !level;
   if (!level) return;
   if (document.activeElement !== place("title")) place("title").value = level.name;
   place("timed").checked = !!level.has_timetable;
   place("up").disabled = level === page.levels[0];
   place("down").disabled = level === page.levels.at(-1);
-  for (const id of ["totals", "slow", "lines"]) place(id).hidden = !level.has_timetable;
+  for (const section of document.querySelectorAll(".part")) {
+    const isOpen = section.dataset.part === part;
+    section.hidden = !level.has_timetable;
+    section.classList.toggle("open", isOpen);
+    section.querySelector("h2 button")?.setAttribute("aria-expanded", isOpen);
+  }
+  document.querySelector("[data-part=hours] .summary").textContent = level.summary;
   place("slow").textContent = level.slow ?? "";
   place("untimed").hidden = !!level.has_timetable;
 
@@ -39,19 +49,48 @@ function show() {
     if (!used) item.title = "لا يوجد فوج من هذا المستوى في هذا الدوام";
     return item;
   }));
-  const sources = page.levels.filter(other => other !== level && other.lines);
-  const old = source.value;
-  source.replaceChildren(...sources.map(({ id, name }) => new Option(name, id)));
-  if (sources.some(({ id }) => String(id) === old)) source.value = old;
-  copyTools.hidden = !sources.length;
+  place("copy").hidden = !sources().length;
+  showOrder();
+  showRules();
 }
+
+// The level after this one that he has not looked at yet, else the first of them.
+function nextLevel() {
+  const left = page.levels.filter(level => level.has_timetable && !level.ready && level.id !== chosen);
+  const at = page.levels.indexOf(current());
+  return left.find(level => page.levels.indexOf(level) > at) ?? left[0];
+}
+
+beforeNext = async () => {
+  const level = current(), next = nextLevel();
+  if (level) await look({ level: level.id });
+  if (!next) return true;
+  level.ready = 1;
+  part = "hours";
+  choose(next.id);
+  return false;
+};
 
 function choose(id) {
   chosen = id;
-  history.replaceState(null, "", "#" + id);
+  picked = null;
+  keepAddress();
   list.choose(chosen, page.rows);
   show();
+  for (const part of document.querySelectorAll(".part .scroll")) part.scrollTop = 0;
 }
+
+const keepAddress = () => history.replaceState(null, "", `#${chosen}${part === "hours" ? "" : "-" + part}`);
+const sources = () => page.levels.filter(other => other.id !== chosen && other.lines);
+
+for (const head of document.querySelectorAll(".head:has(button)"))
+  for (const item of head.querySelectorAll("h2 button, .summary"))
+    item.onclick = () => {
+      part = head.parentNode.dataset.part;
+      keepAddress();
+      show();
+      if (part === "order") act(() => {}); // a rule may have changed what it says
+    };
 
 // Do it, then show the page as it is now, also when it was refused.
 async function act(job) {
@@ -59,7 +98,7 @@ async function act(job) {
   try {
     done = await job();
   } finally {
-    page = await load("hours");
+    [page, ruleData] = await Promise.all([load("hours"), load("settings/rules")]);
     if (!current()) chosen = page.levels[0]?.id;
     list.choose(chosen, page.rows);
     show();
@@ -67,13 +106,14 @@ async function act(job) {
   return done;
 }
 
-const copyTools = element("label", "", "نسخ الحصص من");
-const source = document.createElement("select");
-const copyButton = element("button", "button", "نسخ");
-copyTools.append(source, copyButton);
-
-copyButton.onclick = async () => {
-  if (await act(() => api("POST", "hours/copy", { source: Number(source.value), target: chosen }))) say("تم النسخ");
+place("copy").onclick = async () => {
+  const from = document.createElement("select");
+  from.append(...sources().map(({ id, name }) => new Option(name, id)));
+  from.autofocus = true;
+  const label = element("label", "", "نسخ الحصص والترتيب والقواعد من");
+  label.append(from);
+  if (!await ask(`نسخ من مستوى آخر إلى ${current().name}`, "نسخ", "إلغاء", box("form", label))) return;
+  if (await act(() => api("POST", "hours/copy", { source: Number(from.value), target: chosen }))) say("تم النسخ");
 };
 
 const nameBox = place("title");
@@ -134,7 +174,7 @@ place("add").onclick = async () => {
   const like = document.createElement("select");
   like.append(...page.levels.map(({ id, name }) => new Option(name, id)));
   like.value = page.levels.findLast(level => level.has_timetable)?.id ?? page.levels[0]?.id;
-  for (const [text, box] of [["الاسم", name], ["نسخ الحصص والأوقات من", like]]) {
+  for (const [text, box] of [["الاسم", name], ["نسخ الحصص والأوقات والقواعد من", like]]) {
     const label = element("label", "", text);
     label.append(box);
     form.append(label);
@@ -148,14 +188,18 @@ place("add").onclick = async () => {
       problem.textContent = error.message; // the dialog hides the message at the bottom
       continue;
     }
+    ruleData = await load("settings/rules");
     choose(page.added);
     return say("تم الحفظ. أضف الآن أفواج هذا المستوى في صفحة «الأفواج».");
   }
 };
 
-load("hours").then(data => {
+Promise.all([load("hours"), load("settings/rules")]).then(([data, rules]) => {
   page = data;
-  const wanted = page.levels.find(level => String(level.id) === location.hash.slice(1));
+  ruleData = rules;
+  const [id] = location.hash.slice(1).split("-");
+  part = ["order", "rules"].find(name => location.hash.endsWith(name)) ?? part;
+  const wanted = page.levels.find(level => String(level.id) === id);
   const timed = page.levels.filter(level => level.has_timetable);
   // First the level that needs work.
   chosen = (wanted ?? timed.find(level => !level.fits) ?? timed[0] ?? page.levels[0])?.id;
@@ -166,7 +210,11 @@ load("hours").then(data => {
     rows: page.rows,
     addText: "إضافة حصة",
     filter: { field: "level_id" },
-    onData: data => { page = data; show(); },
+    onData: async data => {
+      page = data;
+      show();
+      await refreshRules(); // a line more or less: other rules act on this level
+    },
     // The length that this level has most often.
     start(rows) {
       const lengths = rows.map(row => row.minutes);
@@ -183,7 +231,8 @@ load("hours").then(data => {
       { title: "الحجم الساعي", text: row => row.hours, none: "" },
     ],
   });
-  place("lines").querySelector(".tools").append(copyTools);
+  document.querySelector("[data-part=hours] .head .tools").prepend(place("lines").querySelector(".tools .button"));
+  place("lines").querySelector(".tools").remove();
   if (chosen === undefined) return show();
   list.choose(chosen, page.rows);
   show();

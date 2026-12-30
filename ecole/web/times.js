@@ -200,7 +200,7 @@ function show() {
   place("messages").replaceChildren(...page.messages.map(sentence => {
     const link = element("a", "stop", sentence + " ");
     link.href = "links.html";
-    link.append(element("b", "", "افتح «توزيع الأساتذة والحجرات»"));
+    link.append(element("b", "", "افتح «التوزيع»"));
     const item = document.createElement("li");
     item.append(link);
     return item;
@@ -224,6 +224,7 @@ function choose(newLevel, newShift) {
   list?.querySelector("[aria-pressed=true]").focus(); // the button that he pressed is drawn again
 }
 
+beforeNext = async () => !refuseWrong();
 addEventListener("beforeunload", event => { if (wrong.size) event.preventDefault(); });
 
 // A list to tick, with "all" on top. chosen(): the ids that are ticked.
@@ -297,7 +298,7 @@ place("move").onclick = () => {
 
 load("times").then(data => {
   page = data;
-  const missing = !page.levels.length ? "لا يوجد أي مستوى. أضف المستويات أولا في صفحة «المستويات والحجم الساعي»."
+  const missing = !page.levels.length ? "لا يوجد أي مستوى. أضف المستويات أولا في صفحة «المستويات»."
     : !page.shifts.length ? "لا يوجد أي دوام. أضفه أولا في «الأيام والدوام»."
     : !page.days.length ? "لا يوجد أي يوم دراسة. اختر أيام الدراسة أولا في «الأيام والدوام»." : "";
   place("nothing").textContent = missing;

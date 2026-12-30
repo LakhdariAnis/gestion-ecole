@@ -6,6 +6,7 @@ import itertools
 import sys
 from collections import Counter, defaultdict
 from contextlib import closing
+from functools import lru_cache
 from typing import NamedTuple
 
 from ecole import db, wording
@@ -19,14 +20,14 @@ class Broken(NamedTuple):
     day: str = ""
     start: int | None = None  # minutes from midnight
     detail: str = ""
-    row: int | None = None  # id in the table rules; None: another rule
-    text: str = ""  # of a row: its sentence in Arabic
+    row: int | tuple | None = None  # id in the table rules, or ("order", id in the table orders); None: another rule
+    text: str = ""  # of a row: its sentence in Arabic; of an order: which session has to be where
     kind: int | None = None  # of a rule of a type of teacher: its id
 
 
 class Rule(NamedTuple):
-    """A row of the table rules, for one level. sprint/rules.md says what each type means."""
-    row: int
+    """A row of the table rules, for one level, or its order of a subject. sprint/rules.md says what each type means."""
+    row: int | tuple
     type: str
     mode: str
     a: frozenset  # ids of lines
@@ -38,11 +39,13 @@ class Rule(NamedTuple):
     first: frozenset  # 'place': the lines that may stand between a session of A and the beginning of the period
     last: frozenset  # the same for the end
     text: str = ""  # its sentence in Arabic
+    boxes: tuple = ()  # 'order': for each box {line: how many of its sessions}
+    arrows: tuple = ()  # from each box to the next: 'any', 'day', 'next'
 
 
 # Rules that the school chooses. All others say that the timetable does not fit the school at all.
 SCHOOL_RULES = {"max_per_day", "free_day", "free_afternoon", "busy", "together", "next", "not_same_day", "not_next_day",
-                "part", "place", "not_after", "days"}
+                "part", "place", "not_after", "days", "order"}
 TWO = {"together", "next", "not_same_day", "not_after"}  # types that do nothing without a session of B
 
 
@@ -90,10 +93,15 @@ class School:
                 [b for b in week[day] if b["period"] == n] for n in sorted({b["period"] for b in week[day]}))])
                 for day in self.days if day in week]
         self.rules = self._rules(rows, wording.of_school(con))
+        for o in wording.of_orders(con):
+            if o["mode"] != "off" and o["level_id"] in self.rules:
+                self.rules[o["level_id"]].append(Rule(
+                    ("order", o["id"]), "order", o["mode"], frozenset().union(*o["boxes"]), frozenset(), "", frozenset(),
+                    self.subjects[o["subject_id"]]["name"], "", frozenset(), frozenset(), o["sentence"], o["boxes"], o["arrows"]))
         self.study_days = {day for g in self.groups.values() if g["has_timetable"] for day in self.blocks[g["id"]]}
 
     def _rules(self, rows, sentences):
-        """{level: its rules}, without those that are off or do nothing there."""
+        """{level: its rows of the table rules}, without those that are off or do nothing there."""
         members, levels, days = defaultdict(list), defaultdict(set), defaultdict(set)
         for m in rows("SELECT * FROM members"):
             members[m["set_id"]].append(m)
@@ -200,18 +208,20 @@ def check_group(school, group, mine):
     rules = school.rules[group["level_id"]]
     week = _week(school, group, mine) if rules else ()
     for rule in rules:
-        for s in TYPES[rule.type](rule, week):
+        broken = (_order(school, rule, week) if rule.type == "order" else
+                  ((s, rule.text) for s in TYPES[rule.type](rule, week)))
+        for s, text in broken:
             line = lines[s["line_id"]]
             subject, detail = subjects[line["subject_id"]], line["label"] or subjects[line["subject_id"]]["name"]
             if rule.type in ("not_same_day", "not_next_day"):  # these two are about the sets, not about one session
                 detail = rule.name_a if rule.type == "not_same_day" or s["line_id"] in rule.a else rule.name_b
             found.append(Broken(rule.type, rule.mode, title, name_of(subject), names[s["day_id"]], s["start"], detail,
-                                rule.row, rule.text))
+                                rule.row, text))
     return found
 
 
 def kept(con, found):
-    """{id in the table rules: (kept, all)}, of the rules that are not off. found: what check() says."""
+    """{Rule.row: (kept, all)}, of the rules and orders that are not off. found: what check() says."""
     school, broken = School(con), Counter(b.row for b in found)
     every = Counter({r.row: 0 for rules in school.rules.values() for r in rules})
     for id, group in school.groups.items():
@@ -223,6 +233,8 @@ def kept(con, found):
                     every[r.row] += len(week)
                 elif r.type == "not_next_day":
                     every[r.row] += (len(week) - 1) * (1 + bool(r.b)) if week else 0
+                elif r.type == "order":  # the free sessions do not count
+                    every[r.row] += sum(min(lines[n], sum(box.get(n, 0) for box in r.boxes)) for n in r.a)
                 else:
                     every[r.row] += sum(lines[n] for n in (r.b if r.type in TWO else r.a))
     return {row: (n - broken[row], n) for row, n in every.items()}
@@ -321,6 +333,92 @@ def _on_days(rule, week):
 
 TYPES = {"together": _together, "next": _next, "not_same_day": _not_same_day, "not_next_day": _not_next_day,
          "part": _part, "place": _place, "not_after": _not_after, "days": _on_days}
+
+
+def _in_order(rule, week):
+    """The sessions that the order speaks about: (session, day, period, number in the period)."""
+    return [(s, d, (d, p), i) for d, day in enumerate(week) for p, some in enumerate(day) for i, s in enumerate(some)
+            if s["line_id"] in rule.a]
+
+
+def out_of_order(rule, week):
+    """How many sessions are not in their place, in a week where none is missing."""
+    placed = _best_order(rule, _in_order(rule, week))
+    return sum(sum(box.values()) for box in rule.boxes) - sum(before is None for *_, before in placed)
+
+
+def _order(school, rule, week):
+    """The order in the week. (session, why) for each session that is not in its place."""
+    flat = _in_order(rule, week)
+    placed = _best_order(rule, flat)
+    found = [(n, (rule.arrows[box - 1], n, before)) for n, box, before in placed if before is not None]
+    for line in rule.a:
+        mine = [n for n, (s, *_) in enumerate(flat) if s["line_id"] == line]
+        out = [n for n in mine if n not in {n for n, *_ in placed}]
+        # Without a session too few, the others are free. The earlier one is right, so the last ones are not.
+        free = max(0, len(mine) - sum(box.get(line, 0) for box in rule.boxes))
+        found += [(n, _why_out(rule, flat, placed, n)) for n in out[free:]]
+
+    def name(n):
+        line = school.lines[flat[n][0]["line_id"]]
+        return line["label"] or school.subjects[line["subject_id"]]["name"]
+
+    def text(why, n, other):
+        s = flat[other][0]
+        return wording.OUT_OF_ORDER[why].format(
+            name=name(n), other=name(other), time=f"يوم {school.names[s['day_id']]} على {s['start'] // 60}:{s['start'] % 60:02}")
+
+    return [(flat[n][0], text(*why) if why else rule.text) for n, why in sorted(found, key=lambda one: one[0])]
+
+
+def _holds(arrow, flat, before, after):
+    """Whether the arrow holds from the last session of a box to the first one of the next."""
+    (_, day, period, i), (_, day2, period2, i2) = flat[before], flat[after]
+    return arrow == "any" or arrow == "day" and day == day2 or arrow == "next" and period == period2 and i2 == i + 1
+
+
+def _best_order(rule, flat):
+    """The week cut into the boxes so that the most sessions are in their place: (session, box, None) for each of them.
+    In the place of None, when the arrow to this session does not hold: the session that it comes from."""
+    boxes, arrows = rule.boxes, ("any", *rule.arrows, "any")  # arrows[k]: from the box before k to k
+
+    @lru_cache(None)
+    def best(n, box, used, before, last):
+        """From session n on: (how many are right, the sessions in the boxes). used: the lines of those that this box has.
+        before, last: the last session of the box before and of this one, None also when no arrow asks for it."""
+        if n == len(flat):
+            return 0, ()
+        ways, line = [], flat[n][0]["line_id"]
+        if used.count(line) < boxes[box].get(line, 0):
+            wrong = None if used or before is None or _holds(arrows[box], flat, before, n) else before
+            right, rest = best(n + 1, box, tuple(sorted(used + (line,))), None, n if arrows[box + 1] != "any" else None)
+            ways.append((right + (wrong is None), ((n, box, wrong),) + rest))
+        if box < len(boxes) - 1:
+            ways.append(best(n, box + 1, (), last, None))
+        ways.append(best(n + 1, box, used, before, last))
+        return max(ways, key=lambda way: way[0])  # of equal ones the first: the earlier session is right
+
+    return best(0, 0, (), None, None)[1]
+
+
+def _why_out(rule, flat, placed, n):
+    """Why this session is in no box: (key of wording.OUT_OF_ORDER, session, other session), or None."""
+    line = flat[n][0]["line_id"]
+    mine = [k for k, box in enumerate(rule.boxes) if box.get(line, 0) > sum(
+        b == k and flat[m][0]["line_id"] == line for m, b, _ in placed)]
+    for k in mine:
+        later, earlier = [m for m, b, _ in placed if b < k and m > n], [m for m, b, _ in placed if b > k and m < n]
+        if later:
+            return "after", n, later[-1]
+        if earlier:
+            return "before", n, earlier[0]
+    for k in mine:  # it would only make an arrow wrong
+        before, after = [m for m, b, _ in placed if b == k - 1], [m for m, b, _ in placed if b == k + 1]
+        if before and not _holds(rule.arrows[k - 1], flat, before[-1], n):
+            return rule.arrows[k - 1], n, before[-1]
+        if after and not _holds(rule.arrows[k], flat, n, after[0]):
+            return rule.arrows[k], after[0], n
+    return None
 
 
 def check_teacher(school, teacher, work):
@@ -432,7 +530,7 @@ def main():
         time = "" if b.start is None else f"{b.start // 60}:{b.start % 60:02}"
         print(" | ".join([b.mode, b.rule, b.group, b.teacher, b.day, time, b.detail]))
     for row, (n, every) in counts.items():
-        print(f"rule {row}: kept {n} of {every}")
+        print(f"{'order' if isinstance(row, tuple) else 'rule'} {row[1] if isinstance(row, tuple) else row}: kept {n} of {every}")
     print(f"{sum(b.mode == 'strict' for b in found)} strict, {sum(b.mode == 'preferred' for b in found)} preferred")
     print(f"{sum(minutes for _, minutes in empty)} minutes of empty time between the sessions of {len(empty)} teachers")
     return any(b.mode == "strict" for b in found)

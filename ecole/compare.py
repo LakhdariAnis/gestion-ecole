@@ -54,7 +54,7 @@ def snapshot(answer):
     """What a saved table keeps, from the answer of ecole/sheets.py."""
     found = {kind: {_key(kind, item): _content(item["sheet"]) for head in answer["lists"][kind] for item in head["items"]}
              for kind in KINDS}
-    found["school"] = {key: value for key, value in answer["school"].items() if key != "solver_seconds"}
+    found["school"] = {key: value for key, value in answer["school"].items() if key != "search_minutes"}
     return found
 
 

@@ -8,7 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qsl, quote, unquote, urlsplit
 
-from ecole import absent, api, busy, compare, copies, db, excel, exchange, hours, links, moves, pdf, saved, settings, teachers_file, times
+from ecole import absent, api, busy, compare, copies, db, excel, exchange, hours, links, moves, pdf, saved, settings, sheets, stages, teachers_file, times, update
 from ecole.generate import Generator
 
 HOST = "127.0.0.1"
@@ -16,6 +16,7 @@ WEB = Path(__file__).resolve().parent / "web"
 # Not from mimetypes: on Windows it reads the registry, where .js is often wrong.
 TYPES = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
          ".js": "text/javascript; charset=utf-8", ".webp": "image/webp"}
+OLD = {"rules.html": "/hours.html#rules", "sets.html": "/hours.html#rules"}  # pages of before version 0.6.0
 MAX_BODY = 1_000_000
 EXCEL = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 BROKEN = "حدث خلل غير متوقع. أغلق البرنامج وافتحه من جديد."
@@ -63,7 +64,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.command == "GET" and file:
             return self.reply(200, file.read_bytes(), TYPES[file.suffix])
         self.send_response(302)  # an old or mistyped address leads home
-        self.send_header("Location", "/")
+        self.send_header("Location", OLD.get("/".join(parts), "/"))
         self.send_header("Content-Length", "0")
         self.end_headers()
 
@@ -89,6 +90,8 @@ class Handler(BaseHTTPRequestHandler):
                     return 200, copies.open_file(self.file(copies), sure)
                 return 200, copies.answer(self.command, parts[1:], self.body() if self.command == "POST" else None, sure)
             body = self.body() if self.command in ("POST", "PUT") else None
+            if parts[0] == "update":
+                return 200, update.answer(self.command, parts[1:])
             if parts[0] == "distribution":
                 return 200, links.answer(self.command, parts[1:], body)
             if self.command == "GET" and parts[0] == "absent":
@@ -104,6 +107,8 @@ class Handler(BaseHTTPRequestHandler):
                 return 200, teachers_file.save(body)
             if parts[0] == "busy-times":
                 return 200, busy.answer(self.command, parts[1:], body)
+            if parts[0] in ("home", "stages"):
+                return 200, stages.answer(self.command, parts, body)
             if parts[0] == "hours":
                 return 200, hours.answer(self.command, parts[1:], body, sure)
             if parts[0] == "times":
@@ -125,6 +130,8 @@ class Handler(BaseHTTPRequestHandler):
                         and self.server.generator.running()):
                     raise api.Refused(409, settings.BUSY)
                 return 200, exchange.answer(self.command, parts[1:], body, self.server.generator)
+            if (self.command, parts) == ("GET", ["generate", "best"]):
+                return 200, sheets.best(self.server.generator)
             if parts[0] == "generate":
                 return 200, self.server.generator.answer(self.command, parts[1:], body, sure)
             return 200, api.answer(self.command, parts, body, sure)

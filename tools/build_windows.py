@@ -91,6 +91,12 @@ def add_runtime(temp, python):
     shutil.copyfile(parts / "msvcp140.dll_amd64", python / "msvcp140.dll")
 
 
+def add_program(folder, version):
+    shutil.copytree(ROOT / "ecole", folder / "ecole", ignore=NOT_NEEDED)
+    # For the program itself: pyproject.toml is not in the zip.
+    (folder / "ecole" / "version.txt").write_text(version, encoding="utf-8")
+
+
 def add_guide(temp, file):
     """The page guide.html of the program, as one sheet to print."""
     from ecole import pdf
@@ -124,7 +130,7 @@ def main():
         add_python(temp, python)
         add_packages(temp, python)
         add_runtime(temp, python)
-        shutil.copytree(ROOT / "ecole", folder / "ecole", ignore=NOT_NEEDED)
+        add_program(folder, version)
         add_guide(temp, folder / GUIDE)
         missing = "".join(f"^&#{ord(letter)};" for letter in MISSING)
         (folder / START).write_text(BAT.replace("MISSING", missing), encoding="ascii", newline="\r\n")

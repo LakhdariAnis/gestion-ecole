@@ -1,7 +1,7 @@
--- Schema version 16. Times are minutes from midnight. A mode is 'strict', 'preferred' or 'off'.
+-- Schema version 19. Times are minutes from midnight. A mode is 'strict', 'preferred' or 'off'.
 -- A foreign key without ON DELETE refuses to delete a row that is in use.
 
--- The texts of the printed sheets, and solver_seconds: the longest time of the solver.
+-- The texts of the printed sheets, and search_minutes: so many without a better timetable end the search.
 CREATE TABLE school (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -274,3 +274,89 @@ WHEN NEW.all_levels AND EXISTS (SELECT 1 FROM rule_levels WHERE rule_id = OLD.id
 BEGIN
     SELECT RAISE(ABORT, 'the rule still has levels or days');
 END;
+
+-- The order in the week of one subject in one level: "Order in the week" in sprint/rules.md.
+CREATE TABLE orders (
+    id INTEGER PRIMARY KEY,
+    level_id INTEGER NOT NULL REFERENCES levels (id) ON DELETE CASCADE,
+    subject_id INTEGER NOT NULL REFERENCES subjects (id) ON DELETE CASCADE,
+    mode TEXT NOT NULL CHECK (mode IN ('strict', 'preferred', 'off')),
+    UNIQUE (level_id, subject_id)
+) STRICT;
+
+-- arrow: to the next box: any time later, the same day, or directly after. The one of the last box says nothing.
+CREATE TABLE boxes (
+    id INTEGER PRIMARY KEY,
+    order_id INTEGER NOT NULL REFERENCES orders (id) ON DELETE CASCADE,
+    number INTEGER NOT NULL,
+    arrow TEXT NOT NULL DEFAULT 'any' CHECK (arrow IN ('any', 'day', 'next')),
+    UNIQUE (order_id, number)
+) STRICT;
+
+-- How many sessions of a line are in a box. The others of the line are free.
+CREATE TABLE cards (
+    box_id INTEGER NOT NULL REFERENCES boxes (id) ON DELETE CASCADE,
+    line_id INTEGER NOT NULL REFERENCES lines (id) ON DELETE CASCADE,
+    count INTEGER NOT NULL CHECK (count > 0),
+    PRIMARY KEY (box_id, line_id)
+) STRICT;
+
+CREATE TRIGGER cards_insert BEFORE INSERT ON cards
+WHEN NOT EXISTS (
+    SELECT 1 FROM lines n JOIN orders o USING (level_id, subject_id) JOIN boxes b ON b.order_id = o.id
+    WHERE n.id = NEW.line_id AND b.id = NEW.box_id
+      AND NEW.count + (SELECT coalesce(sum(count), 0) FROM cards WHERE line_id = n.id) <= n.count
+)
+BEGIN
+    SELECT RAISE(ABORT, 'more cards than sessions');
+END;
+
+CREATE TRIGGER cards_update BEFORE UPDATE ON cards
+WHEN NEW.box_id <> OLD.box_id OR NEW.line_id <> OLD.line_id
+  OR NEW.count - OLD.count + (SELECT sum(count) FROM cards WHERE line_id = OLD.line_id) > (SELECT count FROM lines WHERE id = OLD.line_id)
+BEGIN
+    SELECT RAISE(ABORT, 'more cards than sessions');
+END;
+
+-- What the order loses when the lines change. Less sessions of a line: first the free ones go, then those of the last boxes.
+CREATE TRIGGER lines_moved AFTER UPDATE OF level_id, subject_id ON lines
+WHEN NEW.level_id IS NOT OLD.level_id OR NEW.subject_id <> OLD.subject_id
+BEGIN
+    DELETE FROM cards WHERE line_id = NEW.id;
+END;
+
+CREATE TRIGGER lines_fewer AFTER UPDATE OF count ON lines
+WHEN NEW.count < OLD.count
+BEGIN
+    DELETE FROM cards WHERE line_id = NEW.id AND NEW.count <= (
+        SELECT coalesce(sum(c.count), 0) FROM cards c JOIN boxes b ON b.id = c.box_id
+        WHERE c.line_id = NEW.id AND b.number < (SELECT number FROM boxes WHERE id = cards.box_id));
+    UPDATE cards SET count = count - ((SELECT sum(count) FROM cards WHERE line_id = NEW.id) - NEW.count)
+    WHERE line_id = NEW.id AND NEW.count < (SELECT sum(count) FROM cards WHERE line_id = NEW.id)
+      AND box_id = (SELECT b.id FROM boxes b JOIN cards c ON c.box_id = b.id WHERE c.line_id = NEW.id ORDER BY b.number DESC LIMIT 1);
+END;
+
+-- A box without cards goes, and an order without boxes.
+CREATE TRIGGER cards_delete AFTER DELETE ON cards
+WHEN NOT EXISTS (SELECT 1 FROM cards WHERE box_id = OLD.box_id)
+BEGIN
+    DELETE FROM boxes WHERE id = OLD.box_id;
+END;
+
+-- The numbers close up, in two steps because each number is there once. He never said more about the two neighbours.
+CREATE TRIGGER boxes_delete AFTER DELETE ON boxes
+BEGIN
+    UPDATE boxes SET arrow = 'any' WHERE order_id = OLD.order_id AND number = OLD.number - 1;
+    UPDATE boxes SET number = -number WHERE order_id = OLD.order_id AND number > OLD.number;
+    UPDATE boxes SET number = -number - 1 WHERE order_id = OLD.order_id AND number < 0;
+    DELETE FROM orders WHERE id = OLD.order_id AND NOT EXISTS (SELECT 1 FROM boxes WHERE order_id = OLD.order_id);
+END;
+
+-- What the director has looked at on the way to the timetable, see ecole/stages.py: the stages, and the levels of the stage hours.
+CREATE TABLE looked (
+    stage TEXT PRIMARY KEY
+) STRICT;
+
+CREATE TABLE ready_levels (
+    level_id INTEGER PRIMARY KEY REFERENCES levels (id) ON DELETE CASCADE
+) STRICT;

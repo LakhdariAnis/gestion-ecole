@@ -7,25 +7,34 @@
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="style.css">
 </head>
-<body class="list">
+<body class="list kinds">
 <header>
-<h1>القواعد</h1>
-<nav class="tabs"><a href="rules.html">القواعد</a><a href="kinds.html" aria-current="page">أنواع الأساتذة</a><a href="sets.html">مجموعات الحصص</a></nav>
+<h1>الأساتذة</h1>
+<nav class="tabs"><a href="teachers.html">الأساتذة</a><a href="kinds.html" aria-current="page">أنواع الأساتذة</a></nav>
 <button class="button reset" data-reset="rules">العودة إلى القيم الأصلية</button>
 </header>
+<p class="explain"><b>يوم راحة:</b> يوم في الأسبوع بلا حصص. <b>مساء فارغ:</b> مساء في الأسبوع بلا حصص. <b>بلا وقت فارغ:</b> ساعات موزعة على الأيام، وحصص متتالية.<br>
+<b>إجبارية:</b> لا يخالفها البرنامج أبدا. <b>مفضلة:</b> يحاول احترامها، ويخبرك إذا لم يستطع. <b>ملغاة:</b> كأنها غير موجودة.</p>
 <main></main>
 <script src="app.js"></script>
 <script src="table.js"></script>
 <script>
+const MODES = [{ id: "strict", name: "إجبارية" }, { id: "preferred", name: "مفضلة" }, { id: "off", name: "ملغاة" }];
 load("settings/kinds").then(({ rows }) => showList({
   table: "kinds",
   source: "settings/kinds",
   rows,
   addText: "إضافة نوع",
+  start: () => ({ free_day: "off", free_afternoon: "off", no_holes: "preferred" }),
   columns: [
     { title: "النوع", field: "name" },
     { title: "لكل أستاذ", field: "homeroom", options: [{ id: 0, name: "عدة أفواج" }, { id: 1, name: "فوج واحد" }] },
     { title: "يدرّس", text: row => row.subjects, none: "لا شيء. اختر مواده في صفحة المواد" },
+    // A teacher with one group works every day, the others have a whole day.
+    { title: "يوم راحة", field: "free_day", options: MODES, when: row => !row.homeroom },
+    { title: "مساء فارغ", field: "free_afternoon", options: MODES, when: row => row.homeroom },
+    // Never strict: the school has breaks.
+    { title: "بلا وقت فارغ", field: "no_holes", options: MODES.slice(1), when: row => !row.homeroom },
     { title: "الأساتذة", text: row => row.teachers, none: "لا يوجد" },
   ],
 }));

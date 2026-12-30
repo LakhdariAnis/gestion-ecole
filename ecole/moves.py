@@ -164,6 +164,10 @@ def _judge(school, group):
         teachers = {school.teacher(group, s) for s in moved} - {None}
         broken, waits = look(after, teachers)
         new = list((Counter(broken) - before).keys())
+        # Which sessions an order names depends on all others: new is one that moved, or one more than before.
+        now, was = (Counter(b.row for b in some if b.rule == "order") for some in (broken, before.elements()))
+        there = {(school.names[day], start) for day, start in to.values()}
+        new = [b for b in new if b.rule != "order" or (b.day, b.start) in there or now[b.row] > was[b.row]]
         new.sort(key=lambda b: (b.rule not in NEVER, b.mode != "strict"))
         never = any(b.rule in NEVER for b in new)
         strict = any(b.mode == "strict" for b in new)

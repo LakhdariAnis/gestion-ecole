@@ -1,4 +1,4 @@
-from ecole import db, saved, settings
+from ecole import compare, db, saved, settings
 from tests import test_copies
 from tests.test_check import Tiny
 from tests.test_server import Web
@@ -59,6 +59,16 @@ class Saved(Tiny, Web):
         self.assertIn("Red B", sentence)
         self.assertIn("Music Blue A", sentence)
         self.assertEqual(self.rows()[0], [r for r in self.a_rows[0] if r[0] != 2 and r[1] != 23])
+
+    def test_the_order_in_the_week_is_no_part_of_a_table(self):
+        self.change("INSERT INTO lines (id, level_id, subject_id, label, minutes, count) VALUES (31, 1, 1, 'Tables', 50, 1)")
+        self.order("strict", ["any"], {31: 1}, {11: 2})
+        orders = self.orders()
+        self.assertEqual(self.open_(self.a), saved.OPENED.format(name="A"))
+        self.assertEqual((self.rows(), self.orders()), (self.a_rows, orders))
+        self.assertFalse(self.listed()["unsaved"])
+        self.assertEqual(self.call("GET", f"saved/{self.a}/compare"), (200, {"sentence": compare.SAME.format(name="A")}))
+        self.assertNotEqual(self.call("GET", f"saved/{self.b}/compare")[1].get("groups", []), [])
 
     def test_names(self):
         self.refuses(409, "هذا الاسم موجود من قبل. اكتب اسما آخر.", "POST", "saved", {"name": " A "})

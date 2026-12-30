@@ -105,6 +105,41 @@ class Moves(Tiny, Web):
         self.change("UPDATE rules SET mode = 'off' WHERE type = 'next'")
         self.assertEqual(self.places(music)[3, 500]["grade"], "good")
 
+    def oral_first(self, mode):
+        """In Blue, Oral on day 1 at 610 comes before the 4 Read. Returns the id of its session."""
+        self.change("INSERT INTO lines (id, level_id, subject_id, label, minutes, count) VALUES (29, 2, 2, 'Oral', 50, 1)",
+                    "UPDATE lines SET count = 4 WHERE id = 22", "UPDATE sessions SET line_id = 29 WHERE line_id = 22 AND day_id = 1 AND start = 610")
+        self.order(mode, ["any"], {29: 1}, {22: 4}, level=2, subject=2)
+        self.assertEqual(check(self.db), [])
+        return self.id(3, 1, 610)
+
+    def test_against_the_order_in_the_week(self):
+        oral = self.oral_first("strict")
+        self.assertEqual(self.places(oral)[1, 550]["grade"], "good")
+        place = self.places(oral)[2, 500]
+        rule = "القاعدة: حصة «Oral» تأتي قبل حصة «Read» (يوم Uno على 10:10) في ترتيب الأسبوع."
+        self.assertEqual((place["grade"], place["force"], place["reasons"]), ("no", True, [rule]))
+        before = self.rows()
+        self.assertEqual(self.call("POST", "moves", self.body(oral, 2, 500)), (409, {"question": moves.FORCE.format(reasons=rule)}))
+        self.assertEqual(self.rows(), before)
+        self.change("UPDATE orders SET mode = 'preferred'")
+        place = self.places(oral)[2, 500]
+        self.assertEqual((place["grade"], place["force"], place["reasons"]), ("warning", False, [rule]))
+        self.change("UPDATE orders SET mode = 'off'")
+        self.assertEqual(self.places(oral)[2, 500]["grade"], "good")
+
+    def test_an_order_that_is_broken_already(self):
+        oral = self.oral_first("strict")
+        self.assertEqual(self.call("POST", "moves?sure=1", self.body(oral, 2, 500))[0], 200)
+        self.assertEqual([(b.rule, b.detail, b.day, b.start) for b in check(self.db)], [("order", "Oral", "Due", 500)])
+        sheets = self.call("GET", "sheets")[1]
+        self.assertEqual((sheets["problem"], [b["session"] for b in sheets["broken"]]), (None, [oral]))
+        self.assertEqual(self.places(self.id(3, 1, 610))[1, 550]["grade"], "good")  # the Read that the sentence names
+        self.assertEqual(self.places(oral)[2, 550]["grade"], "no")  # still at a wrong place
+        self.assertEqual(self.places(oral)[1, 610]["grade"], "good")  # back
+        self.assertEqual(self.call("POST", "moves/undo", {})[0], 200)
+        self.assertEqual(check(self.db), [])
+
     def test_busy_time_is_forced_after_a_question(self):
         music = self.id(1, 3, 660)
         self.change(f"DELETE FROM rules WHERE id = {PLACE}",
@@ -248,6 +283,7 @@ class RealSchool(Case):
 
     def test_every_move_of_three_groups(self):
         with self.db:  # rules that the timetable was not made for: many are broken
+            self.db.execute("DELETE FROM orders")  # which session an order names depends on all others: it has its own tests
             self.db.executemany("INSERT INTO rules (type, mode, subject_a, subject_b, choice) VALUES (?, ?, ?, ?, ?)", [
                 ("together", "strict", 1, 2, ""), ("next", "preferred", 1, 2, ""), ("not_same_day", "preferred", 2, 3, ""),
                 ("not_next_day", "preferred", 3, None, ""), ("part", "strict", 2, None, "first"),

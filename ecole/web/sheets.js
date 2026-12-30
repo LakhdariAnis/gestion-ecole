@@ -5,6 +5,10 @@
 
 const place = id => document.getElementById(id);
 
+// sheets.html?best: the best timetable so far of a search that goes on. Only to look at and to print.
+const isBest = location.search === "?best";
+const SOURCE = isBest ? "generate/best" : "sheets";
+
 let data; // what GET sheets gave: see answer() in ecole/sheets.py
 let list = "groups", at = 0;
 let compared = null; // the id of a saved table: the sessions that changed since then have a thick border on the screen
@@ -295,7 +299,7 @@ function showChanged() {
 
 // The sheets as they are now, after the saved tables changed.
 async function reload() {
-  data = await load("sheets");
+  data = await load(SOURCE);
   if (data.made) show();
 }
 place("print").onclick = () => print();
@@ -361,9 +365,47 @@ place("excel").onclick = () => {
     ". هو للقراءة والطباعة فقط: ما تغيره فيه لا يرجع إلى البرنامج.");
 };
 
+// Asks where the search is. The sheets stay as he sees them until he wants the better ones.
+async function watch() {
+  let state = { running: true };
+  try {
+    state = await load("generate");
+  } finally {
+    if (state.running) setTimeout(watch, 2000);
+  }
+  const better = place("better");
+  if (state.running) {
+    better.hidden = !state.quality || state.number === data.number;
+    better.textContent = "يوجد توقيت أفضل: اعرضه";
+    better.onclick = () => location.reload(); // the address keeps the sheet that he looks at
+    return;
+  }
+  // It ended by itself, or in another window.
+  const saved = state.made && !state.cancelled && !state.found.length;
+  place("best-line").textContent = saved ? "انتهى البحث، وحُفظ أفضل توقيت." : "توقف البحث، ولم يُحفظ هذا التوقيت.";
+  place("enough").hidden = true;
+  better.hidden = false;
+  better.textContent = saved ? "عرض التوقيت المحفوظ" : "العودة إلى «إنشاء التوقيت»";
+  better.onclick = () => { location.href = saved ? `sheets.html${location.hash}` : "generate.html"; };
+}
+
+place("enough").onclick = async () => {
+  place("enough").disabled = true;
+  const state = await api("POST", "generate/enough", {});
+  // Not saved: إنشاء التوقيت says why.
+  location.href = state.made && !state.found.length ? `sheets.html${location.hash}` : "generate.html";
+};
+
 function start(answer) {
+  if (answer.over) return location.replace("sheets.html");
   data = answer;
   const { problem, made } = data;
+  if (isBest) {
+    place("best").hidden = false;
+    // PDF and Excel are made from the saved timetable, and saved tables are compared with it.
+    for (const id of ["saved", "pdf", "excel"]) place(id).hidden = true;
+    watch();
+  }
   place("problem").hidden = !problem;
   if (problem) place("problem").append(problem + " ", element("b", "", "افتح الصفحة"));
   place("side").classList.toggle("nothing", !made);
@@ -386,4 +428,4 @@ if (inFile) {
     call.send();
     start(JSON.parse(call.responseText));
   });
-} else load("sheets").then(start);
+} else load(SOURCE).then(start);

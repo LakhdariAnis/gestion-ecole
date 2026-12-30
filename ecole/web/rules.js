@@ -1,4 +1,5 @@
-// The page القواعد: each rule is a sentence with three choices, saved at once. A window adds or changes a rule of the sessions.
+// The rules of the level on show, on the page المستويات: each is a sentence with three choices, saved at once.
+// A window adds or changes a rule. The page itself is in hours.js, the window of a set in sets.js.
 "use strict";
 
 const place = id => document.getElementById(id);
@@ -26,30 +27,74 @@ const TYPES = {
   days: { name: "حصص في أيام تختارها", drawing: "·· ·أ ··", fill: ["كل حصة من", "a", "تأتي في أحد الأيام المختارة"] },
 };
 
-let page; // what GET settings/rules gave: see rules() in ecole/settings.py
+let ruleData; // what GET settings/rules gave: see rules() in ecole/settings.py
 
-// changed: the id of a rule of the sessions to show
-async function refresh(changed) {
-  page = await load("settings/rules");
-  const part = (title, table) => {
-    const list = element("ul", "", "");
-    list.append(...page.rules.filter(rule => rule.table === table).map(line));
-    if (!list.children.length) list.append(element("li", "none", "لا توجد. اضغط على «إضافة قاعدة»."));
-    return [element("h2", "", title), list];
-  };
-  place("rules").replaceChildren(...part("قواعد الحصص", "rules"), ...part("قواعد الأساتذة", "kinds"));
-  const at = page.rules.findIndex(rule => rule.table === "rules" && rule.id === changed);
-  if (at < 0) return;
-  const made = place("rules").querySelectorAll("li")[at];
+const inLevel = () => ruleData.rules.filter(rule => rule.on.includes(chosen));
+
+function showRules() {
+  const rules = inLevel();
+  place("rules").replaceChildren(...rules.map(line));
+  if (!rules.length) place("rules").append(element("li", "none", "لا توجد. اضغط على «إضافة قاعدة»."));
+  document.querySelector("[data-part=rules] .summary").textContent = ruleData.levels.find(({ id }) => id === chosen)?.summary ?? "";
+}
+
+async function refreshRules() {
+  ruleData = await load("settings/rules");
+  showRules();
+}
+
+// After a change: the rule where he sees it, or the levels where it is now.
+async function showSaved(id, text) {
+  await refreshRules();
+  const at = inLevel().findIndex(rule => rule.id === id);
+  if (at < 0) {
+    const { on } = ruleData.rules.find(rule => rule.id === id);
+    return say(`${text}. هذه القاعدة الآن في: ${levelNames(on)}.`);
+  }
+  const made = place("rules").children[at];
   made.classList.add("new");
   made.scrollIntoView({ block: "nearest" });
   made.querySelector(".end .button").focus({ preventScroll: true });
+  say(text);
 }
 
-// A sentence, with the names in it easy to find.
-function written(text, className) {
+const levelNames = ids => page.levels.filter(({ id }) => ids.includes(id)).map(({ name }) => name).join("، ");
+
+// "here": only the level on show, "all": all these levels, null: he said no.
+async function askWhere(question, levels) {
+  let answer = null;
+  const choices = box("where", ...[["here", "هذا المستوى فقط", [chosen]], ["all", "كل المستويات", levels]].map(([value, name, ids]) => {
+    const button = element("button", "button", "");
+    button.append(element("b", "", name), element("span", "", levelNames(ids)));
+    button.onclick = () => {
+      answer = value;
+      button.closest("dialog").close("yes");
+    };
+    return button;
+  }));
+  await ask(question, "نعم", "إلغاء", choices);
+  return answer;
+}
+
+// A rule that acts on other levels too asks first.
+const whereOf = (rule, question) => rule.acts.length > 1 ? askWhere(question, rule.acts) : "all";
+
+// A sentence, with the names in it easy to find. sets: {name: id} of the names that open the window of the set.
+function written(text, className, sets = {}) {
   const made = element("span", className, "");
-  made.append(...text.split(/(«[^»]*»)/).map((part, i) => i % 2 ? element("b", "", part) : part));
+  made.append(...text.split(/(«[^»]*»)/).map((part, i) => {
+    if (i % 2 === 0) return part;
+    const id = sets[part.slice(1, -1)];
+    if (!id) return element("b", "", part);
+    const button = element("button", "set-name", part);
+    button.title = "ما في هذه المجموعة";
+    button.onclick = async () => {
+      if (!await changeSet(id)) return;
+      await act(() => {});
+      say("تم الحفظ");
+    };
+    return button;
+  }));
   return made;
 }
 
@@ -60,39 +105,49 @@ function line(rule) {
   choices.setAttribute("role", "group");
   choices.setAttribute("aria-label", rule.sentence);
   for (const [mode, name] of MODES) {
-    if (!rule.modes.includes(mode)) continue;
     const button = element("button", "button", name);
     button.setAttribute("aria-pressed", mode === rule.mode);
     button.onclick = async () => {
-      await save(rule.table, { [rule.field]: mode }, rule.id);
-      for (const other of choices.children) other.setAttribute("aria-pressed", other === button);
-      made.dataset.mode = mode;
+      if (mode === rule.mode) return;
+      const where = await whereOf(rule, `«${name}»: هذه القاعدة لعدة مستويات. أين تغيّرها؟\n${rule.sentence}`);
+      if (!where) return;
+      if (where === "here") { // a rule of its own now, at the end of the list
+        const { id } = await api("POST", "settings/rule-here", { id: rule.id, level: chosen, mode });
+        return showSaved(id, "تم الحفظ");
+      }
+      await save("rules", { mode }, rule.id);
+      await refreshRules();
+      place("rules").children[inLevel().findIndex(({ id }) => id === rule.id)]?.querySelector("[aria-pressed=true]").focus({ preventScroll: true });
       say("تم الحفظ");
     };
     choices.append(button);
   }
   const end = element("span", "end", "");
-  if (rule.about) {
-    const edit = sign(element("button", "button", "تعديل"), "edit");
-    edit.onclick = async () => {
-      const saved = await change(rule.about);
-      if (!saved) return;
-      await refresh(saved.id);
-      say("تم الحفظ");
-    };
-    const button = element("button", "button remove", "حذف");
-    button.onclick = () => drop(rule);
-    for (const each of [edit, button]) each.setAttribute("aria-label", `${each.textContent}: ${rule.sentence}`);
-    end.append(edit, button);
-  }
-  made.append(written(rule.sentence, "sentence"), choices, end);
+  const edit = sign(element("button", "button", "تعديل"), "edit");
+  edit.onclick = async () => {
+    const where = await whereOf(rule, `هذه القاعدة لعدة مستويات. أين تغيّرها؟\n${rule.sentence}`);
+    const saved = where && await changeRule(rule.about, where === "here");
+    if (saved) await showSaved(saved.id, "تم الحفظ");
+  };
+  const button = element("button", "button remove", "حذف");
+  button.onclick = () => drop(rule);
+  for (const each of [edit, button]) each.setAttribute("aria-label", `${each.textContent}: ${rule.sentence}`);
+  end.append(edit, button);
+  const sets = Object.fromEntries(ruleData.sets.filter(({ id }) => id === rule.about.set_a || id === rule.about.set_b).map(({ id, name }) => [name, id]));
+  const sentence = written(rule.sentence, "sentence", sets);
+  if (!rule.acts.length) sentence.append(element("small", "", "لا توجد الآن حصص لهذه القاعدة، فلا تغيّر شيئا."));
+  made.append(sentence, choices, end);
   return made;
 }
 
 async function drop(rule) {
-  if (!await remove(rule.table, rule.id)) return;
-  await refresh();
-  place("add").focus({ preventScroll: true });
+  const where = await whereOf(rule, `حذف القاعدة: ${rule.sentence}؟ هي لعدة مستويات. أين تحذفها؟`);
+  if (!where) return;
+  if (where === "here") await api("POST", "settings/rule-here", { id: rule.id, level: chosen, mode: null });
+  else if (rule.acts.length > 1) await api("DELETE", `rules/${rule.id}?sure=1`); // he said yes already
+  else if (!await remove("rules", rule.id)) return;
+  await refreshRules();
+  place("add-rule").focus({ preventScroll: true });
   say("تم الحذف");
 }
 
@@ -134,19 +189,47 @@ function chooser(name, options) {
   return made;
 }
 
-// The sets and the subjects, for one box of the sentence. Its value: "set 3" or "subject 9".
-function sessions(name, side, about, isOptional) {
+// The sets and the subjects, for one box of the sentence: {made, select, fill}. Its value: "set 3" or "subject 9".
+// The last choice makes a new set. A button beside a chosen set opens its window. onChange: after a window changed the sets.
+function sessions(name, side, about, isOptional, onChange) {
   const group = (label, kind, rows) => {
     const made = document.createElement("optgroup");
     made.label = label;
     made.append(...rows.map(row => new Option(row.name, `${kind} ${row.id}`)));
     return made;
   };
-  const made = chooser(name, [new Option(isOptional ? "(لا شيء)" : "اختر", ""),
-    group("مجموعات الحصص", "set", page.sets), group("المواد", "subject", page.subjects)]);
+  const select = chooser(name, []);
+  const open = sign(element("button", "button contents", ""), "edit");
+  open.title = "ما في هذه المجموعة";
+  open.setAttribute("aria-label", open.title);
+  let last = "";
+  const keep = () => {
+    last = select.value;
+    open.hidden = !last.startsWith("set ");
+  };
+  const fill = value => {
+    select.replaceChildren(new Option(isOptional ? "(لا شيء)" : "اختر", ""),
+      group("مجموعات الحصص", "set", ruleData.sets), group("المواد", "subject", ruleData.subjects), new Option("+ مجموعة جديدة", "new"));
+    select.value = value;
+    if (select.selectedIndex < 0) select.value = ""; // the set is removed
+    keep();
+  };
+  const show = async id => {
+    const saved = await changeSet(id);
+    if (!saved) return;
+    if (saved.id !== id) last = saved.isRemoved ? "" : `set ${saved.id}`;
+    await onChange(() => fill(last));
+  };
+  select.onchange = event => {
+    if (select.value !== "new") return keep();
+    event.stopPropagation(); // nothing is chosen yet
+    select.value = last;
+    show(null);
+  };
+  open.onclick = () => show(Number(last.split(" ")[1]));
   const kind = ["set", "subject"].find(kind => about[`${kind}_${side}`]);
-  if (kind) made.value = `${kind} ${about[`${kind}_${side}`]}`;
-  return made;
+  fill(kind ? `${kind} ${about[`${kind}_${side}`]}` : "");
+  return { made: box("sessions-of", select, open), select, refill: () => fill(last) };
 }
 
 function ticks(title, rows, chosen) {
@@ -162,16 +245,26 @@ function ticks(title, rows, chosen) {
 }
 
 // The second window. about: a rule as settings/rules gives it, or only a type. Gives back what was saved, null: nothing,
-// or "other": he wants another type.
-async function change(about) {
-  const type = TYPES[about.type], boxes = {};
+// or "other": he wants another type. isHere: only for the level on show, the other levels keep the rule as it is.
+async function changeRule(about, isHere) {
+  const type = TYPES[about.type], boxes = {}, ofSets = [];
   const form = element("div", "form rule", "");
   const fill = element("div", "fill", "");
   for (const part of type.fill) {
     const side = part.replace("?", "");
     if (side === "choice") boxes.choice = chooser("المكان", type.choices.map(([value, name]) => new Option(name, value)));
-    else if (side === "a" || side === "b") boxes[side] = sessions(boxes.a || boxes.b ? "الحصص الأخرى" : "الحصص", side, about, side !== part);
-    else {
+    else if (side === "a" || side === "b") {
+      const made = sessions(boxes.a || boxes.b ? "الحصص الأخرى" : "الحصص", side, about, side !== part, async refill => {
+        ruleData = await load("settings/rules");
+        for (const other of ofSets) other.refill();
+        refill();
+        update();
+      });
+      ofSets.push(made);
+      boxes[side] = made.select;
+      fill.append(made.made);
+      continue;
+    } else {
       fill.append(element("span", "", part));
       continue;
     }
@@ -179,11 +272,11 @@ async function change(about) {
   }
   if (boxes.choice && about.choice) boxes.choice.value = about.choice;
   fill.querySelector("select").autofocus = true;
-  const days = about.type === "days" && ticks("الأيام", page.days, about.days ?? []);
-  const levels = ticks("المستويات", page.levels, about.levels ?? page.levels.map(({ id }) => id));
+  const days = about.type === "days" && ticks("الأيام", ruleData.days, about.days ?? []);
+  const levels = ticks("المستويات", ruleData.levels, about.levels ?? [chosen]);
   const result = element("div", "result", "");
   result.setAttribute("role", "status");
-  form.append(fill, ...(days ? [days.made] : []), levels.made, result);
+  form.append(fill, ...(days ? [days.made] : []), isHere ? element("p", "", `في ${current().name} فقط. لا يتغير شيء في المستويات الأخرى.`) : levels.made, result);
   let isOther = false;
   if (!about.id) {
     const other = element("button", "button other", "نوع آخر من القواعد");
@@ -195,7 +288,8 @@ async function change(about) {
   }
 
   const values = () => {
-    const body = { id: about.id ?? null, type: about.type, choice: boxes.choice?.value ?? "", days: days ? days.ids() : [], levels: levels.ids() };
+    const body = { id: about.id ?? null, type: about.type, choice: boxes.choice?.value ?? "", days: days ? days.ids() : [], levels: isHere ? [chosen] : levels.ids() };
+    if (isHere) body.only = chosen;
     for (const side of ["a", "b"]) {
       const [kind, id] = boxes[side]?.value.split(" ") ?? [];
       if (id) body[`${kind}_${side}`] = Number(id);
@@ -240,23 +334,20 @@ async function change(about) {
   return isOther ? "other" : null;
 }
 
-place("add").onclick = async () => {
+place("add-rule").onclick = async () => {
   let saved = "other";
   while (saved === "other") {
     const type = await chooseType();
-    saved = type && await change({ type });
+    saved = type && await changeRule({ type });
   }
-  if (!saved) return;
-  await refresh(saved.id);
-  say("تمت الإضافة");
+  if (saved) await showSaved(saved.id, "تمت الإضافة");
 };
 // The server asks first, with the rules that are missing.
 place("inspector").onclick = async () => {
   const done = await api("POST", "settings/inspector", {});
   if (!done) return;
   if (!done.added) return say("كل قواعد السيد المفتش موجودة من قبل.");
-  await refresh();
+  await act(() => {}); // the box «في الفترة الأولى» of some sessions changed too
   say("تمت الإضافة. يحترمها البرنامج عندما تنشئ التوقيت من جديد.");
 };
-sign(place("add"), "add");
-refresh();
+sign(place("add-rule"), "add");

@@ -177,7 +177,7 @@ async function exchangeTeachers(first, saved) {
     if (!dialog.open) return;
     if (state.running) {
       lines(["plain", `جار تصحيح التوقيت: ${state.seconds}. المدة القصوى للبحث: ${state.limit}.`],
-        ...(state.full ? [["fine", "يوجد توقيت كامل. نبحث الآن عن توقيت أحسن."]] : []));
+        ...(state.full ? [["fine", "يوجد توقيت كامل. نبحث الآن عن توقيت أفضل."]] : []));
       buttonsFor({ canStop: state.full });
       timer = setTimeout(() => call(async () => follow(await load("exchange"))), 1000);
       return;

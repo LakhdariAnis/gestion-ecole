@@ -6,7 +6,7 @@ import unittest
 from contextlib import closing
 from unittest import mock
 
-from ecole import db
+from ecole import db, wording
 
 YEARS = ["السنة الأولى", "السنة الثانية", "السنة الثالثة", "السنة الرابعة", "السنة الخامسة"]
 MINUTES = [21 * 60, 21 * 60, 21 * 60, 22 * 60 + 30, 22 * 60 + 30]
@@ -48,8 +48,38 @@ class Case(unittest.TestCase):
             self.db.execute(sql)
         self.db.executemany("INSERT INTO members (set_id, line_id) VALUES (1, ?)", [(line,) for line in sorted(hard)])
 
+    def before_stages(self):
+        """The tables of version 17."""
+        for name in ("looked", "ready_levels"):
+            self.db.execute(f"DROP TABLE {name}")
+
+    def before_orders(self):
+        """The tables of version 16."""
+        self.before_stages()
+        for name in ("lines_moved", "lines_fewer"):
+            self.db.execute(f"DROP TRIGGER {name}")
+        for name in ("cards", "boxes", "orders"):
+            self.db.execute(f"DROP TABLE {name}")
+
+    def order(self, mode, arrows, *boxes, level=1, subject=1):
+        """An order in the week, in the place of the one that is there. boxes: for each {line: how many of its sessions}. Returns its id."""
+        with self.db:
+            self.db.execute("DELETE FROM orders WHERE level_id = ? AND subject_id = ?", (level, subject))
+            id, = self.db.execute("INSERT INTO orders (level_id, subject_id, mode) VALUES (?, ?, ?) RETURNING id",
+                                  (level, subject, mode)).fetchone()
+            for number, (box, arrow) in enumerate(zip(boxes, [*arrows, "any"], strict=True), 1):
+                of, = self.db.execute("INSERT INTO boxes (order_id, number, arrow) VALUES (?, ?, ?) RETURNING id",
+                                      (id, number, arrow)).fetchone()
+                self.db.executemany("INSERT INTO cards VALUES (?, ?, ?)", [(of, line, n) for line, n in box.items()])
+        return id
+
+    def orders(self):
+        """(level, subject, mode, boxes, arrows) of each."""
+        return [(o["level_id"], o["subject_id"], o["mode"], list(o["boxes"]), list(o["arrows"])) for o in wording.of_orders(self.db)]
+
     def old_rules(self):
         """The rules in the columns of version 15 too, as until then."""
+        self.before_orders()
         self.before_inspector()
         for sql in (
             "ALTER TABLE subjects ADD COLUMN edge TEXT NOT NULL DEFAULT 'off' CHECK (edge IN ('strict', 'preferred', 'off'))",
@@ -149,7 +179,26 @@ class Seed(Case):
         self.assertGreater(min(b - a for a, b in zip(greys, greys[1:])), 7)
 
 
+    def test_the_order_that_is_there(self):
+        """How many cards are in boxes, and what stays free, because no source says it."""
+        free = {1: {"إملاء": 1, "محفوظات": 2}, 2: {"قراءة": 2, "محفوظات": 2}, 3: {"محفوظات": 1},
+                4: {"محفوظات": 1, "مطالعة": 1}, 5: {"محفوظات": 1, "مطالعة": 1}}
+        orders = wording.of_orders(self.db)
+        self.assertEqual({(o["level_id"], o["subject_id"], o["mode"]) for o in orders}, {(level, 1, "preferred") for level in free})
+        for o in orders:
+            self.assertEqual(set(o["arrows"]), {"any"})
+            left = {n["label"]: n["count"] - sum(box.get(n["id"], 0) for box in o["boxes"]) for n in self.db.execute(
+                "SELECT * FROM lines WHERE level_id = ? AND subject_id = 1", [o["level_id"]])}
+            self.assertEqual({label: n for label, n in left.items() if n}, free[o["level_id"]])
+            self.assertEqual(self.one("SELECT label FROM lines WHERE id = ?", *o["boxes"][0]), "فهم المنطوق")
+
+
 class File(Case):
+    def setUp(self):
+        super().setUp()
+        with self.db:
+            self.db.execute("DELETE FROM orders")  # an old file has none, and gets none by itself
+
     def dump(self):
         return list(self.db.iterdump())
 
@@ -183,7 +232,7 @@ class File(Case):
         self.db.execute("ALTER TABLE kinds DROP COLUMN no_holes")
         self.db.execute("DROP TRIGGER sessions_delete")
         self.db.execute("DROP TABLE moves")
-        self.db.execute("DELETE FROM school WHERE key IN ('solver_seconds', 'director')")
+        self.db.execute("DELETE FROM school WHERE key IN ('search_minutes', 'director')")
         self.db.commit()
         self.db.execute("PRAGMA user_version = 1")
         lines = self.one("SELECT count(*) FROM lines")
@@ -197,7 +246,8 @@ class File(Case):
             self.assertEqual(list(con.iterdump()), old)
         self.assertEqual(self.one("PRAGMA user_version"), db.VERSION)
         self.assertEqual(self.one("SELECT count(*) FROM lines"), lines)
-        self.assertEqual(self.one("SELECT value FROM school WHERE key = 'solver_seconds'"), "60")
+        self.assertEqual(self.one("SELECT count(*) FROM school WHERE key = 'solver_seconds'"), 0)
+        self.assertEqual(self.one("SELECT value FROM school WHERE key = 'search_minutes'"), "10")
         self.assertEqual(self.one("SELECT value FROM school WHERE key = 'director'"), "")
         self.assertEqual(self.one("SELECT count(*) FROM kinds WHERE words <> ''"), 4)
         self.assertEqual(self.one("SELECT group_concat(id) FROM kinds WHERE free_afternoon = 'preferred'"), "1")
@@ -212,6 +262,47 @@ class File(Case):
         self.assertEqual(self.one("""SELECT count(*) FROM members JOIN lines n ON n.id = line_id JOIN sets s ON s.id = set_id
                                      WHERE s.name = ? AND n.subject_id = 2 AND minutes < 60""", db.HARD), 0)
         self.assertEqual(self.one("SELECT group_concat(day_id) FROM rule_days"), "5")
+
+    def test_file_of_version_16_has_the_same_tables_and_no_order(self):
+        self.db.execute("""INSERT INTO sessions (group_id, line_id, day_id, start, minutes)
+                           SELECT g.id, n.id, 1, 480, n.minutes FROM groups g JOIN lines n USING (level_id)""")
+        # A school with a timetable has gone all the way.
+        self.db.executemany("INSERT INTO looked VALUES (?)", [(stage,) for stage in db.LOOKED])
+        self.db.execute("INSERT INTO ready_levels SELECT id FROM levels")
+        self.db.commit()
+        new = self.content()
+        self.before_orders()
+        self.db.commit()
+        self.db.execute("PRAGMA user_version = 16")
+        old = self.dump()
+        self.db.close()
+        self.db = self.open()
+        self.assertEqual(self.one("PRAGMA user_version"), db.VERSION)
+        self.assertEqual(self.content(), new)
+        self.assertEqual(self.orders(), [])
+        copy, = (db.path().parent / "copies").iterdir()
+        self.assertTrue(copy.name.endswith("-v16.db"))
+        with closing(sqlite3.connect(copy)) as con:
+            self.assertEqual(list(con.iterdump()), old)
+
+    def test_file_of_version_18_gets_the_minutes_of_a_search(self):
+        new = self.content()
+        self.db.execute("UPDATE school SET key = 'solver_seconds', value = '300' WHERE key = 'search_minutes'")
+        self.db.commit()
+        self.db.execute("PRAGMA user_version = 18")
+        self.db.close()
+        self.db = self.open()
+        self.assertEqual(self.one("SELECT group_concat(value) FROM school WHERE key IN ('solver_seconds', 'search_minutes')"), "10")
+        self.assertEqual(self.content(), new)
+
+    def test_file_of_version_17_without_a_timetable_begins_the_way(self):
+        self.db.execute("INSERT INTO looked VALUES ('rooms')")
+        self.before_stages()
+        self.db.commit()
+        self.db.execute("PRAGMA user_version = 17")
+        self.db.close()
+        self.db = self.open()
+        self.assertEqual((self.one("SELECT count(*) FROM looked"), self.one("SELECT count(*) FROM ready_levels")), (0, 0))
 
     def upgraded_from_14(self, *changes):
         """The school after these changes in version 0.4.0. Nothing else may differ, and there is a copy."""
@@ -478,6 +569,86 @@ class Checks(Case):
         self.refused(add, french, teacher)
         self.db.execute(add, (sport, teacher))
         self.refused(add, sport, teacher)  # one teacher per group and kind
+
+
+class Orders(Case):
+    """The table "When the lines change" of sprint/rules.md. The lines a (4 sessions), b and c (1) of one subject."""
+
+    def setUp(self):
+        super().setUp()
+        with self.db:
+            self.db.execute("DELETE FROM orders")
+        self.a, self.b, self.c = (self.db.execute("""INSERT INTO lines (level_id, subject_id, label, minutes, count)
+            VALUES (1, 1, ?, 45, ?) RETURNING id""", row).fetchone()[0] for row in (("a", 4), ("b", 1), ("c", 1)))
+
+    def test_refused(self):
+        self.order("strict", ["day"], {self.a: 1}, {self.a: 2, self.b: 1})
+        first, second = (row[0] for row in self.db.execute("SELECT id FROM boxes ORDER BY number"))
+        add = "INSERT INTO cards VALUES (?, ?, ?)"
+        self.refused(add, first, self.b, 1)  # its one session is in the second box
+        self.db.execute("UPDATE cards SET count = 3 WHERE line_id = ? AND box_id = ?", (self.a, second))
+        self.refused("UPDATE cards SET count = 4 WHERE line_id = ? AND box_id = ?", self.a, second)
+        self.refused("UPDATE cards SET count = 0 WHERE line_id = ? AND box_id = ?", self.a, second)
+        self.refused("UPDATE cards SET line_id = ? WHERE line_id = ?", self.c, self.b)
+        other_level = self.one("SELECT min(id) FROM lines WHERE level_id = 2 AND subject_id = 1")
+        other_subject = self.one("SELECT min(id) FROM lines WHERE level_id = 1 AND subject_id = 2")
+        for line in (other_level, other_subject, 9999):
+            self.refused(add, first, line, 1)
+        self.refused("INSERT INTO orders (level_id, subject_id, mode) VALUES (1, 1, 'off')")  # a second one
+        self.refused("INSERT INTO orders (level_id, subject_id, mode) VALUES (1, 2, 'maybe')")
+        self.refused("INSERT INTO boxes (order_id, number) SELECT id, 1 FROM orders")
+        self.refused("UPDATE boxes SET arrow = 'soon'")
+
+    def after(self, sql, *args):
+        self.db.execute(sql, args)
+        return [(boxes, arrows) for *_, boxes, arrows in self.orders()]
+
+    def test_other_count(self):
+        a, b, c = self.a, self.b, self.c
+        self.order("strict", ["day", "next", "next"], {a: 1, b: 1}, {a: 1}, {c: 1}, {a: 1})
+        fewer = "UPDATE lines SET count = ? WHERE id = ?"
+        whole = [([{a: 1, b: 1}, {a: 1}, {c: 1}, {a: 1}], ["day", "next", "next"])]
+        self.assertEqual(self.after(fewer, 5, a), whole)
+        self.assertEqual(self.after(fewer, 3, a), whole)  # the free ones go first
+        self.assertEqual(self.after(fewer, 2, a), [([{a: 1, b: 1}, {a: 1}, {c: 1}], ["day", "next"])])
+        self.assertEqual(self.after(fewer, 1, a), [([{a: 1, b: 1}, {c: 1}], ["any"])])  # the numbers close up
+        self.assertEqual(self.one("SELECT group_concat(number) FROM (SELECT number FROM boxes ORDER BY number)"), "1,2")
+
+    def test_many_sessions_less_at_once(self):
+        a, b = self.a, self.b
+        self.order("strict", ["day", "next"], {a: 2}, {b: 1}, {a: 2})
+        self.assertEqual(self.after("UPDATE lines SET count = 3 WHERE id = ?", a), [([{a: 2}, {b: 1}, {a: 1}], ["day", "next"])])
+        self.assertEqual(self.after("UPDATE lines SET count = 1 WHERE id = ?", a), [([{a: 1}, {b: 1}], ["day"])])
+
+    def test_name_and_length_change_nothing(self):
+        self.order("strict", ["day"], {self.a: 1}, {self.b: 1})
+        before = self.orders()
+        self.db.execute("UPDATE lines SET label = 'x', minutes = 30, level_id = 1, subject_id = 1 WHERE id = ?", (self.a,))
+        self.assertEqual(self.orders(), before)
+
+    def test_removed_line_or_another_subject(self):
+        for sql in ("DELETE FROM lines WHERE id = ?", "UPDATE lines SET subject_id = 2 WHERE id = ?", "UPDATE lines SET level_id = NULL WHERE id = ?"):
+            with self.subTest(sql):
+                self.db.commit()
+                self.order("strict", ["next", "next"], {self.a: 1}, {self.b: 1}, {self.c: 1})
+                self.db.execute("BEGIN")
+                self.assertEqual(self.after(sql, self.b), [([{self.a: 1}, {self.c: 1}], ["any"])])
+                self.assertEqual(self.after(sql, self.a), [([{self.c: 1}], [])])
+                self.assertEqual(self.after(sql, self.c), [])
+                self.assertEqual([self.one(f"SELECT count(*) FROM {table}") for table in ("orders", "boxes", "cards")], [0, 0, 0])
+                self.db.rollback()
+                with self.db:
+                    self.db.execute("DELETE FROM orders")
+                self.assertEqual(self.one("SELECT count(*) FROM cards"), 0)
+
+    def test_removed_level(self):
+        self.order("strict", ["next"], {self.a: 1}, {self.b: 1})
+        other = self.one("SELECT min(id) FROM lines WHERE level_id = 2 AND subject_id = 1")
+        self.order("off", [], {other: 1}, level=2)
+        self.db.execute("DELETE FROM groups WHERE level_id = 1")
+        self.db.execute("DELETE FROM levels WHERE id = 1")
+        self.assertEqual(self.orders(), [(2, 1, "off", [{other: 1}], [])])
+        self.assertEqual(self.one("SELECT count(*) FROM cards"), 1)
 
 
 class Deletes(Case):

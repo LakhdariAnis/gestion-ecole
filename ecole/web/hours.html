@@ -3,15 +3,14 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>المستويات والحجم الساعي</title>
+<title>المستويات</title>
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="style.css">
 </head>
 <body class="list hours">
 <header>
-<h1>المستويات والحجم الساعي</h1>
+<h1>المستويات</h1>
 <nav class="tabs"><a href="hours.html" aria-current="page">المستويات</a><a href="subjects.html">المواد</a></nav>
-<button class="button reset" data-reset="hours">العودة إلى القيم الأصلية</button>
 </header>
 <main>
 <nav class="levels" aria-label="المستويات">
@@ -22,20 +21,58 @@
 <div class="tools">
 <input id="title" aria-label="اسم المستوى" maxlength="80" autocomplete="off">
 <label><input type="checkbox" id="timed"> له توقيت أسبوعي</label>
+<button class="button" id="copy">نسخ من مستوى آخر</button>
 <span class="order">
-<button class="button" id="up" data-often>▲ تقديم</button>
-<button class="button" id="down" data-often>▼ تأخير</button>
+<button class="button" id="up" data-often title="تقديم المستوى" aria-label="تقديم المستوى">▲</button>
+<button class="button" id="down" data-often title="تأخير المستوى" aria-label="تأخير المستوى">▼</button>
 <button class="button remove" id="remove">حذف المستوى</button>
 </span>
 </div>
+<section class="part" data-part="hours">
+<div class="head">
+<h2><button aria-controls="body-hours">1. الحصص</button></h2>
+<p class="summary"></p>
+<div class="tools"><span class="all">لكل المستويات: <button class="button" data-reset="hours">العودة إلى القيم الأصلية</button></span></div>
+</div>
+<div class="body" id="body-hours">
 <ul class="totals" id="totals" aria-live="polite"></ul>
 <p class="slow" id="slow"></p>
 <div id="lines"></div>
+</div>
+</section>
+<section class="part" data-part="order">
+<div class="head">
+<h2><button aria-controls="body-order">2. الترتيب في الأسبوع</button></h2>
+<p class="summary"></p>
+<div class="tools"><div class="tools" id="order-tools"></div><button class="button" id="suggest">إضافة الترتيب المقترح</button></div>
+</div>
+<div class="body" id="body-order">
+<div class="types" id="order-subjects" role="group" aria-label="المادة"></div>
+<div class="scroll" id="order"></div>
+<div class="says"><div id="order-says" role="status"></div><p class="only">الأرقام ترتيب فقط، وليست أياما.</p></div>
+</div>
+</section>
+<section class="part" data-part="rules">
+<div class="head">
+<h2><button aria-controls="body-rules">3. قواعد أخرى</button></h2>
+<p class="summary"></p>
+<div class="tools"><button class="button" id="add-rule">إضافة قاعدة</button>
+<span class="all">لكل المستويات: <button class="button" id="inspector">إضافة قواعد السيد المفتش</button>
+<button class="button" data-reset="rules">العودة إلى القيم الأصلية</button></span></div>
+</div>
+<div class="body" id="body-rules">
+<p class="modes"><b>إجبارية:</b> لا يخالفها البرنامج أبدا. <b>مفضلة:</b> يحاول احترامها، ويخبرك إذا لم يستطع. <b>ملغاة:</b> كأنها غير موجودة.</p>
+<ul class="scroll" id="rules"></ul>
+</div>
+</section>
 <p class="empty" id="untimed">هذا المستوى بدون توقيت أسبوعي: له أفواج وأساتذة وحجرات فقط.</p>
 </section>
 </main>
 <script src="app.js"></script>
 <script src="table.js"></script>
+<script src="sets.js"></script>
+<script src="rules.js"></script>
+<script src="order.js"></script>
 <script src="hours.js"></script>
 </body>
 </html>

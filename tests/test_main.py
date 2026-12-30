@@ -12,6 +12,7 @@ class Start(Case):
         """What the director is told, or None. No browser opens."""
         with mock.patch.multiple(program, tell=mock.DEFAULT, show=mock.DEFAULT, **patches) as mocks, \
                 mock.patch.object(program.Server, "wait_until_unused"), \
+                mock.patch.object(program.update, "start"), \
                 mock.patch.multiple(sys, stdout=None, stderr=None):  # as with pythonw.exe
             code = program.main()
             sys.stderr.close()

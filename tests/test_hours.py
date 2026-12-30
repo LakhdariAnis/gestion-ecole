@@ -1,4 +1,4 @@
-from ecole import api, db, generate
+from ecole import api, db, generate, hours
 from ecole.check import check
 from tests.test_check import CALC, GREEK, LATIN, MUSIC, Tiny
 from tests.test_server import Web
@@ -25,7 +25,10 @@ class Hours(Tiny, Web):
         return [tuple(row) for row in self.db.execute("SELECT * FROM sessions ORDER BY id")]
 
     def home(self):
-        return self.call("GET", "home")[1]["next"]
+        return self.call("GET", "home")[1]["sentence"]
+
+    def outdated(self):
+        return next(s["sentence"] for s in self.call("GET", "stages")[1]["stages"] if s["stage"] == "generate")
 
     def test_total_against_every_shift(self):
         red = self.level(1)
@@ -72,12 +75,12 @@ class Hours(Tiny, Web):
         self.assertEqual(self.level(1)["total"], "6 سا و40 د")
         self.assertEqual(self.lines(2), others)
         self.assertEqual({b.group for b in check(self.db) if b.mode == "strict"}, {"Red A", "Red B"})
-        self.assertEqual(self.home(), "توقيت فوجين (Red A، Red B) لم يعد يوافق معلومات المدرسة. اضغط على «إنشاء التوقيت».")
+        self.assertEqual(self.outdated(), "توقيت فوجين (Red A، Red B) لم يعد يوافق معلومات المدرسة. الحل: أنشئ التوقيت من جديد.")
         self.refuses(404, api.GONE, "DELETE", "lines/11?sure=1")
 
         # Another line in its place, and a new timetable: nothing is left of the old one.
         self.call("POST", "lines", {"level_id": 1, "subject_id": CALC, "minutes": 50, "count": 4})
-        self.assertIn("توقيت فوجين", self.home())
+        self.assertIn("توقيت فوجين", self.outdated())
         from ecole.solve import Run
         data = generate.read(self.db)
         generate.save(self.db, data, Run(data).timetable()[0])
@@ -107,18 +110,61 @@ class Hours(Tiny, Web):
             self.change("""INSERT INTO links (group_id, kind_id, teacher_id)
                            SELECT (SELECT max(id) FROM groups), kind_id, teacher_id FROM links WHERE group_id = 1""")
             self.change("INSERT INTO sessions (group_id, line_id, day_id, start, minutes) SELECT max(id), 11, 1, 500, 50 FROM groups")
-        self.assertIn("توقيت 3 أفواج (Red C، Red D، Red E) لم يعد", self.home())
+        self.assertIn("توقيت 3 أفواج (Red C، Red D، Red E) لم يعد", self.outdated())
         self.change("UPDATE lines SET count = 5 WHERE id = 11")
-        self.assertIn("توقيت 5 أفواج (Red) لم يعد", self.home())
+        self.assertIn("توقيت 5 أفواج (Red) لم يعد", self.outdated())
         self.change("UPDATE lines SET count = 4 WHERE id = 21")
-        self.assertIn("توقيت 6 أفواج (Red، Blue) لم يعد", self.home())
+        self.assertIn("توقيت 6 أفواج (Red، Blue) لم يعد", self.outdated())
+
+    def arrange(self, *boxes, mode="strict", level=1, subject=CALC, sure=False):
+        body = {"level": level, "subject": subject, "mode": mode,
+                "boxes": [{"arrow": arrow, "lines": lines} for arrow, lines in boxes]}
+        return self.call("POST", "hours/boxes" + "?sure=1" * sure, body)
+
+    def test_an_order_is_saved_as_a_whole(self):
+        status, data = self.arrange(("day", [11, 11]), ("next", [11]))
+        self.assertEqual(status, 200)
+        order, = data["orders"]
+        self.assertEqual(order["boxes"], [{"arrow": "day", "lines": [11, 11]}, {"arrow": "any", "lines": [11]}])
+        self.assertEqual((order["mode"], order["now"], order["problems"]), ("strict", hours.NO_TIMETABLE, []))
+        self.assertEqual(self.orders(), [(1, CALC, "strict", [{11: 2}, {11: 1}], ["day"])])
+        self.assertEqual(self.page()["orders"], data["orders"])
+        self.arrange(("any", [11]), mode="off")
+        self.assertEqual((self.orders()[0][2:], self.page()["orders"][0]["now"]), (("off", [{11: 1}], []), hours.NOW_OFF))
+
+    def test_the_order_against_the_timetable(self):
+        self.by_hand()  # Calc: on each day, at most 2
+        self.assertEqual(self.arrange(("any", [11, 11, 11, 11]))[1]["orders"][0]["now"], hours.NOW_KEPT)
+        order, = self.arrange(("next", [11, 11, 11]), ("any", [11]))[1]["orders"]
+        self.assertEqual((order["isKept"], order["now"].startswith("التوقيت الحالي يخالفه في ")), (False, True))
+
+    def test_an_order_that_counting_proves_impossible(self):
+        order, = self.arrange(("day", [11]), ("day", [11]), ("any", [11]))[1]["orders"]  # 2 on a day at most
+        self.assertIn("(الخانات من 1 إلى 3)", order["problems"][0])
+        self.assertEqual(self.arrange(("day", [11]), ("day", [11]), ("any", [11]), mode="preferred")[1]["orders"][0]["problems"], [])
+
+    def test_an_order_is_removed_after_a_question(self):
+        self.arrange(("any", [11]))
+        data = self.asks("حذف ترتيب «Calc» في Red؟ تبقى الحصص، ويصبح البرنامج حرا في ترتيبها.", "POST", "hours/boxes",
+                         {"level": 1, "subject": CALC, "mode": "strict", "boxes": []})
+        self.assertEqual(data["orders"], [])
+        self.assertEqual(self.orders(), [])
+
+    def test_wrong_boxes(self):
+        self.arrange(("any", [11]))
+        for boxes, level in ((("any", [11] * 5),), 1), ((("any", [12]),), 1), ((("any", [21]),), 1), ((("any", [11]),), 99):
+            self.assertEqual(self.arrange(*boxes, level=level)[0], 409)
+        for boxes in (("soon", [11]),), (("any", []),), (("any", ["11"]),):
+            self.assertEqual(self.arrange(*boxes)[0], 400)
+        self.assertEqual(self.arrange(("any", [11]), mode="often")[0], 400)
+        self.assertEqual(self.orders(), [(1, CALC, "strict", [{11: 1}], [])])
 
     def test_copy_lines(self):
         self.by_hand()
         before = self.sessions()
         self.change("UPDATE lines SET label = 'Songs' WHERE id = 23")
         self.hard("strict", 23)
-        self.asks("نسخ حصص Blue إلى Red؟ تحذف الحصص الموجودة الآن في Red." + STAYS, "POST", "hours/copy", {"source": 2, "target": 1})
+        self.asks("نسخ الحصص والترتيب والقواعد من Blue إلى Red؟ تحذف الحصص الموجودة الآن في Red مع ترتيبها." + STAYS, "POST", "hours/copy", {"source": 2, "target": 1})
         self.assertEqual(self.lines(1), self.lines(2))
         self.assertIn((MUSIC, "Songs", 50, 1, 1), self.lines(1))
         self.assertEqual(self.sessions(), before)
@@ -126,6 +172,30 @@ class Hours(Tiny, Web):
             self.refuses(409, api.STALE, "POST", "hours/copy?sure=1", body)
         self.refuses(400, api.INCOMPLETE, "POST", "hours/copy?sure=1", {"source": 1, "target": 1})
         self.refuses(400, api.INCOMPLETE, "POST", "hours/copy?sure=1", [1, 2])
+
+    def test_copied_lines_bring_the_order(self):
+        self.change("INSERT INTO lines (id, level_id, subject_id, label, minutes, count) VALUES (31, 1, 1, 'Tables', 50, 2)")
+        self.order("strict", ["next", "day"], {11: 1}, {31: 2}, {11: 2})
+        self.order("preferred", [], {21: 5}, level=2)
+        self.assertEqual(self.call("POST", "hours/copy?sure=1", {"source": 1, "target": 2})[0], 200)
+        self.assertEqual(self.call("POST", "hours/level", {"name": "Green", "like": 1})[0], 200)
+        found = self.orders()
+        self.assertEqual([order[0] for order in found], [1, 2, 3])
+        for level, subject, mode, boxes, arrows in found:
+            names = {row["id"]: row["label"] for row in self.db.execute("SELECT * FROM lines WHERE level_id = ? AND subject_id = 1", (level,))}
+            self.assertEqual((subject, mode, arrows), (CALC, "strict", ["next", "day"]))
+            self.assertEqual([{names[line]: n for line, n in box.items()} for box in boxes], [{"": 1}, {"Tables": 2}, {"": 2}])
+
+    def test_the_order_when_a_line_changes_on_the_page(self):
+        self.by_hand()
+        self.change("INSERT INTO lines (id, level_id, subject_id, label, minutes, count) VALUES (31, 1, 1, 'Tables', 50, 1)")
+        self.order("strict", ["day", "next"], {11: 2}, {31: 1}, {11: 1})
+        self.assertEqual(self.call("PUT", "lines/11", {"label": "New", "minutes": 40, "count": 6, "subject_id": CALC})[0], 200)
+        self.assertEqual(self.orders()[0][3:], ([{11: 2}, {31: 1}, {11: 1}], ["day", "next"]))
+        self.assertEqual(self.call("PUT", "lines/11", {"count": 2})[0], 200)
+        self.assertEqual(self.orders()[0][3:], ([{11: 2}, {31: 1}], ["day"]))
+        self.assertEqual(self.call("DELETE", "lines/11?sure=1")[0], 200)  # the timetable keeps its sessions
+        self.assertEqual(self.orders()[0][3:], ([{31: 1}], []))
 
     def test_new_level_like_another(self):
         status, data = self.call("POST", "hours/level", {"name": " Green ", "like": 1})
@@ -162,7 +232,7 @@ class Hours(Tiny, Web):
         row = next(row for row in self.call("GET", "distribution")[1]["rows"] if row["id"] == 3)
         self.assertEqual(list(row["teachers"]), ["1"])
         self.assertEqual(self.call("GET", "distribution/proposal")[1]["changes"], [])
-        self.assertIn("توقيت فوج واحد (Blue A) لم يعد", self.home())
+        self.assertIn("توقيت فوج واحد (Blue A) لم يعد", self.outdated())
         self.assertEqual(len(self.lines(2)), 4)  # they are back with the switch
 
     def test_wrong_values(self):

@@ -28,6 +28,16 @@ OF_KIND = {
     "free_afternoon": "مساء فارغ في الأسبوع {kind}",
     "no_holes": "ساعات موزعة على الأيام وبلا وقت فارغ {kind}",
 }
+# The order in the week, and why one session is not in its place. other: another session, with its time.
+ORDER = "«{subject}» في {level}: ترتيب الحصص في الأسبوع"
+TWO_BOXES = " (الخانتان {first} و{last})"
+BOXES = " (الخانات من {first} إلى {last})"
+OUT_OF_ORDER = {
+    "after": "حصة «{name}» تأتي بعد حصة «{other}» ({time}) في ترتيب الأسبوع",
+    "before": "حصة «{name}» تأتي قبل حصة «{other}» ({time}) في ترتيب الأسبوع",
+    "day": "حصة «{name}» تأتي في نفس يوم حصة «{other}» ({time})",
+    "next": "حصة «{name}» تأتي مباشرة بعد حصة «{other}» ({time}) في نفس الفترة",
+}
 BUSY = "الأوقات التي يفضل الأساتذة ألا يعملوا فيها"
 
 
@@ -58,6 +68,28 @@ def of_school(con):
     """The same, from the database."""
     return of_rules({table: con.execute(f"SELECT * FROM {table}").fetchall()
                      for table in ("sets", "subjects", "rules", "rule_days", "rule_levels", "days", "levels")})
+
+
+def of_orders(con):
+    """The orders in the week: id, level_id, subject_id, mode, sentence, boxes: for each {line: how many of its sessions},
+    arrows: from each box to the next, so one less. One without boxes says nothing and is not here."""
+    boxes = {}
+    for b in con.execute("""SELECT b.order_id, b.number, b.arrow, c.line_id, c.count FROM boxes b
+                            LEFT JOIN cards c ON c.box_id = b.id ORDER BY b.order_id, b.number, c.line_id"""):
+        _, lines = boxes.setdefault(b["order_id"], {}).setdefault(b["number"], (b["arrow"], {}))
+        if b["line_id"] is not None:
+            lines[b["line_id"]] = b["count"]
+    return [{"id": o["id"], "level_id": o["level_id"], "subject_id": o["subject_id"], "mode": o["mode"],
+             "sentence": ORDER.format(subject=o["subject"], level=o["level"]),
+             "boxes": tuple(lines for _, lines in boxes[o["id"]].values()),
+             "arrows": tuple(arrow for arrow, _ in boxes[o["id"]].values())[:-1]}
+            for o in con.execute("""SELECT o.*, s.name AS subject, l.name AS level FROM orders o JOIN subjects s ON s.id = o.subject_id
+                                    JOIN levels l ON l.id = o.level_id ORDER BY l.pos, l.id, o.subject_id""") if o["id"] in boxes]
+
+
+def order(subject, level, first, last):
+    """An order in the week, with the numbers of the boxes that do not fit."""
+    return ORDER.format(subject=subject, level=level) + (TWO_BOXES if last == first + 1 else BOXES).format(first=first, last=last)
 
 
 def of_kind(field, name):

@@ -9,7 +9,7 @@ from unittest import mock
 
 from ecole import assign, db, generate, wording
 from ecole.check import check
-from ecole.reasons import SENTENCES, reason
+from ecole.reasons import SENTENCES, Reason, reason
 from tests.test_check import CALC, GREEK, Tiny
 from tests.test_db import Case
 from tests.test_server import Web
@@ -38,7 +38,7 @@ def is_alive(pid):
 class Generate(Tiny, Web):
     def setUp(self):
         super().setUp()
-        self.change("INSERT INTO school VALUES ('solver_seconds', '60')")
+        self.change("INSERT INTO school VALUES ('search_minutes', '10')")
 
     def tearDown(self):
         generator = self.server.generator
@@ -78,7 +78,7 @@ class Generate(Tiny, Web):
         state = self.ended()
         self.assertEqual((state["made"], state["wishes"], state["longer"]), ("تم إنشاء توقيت 3 أفواج", [], None))
         self.assertEqual(check(self.db), [])
-        self.assertIn("التوقيت جاهز", self.call("GET", "home")[1]["next"])
+        self.assertIn("التوقيت جاهز", self.call("GET", "home")[1]["sentence"])
         # Another run asks first.
         before = self.rows()
         self.assertEqual(self.call("POST", "generate", {}), (409, {"question": generate.REPLACE_FEW}))
@@ -180,6 +180,31 @@ class Generate(Tiny, Web):
         self.assertEqual((state["running"], state["cancelled"], state["made"]), (False, False, "تم إنشاء توقيت 3 أفواج"))
         self.assertEqual(check(self.db), [])
 
+    def test_look_at_the_best_while_it_searches(self):
+        self.by_hand()
+        before = self.rows()
+        self.assertEqual(self.call("GET", "generate/best")[1], {"over": True})
+        self.change("UPDATE kinds SET no_holes = 'preferred' WHERE id > 1")
+        self.fake("""run = solve.Run(data)
+say('better', sessions=run.timetable()[0])
+while not (db.path().parent / 'go').exists():
+    time.sleep(0.02)
+say('better', sessions=solve.Run(data, seed=5).timetable()[0])
+time.sleep(60)""")
+        self.post("?sure=1", {"new": True})
+        first = self.until(lambda state: state["full"])
+        self.assertIn("الوقت الفارغ", " ".join(first["quality"]))
+        shown = self.call("GET", "generate/best")[1]
+        self.assertEqual((shown["problem"], shown["since"], shown["undo"], shown["number"]), (None, [], False, first["number"]))
+        self.assertNotEqual(shown["lists"]["groups"], self.call("GET", "sheets")[1]["lists"]["groups"])
+        self.assertEqual(self.rows(), before)  # looking writes nothing
+        (db.path().parent / "go").touch()
+        self.until(lambda state: state["number"] > first["number"])
+        newest = sorted(self.server.generator.best)
+        self.assertFalse(self.post("/enough")["running"])
+        self.assertEqual(sorted(generate.places(self.db)), newest)
+        self.assertEqual(self.call("GET", "generate/best")[1], {"over": True})
+
     def test_no_solution_says_why(self):
         self.change("UPDATE subjects SET max_per_day = 1 WHERE id = 1", "UPDATE lines SET count = 3 WHERE id = 11",
                     "UPDATE lines SET count = 5 WHERE id = 12", "UPDATE lines SET count = 4 WHERE id = 21",
@@ -203,14 +228,95 @@ class Generate(Tiny, Web):
     def test_time_is_up(self):
         why = "solve.why(solve.Stopped('time', ''), data, float(sys.argv[3]), 1, 1)"
         self.fake(f"say('stopped', reason='time', reasons=[r._asdict() for r in {why}])")
-        self.change("UPDATE school SET value = '40' WHERE key = 'solver_seconds'")
-        for seconds, longer in ((40, "80 ثانية"), (80, "160 ثانية")):
+        self.change("UPDATE school SET value = '4' WHERE key = 'search_minutes'")
+        for seconds, longer in (("4 دقائق", "8 دقائق"), ("8 دقائق", "16 دقيقة")):
             self.post("", {"longer": True})  # the first time there is nothing to continue
             state = self.ended()
             self.assertEqual(state["longer"], longer)
-            self.assertIn(f"({seconds} ثانية)", state["found"][0]["sentence"])
+            self.assertIn(f"({seconds})", state["found"][0]["sentence"])
         self.post()
-        self.assertEqual(self.ended()["longer"], "80 ثانية")
+        self.assertEqual(self.ended()["longer"], "8 دقائق")
+
+    def minute(self, seconds):
+        patch = mock.patch.object(generate, "MINUTE", seconds)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def clashing_wishes(self):
+        """The free days and the rules cannot all be kept, but no short search proves it."""
+        self.change("UPDATE rules SET mode = 'preferred' WHERE type <> 'place'",
+                    "UPDATE kinds SET free_day = 'preferred', no_holes = 'preferred' WHERE id > 1",
+                    f"UPDATE lines SET count = 3 WHERE id IN ({10 + GREEK}, {10 + CALC})")
+
+    def test_a_proven_timetable_ends_the_search_at_once(self):
+        began = time.monotonic()  # 10 real minutes without a better one would end it
+        self.post()
+        state = self.ended()
+        self.assertEqual((state["longer"], check(self.db)), (None, []))
+        self.assertLess(time.monotonic() - began, 30)
+
+    def test_to_go_on_begins_from_the_timetable_that_is_there(self):
+        self.clashing_wishes()
+        self.fake("""school = json.loads(sys.stdin.readline())
+sessions = [tuple(s) for s in school['begin']] or solve.Run(data).timetable()[0]
+say('better', sessions=sessions, best=len(school['begin']))
+say('done', proven=False)""")
+        self.post()
+        self.ended()
+        first = self.rows()
+        self.assertEqual(self.server.generator.event["phase"], "done")
+        self.post("?sure=1", {"longer": True})
+        self.ended()
+        self.assertEqual([r[1:] for r in self.rows()], [r[1:] for r in first])
+
+    def broken_off(self):
+        """The program is closed in the middle of a search: a new one has the same folder."""
+        self.fake("say('better', sessions=solve.Run(data).timetable()[0])\ntime.sleep(60)")
+        self.post("?sure=1", {"new": True})
+        self.until(lambda state: state["full"])
+        file = generate._unsaved_file()
+        while not file.exists():
+            time.sleep(0.02)
+        generator = self.server.generator
+        kept = file.read_bytes()
+        generator.stop(cancel=True)
+        self.assertFalse(file.exists())  # he did not want it
+        file.write_bytes(kept)
+        self.server.generator = generate.Generator()
+        return generator.best
+
+    def test_what_was_found_is_offered_at_the_next_start(self):
+        best = self.broken_off()
+        self.assertEqual(self.call("GET", "generate/unsaved")[1], {"found": True, "exists": False})
+        self.assertEqual(self.rows(), [])
+        state = self.post("/unsaved")
+        self.assertEqual((state["made"], state["longer"]), ("تم إنشاء توقيت 3 أفواج", "10 دقائق"))
+        self.assertEqual((sorted(generate.places(self.db)), check(self.db)), (sorted(best), []))
+        self.assertEqual(self.call("GET", "generate/unsaved")[1]["found"], False)
+        self.refuses(409, generate.NO_UNSAVED, "POST", "generate/unsaved", {})
+
+    def test_what_was_found_belongs_to_the_school_as_it_was(self):
+        self.by_hand()
+        self.broken_off()
+        self.assertEqual(self.call("GET", "generate/unsaved")[1], {"found": True, "exists": True})
+        before = self.rows()
+        for change, back in (("UPDATE teachers SET free_day_id = 1 WHERE id = 30", "UPDATE teachers SET free_day_id = NULL WHERE id = 30"),
+                             ("UPDATE sessions SET locked = 1 WHERE id = 1", "UPDATE sessions SET locked = 0"),
+                             ("UPDATE sessions SET start = start + 5 WHERE id = 1", "UPDATE sessions SET start = start - 5 WHERE id = 1")):
+            with self.subTest(change):
+                self.change(change)
+                self.assertFalse(self.call("GET", "generate/unsaved")[1]["found"])
+                self.refuses(409, generate.NO_UNSAVED, "POST", "generate/unsaved", {})
+                self.change(back)
+                self.assertTrue(self.call("GET", "generate/unsaved")[1]["found"])
+        self.post("/forget")
+        self.assertFalse(self.call("GET", "generate/unsaved")[1]["found"])
+        self.assertEqual(self.rows(), before)
+
+    def test_a_file_that_is_no_timetable_is_not_offered(self):
+        for text in ("", "{", "[]", "{}", '{"school": 1}'):
+            generate._unsaved_file().write_text(text, encoding="utf-8")
+            self.assertFalse(self.call("GET", "generate/unsaved")[1]["found"])
 
     def test_wishes_that_are_not_kept(self):
         self.change("UPDATE rules SET mode = 'preferred' WHERE type <> 'place'",
@@ -220,7 +326,7 @@ class Generate(Tiny, Web):
         self.post()
         state = self.ended()
         self.assertEqual(state["made"], "تم إنشاء توقيت 3 أفواج")
-        self.assertEqual(state["longer"], "120 ثانية")
+        self.assertEqual(state["longer"], "20 دقيقة")
         self.assertEqual(sum(len(wish["places"]) for wish in state["wishes"]), len(check(self.db)))
         wishes = {wish["sentence"]: wish for wish in state["wishes"]}
         self.assertEqual(len(wishes), 5)  # one line for each rule: two rows, and the free day of three types of teachers
@@ -235,6 +341,14 @@ class Generate(Tiny, Web):
         self.change("INSERT INTO busy (teacher_id, day_id, start, end, mode) VALUES (1, 1, 500, 550, 'preferred')")
         busy = next(w for w in self.call("GET", "generate")[1]["wishes"] if w["sentence"] == wording.BUSY)
         self.assertEqual((busy["kept"][:6], len(busy["places"]) < 2), ("محترمة", True))
+
+    def test_the_order_in_the_week_is_a_wish(self):
+        self.by_hand()
+        self.change("INSERT INTO lines (id, level_id, subject_id, label, minutes, count) VALUES (29, 2, 2, 'Oral', 50, 1)",
+                    "UPDATE lines SET count = 4 WHERE id = 22", "UPDATE sessions SET line_id = 29 WHERE line_id = 22 AND day_id = 3")
+        self.order("preferred", ["any"], {29: 1}, {22: 4}, level=2, subject=2)
+        self.assertEqual(self.call("GET", "generate")[1]["wishes"], [{
+            "sentence": "«Read» في Blue: ترتيب الحصص في الأسبوع", "kept": "محترمة 4 من 5", "places": ["Blue A: Oral يوم Tre على 10:10."]}])
 
     def test_empty_time_in_one_line(self):
         self.by_hand()
@@ -269,7 +383,8 @@ class Generate(Tiny, Web):
 
     def test_every_reason_leads_to_a_page(self):
         for key, (_, page, _) in SENTENCES.items():
-            self.assertTrue((db.HERE / "web" / f"{page}.html").is_file(), key)
+            file = (generate._shown(Reason("stop", "", page))["page"] or "generate.html").split("#")[0]
+            self.assertTrue((db.HERE / "web" / file).is_file(), key)
 
     def test_school_changed_during_the_run(self):
         self.fake("sessions = solve.Run(data).timetable()[0]\nsys.stdout.flush()\ntime.sleep(1)\nsay('better', sessions=sessions)")

@@ -5,7 +5,7 @@ from contextlib import closing
 from unittest import mock
 
 from ecole import api, assign, db, reasons, settings, solve, wording
-from ecole.check import check, kept
+from ecole.check import School as AsRead, check, kept
 from tests.test_db import Case
 from tests.test_server import Web
 
@@ -45,6 +45,9 @@ class Settings(Web):
         tables["members"] = [tuple(r) for r in self.db.execute("""
             SELECT s.name, m.subject_id, n.level_id, n.subject_id, n.label, n.minutes
             FROM members m JOIN sets s ON s.id = m.set_id LEFT JOIN lines n ON n.id = m.line_id""")]
+        labels = dict(self.db.execute("SELECT id, label FROM lines").fetchall())
+        tables["orders"] = [(level, subject, mode, [{labels[line]: n for line, n in box.items()} for box in boxes], arrows)
+                            for level, subject, mode, boxes, arrows in self.orders()]
         tables["sentences"] = [r["sentence"] for r in api.rules(self.db)]
         return {t: sorted(map(repr, rows)) for t, rows in tables.items()}
 
@@ -68,20 +71,13 @@ class Rules(Settings):
             "«اللغة الإنجليزية»: كل حصة في أول الفترة أو آخرها": "strict",
             "«اللغة الفرنسية» و«اللغة الإنجليزية»: لا تجتمع حصصهما في نفس اليوم": "strict",
             "التناوب بين «اللغة الفرنسية» و«اللغة الإنجليزية»: لا تأتي حصص أي منهما في يومين متتاليين": "preferred",
-            **INSPECTOR,
-            "يوم راحة في الأسبوع لأستاذ التربية البدنية": "strict",
-            "يوم راحة في الأسبوع لأستاذ اللغة الفرنسية": "strict",
-            "يوم راحة في الأسبوع لأستاذ اللغة الإنجليزية": "strict",
-            "ساعات موزعة على الأيام وبلا وقت فارغ لأستاذ التربية البدنية": "preferred",
-            "ساعات موزعة على الأيام وبلا وقت فارغ لأستاذ اللغة الفرنسية": "preferred",
-            "ساعات موزعة على الأيام وبلا وقت فارغ لأستاذ اللغة الإنجليزية": "preferred",
-            "مساء فارغ في الأسبوع لأستاذ اللغة العربية": "preferred"})
+            **INSPECTOR})
 
-    def test_change_where_it_says(self):
+    def test_all_off(self):
         for rule in self.ok("GET", "settings/rules")["rules"]:
-            self.ok("PUT", f"{rule['table']}/{rule['id']}", {rule["field"]: "off"})
+            self.ok("PUT", f"rules/{rule['id']}", {"mode": "off"})
         after = self.rules()
-        self.assertEqual((len(after), set(after.values())), (21, {"off"}))  # a rule that is off can come back
+        self.assertEqual((len(after), set(after.values())), (14, {"off"}))  # a rule that is off can come back
 
     def test_hard_sessions_go_back_with_the_rules_only(self):
         rule = next(r for r in self.ok("GET", "settings/rules")["rules"] if r["sentence"] == HARD)
@@ -93,8 +89,6 @@ class Rules(Settings):
         self.assertEqual(self.rules()[HARD], "preferred")
 
     def test_no_holes_is_never_strict(self):
-        for rule in self.ok("GET", "settings/rules")["rules"]:
-            self.assertEqual("strict" in rule["modes"], rule["field"] != "no_holes")
         self.assertEqual(self.call("PUT", "kinds/2", {"no_holes": "strict"})[0], 409)
 
     def save(self, type, **values):
@@ -125,7 +119,7 @@ class Rules(Settings):
                 self.assertNotIn(sentence, self.rules())
                 id = self.save(type, **values)
                 self.assertEqual(self.rules()[sentence], "strict")
-                about = next(r["about"] for r in self.ok("GET", "settings/rules")["rules"] if (r["table"], r["id"]) == ("rules", id))
+                about = next(r["about"] for r in self.ok("GET", "settings/rules")["rules"] if r["id"] == id)
                 self.assertEqual(about["levels"], LEVELS)
                 self.ok("PUT", f"rules/{id}", {"mode": "off"})
                 self.assertEqual(self.ok("POST", "settings/try-rule", about | change)["now"], settings.NO_TIMETABLE)
@@ -135,7 +129,7 @@ class Rules(Settings):
                 self.ok("POST", "settings/rule", about)
                 self.assertEqual(self.rules()[sentence], "off")
                 self.asks(f"حذف القاعدة: {sentence}؟", "DELETE", f"rules/{id}")
-                self.assertEqual(len(self.rules()), 21)
+                self.assertEqual(len(self.rules()), 14)
 
     def test_refused_rules(self):
         same = self.ok("POST", "settings/set", {"name": "x", "subjects": [6], "lines": []})["id"]
@@ -159,7 +153,10 @@ class Rules(Settings):
         for body in (None, [], {}, "x"):
             self.assertEqual(self.call("POST", "settings/rule", body)[0], 400)
         self.assertEqual(list(self.db.iterdump()), before)
-        self.save("not_same_day", subject_a=FRENCH, subject_b=ENGLISH, levels=[4])  # for other levels it is another rule
+        # What a rule says for all levels is there already for one, but not the other way round.
+        self.refuses(409, settings.SAME_RULE, "POST", "settings/rule", good | {"subject_a": FRENCH, "subject_b": ENGLISH, "levels": [4]})
+        self.save("not_same_day", subject_a=6, subject_b=7, levels=[4])
+        self.save("not_same_day", subject_a=6, subject_b=7, levels=[5])
 
     def test_the_opposite_of_a_strict_rule(self):
         self.save("days", subject_a=6, days=[1])
@@ -217,7 +214,7 @@ class Rules(Settings):
         before = [r.sentence for r in reasons.find(self.db)]
         self.assertEqual(self.call("DELETE", "subjects/99?sure=1")[0], 200)
         row = next(row for row in self.ok("GET", "settings/sets")["rows"] if row["id"] == set)
-        self.assertEqual((row["contents"], row["rules"]), ("", "«y»: كل حصة في آخر الفترة"))
+        self.assertEqual((row["subjects"], row["lines"], row["rules"]), ([], [], "«y»: كل حصة في آخر الفترة"))
         self.assertEqual([r.sentence for r in reasons.find(self.db)], before)
         self.assertNotIn(id, kept(self.db, check(self.db)))
         assign.assign(self.db, save=True)
@@ -236,6 +233,128 @@ class Rules(Settings):
         before = self.school()
         self.reset("rules")
         self.assertEqual(self.school(), before)
+
+
+class OneLevel(Settings):
+    """The page of a level: what he changes there, and what stays in the other levels."""
+
+    def data(self):
+        return self.ok("GET", "settings/rules")
+
+    def rule(self, sentence):
+        return next(r for r in self.data()["rules"] if r["sentence"] == sentence)
+
+    def meaning(self, *levels):
+        """What the solver and the checker read for these levels, without the ids and the words."""
+        rules = AsRead(self.db).rules
+        return {level: sorted(repr((r.type, r.mode, r.choice, *map(sorted, (r.a, r.b, r.days, r.first, r.last)))) for r in rules[level])
+                for level in levels}
+
+    def test_every_rule_is_found(self):
+        """Each rule is on a level, also one without sessions, without levels, or off."""
+        self.ok("POST", "settings/set", {"name": "x", "subjects": [], "lines": []})
+        empty = self.one("SELECT max(id) FROM sets")
+        with self.db:
+            for sql in (f"INSERT INTO rules (id, type, mode, set_a, choice) VALUES (90, 'place', 'off', {empty}, 'last')",
+                        "INSERT INTO rules (id, type, mode, subject_a, choice, all_levels) VALUES (91, 'place', 'strict', 6, 'last', 0)",
+                        "INSERT INTO rules (id, type, mode, subject_a, choice, all_levels) VALUES (92, 'place', 'off', 11, 'last', 0)",
+                        "INSERT INTO rule_levels VALUES (92, 1)"):
+                self.db.execute(sql)
+        data = self.data()
+        on_levels = {r["id"] for level in data["levels"] for r in data["rules"] if level["id"] in r["on"]}
+        self.assertEqual(on_levels, {row["id"] for row in self.db.execute("SELECT id FROM rules")})
+        self.assertEqual(next(r["on"] for r in data["rules"] if r["id"] == 92), [1])
+
+    def test_only_the_rules_of_the_level(self):
+        french = self.rule("«اللغة الفرنسية»: كل حصة في أول الفترة أو آخرها")
+        taught = {row[0] for row in self.db.execute("SELECT level_id FROM lines WHERE subject_id = ?", [FRENCH])}
+        self.assertEqual((set(french["acts"]), set(french["on"])), (taught, taught))
+        self.assertTrue(0 < len(taught) < len(LEVELS))
+
+    def test_a_mode_for_one_level(self):
+        sentence = "«التربية البدنية»: كل حصة في أول الفترة أو آخرها"
+        rule, before, mine = self.rule(sentence), self.meaning(1, 2, 4, 5), self.meaning(3)
+        new = self.ok("POST", "settings/rule-here", {"id": rule["id"], "level": 3, "mode": "off"})["id"]
+        self.assertNotEqual(new, rule["id"])
+        self.assertEqual(self.meaning(1, 2, 4, 5), before)
+        self.assertEqual(len(self.meaning(3)[3]), len(mine[3]) - 1)
+        self.assertEqual(self.rules()[f"{sentence} (السنة الثالثة)"], "off")
+        self.assertEqual(self.ok("POST", "settings/rule-here", {"id": new, "level": 3, "mode": "strict"})["id"], new)
+        self.assertEqual(self.meaning(3), mine)
+
+    def test_a_removal_for_one_level(self):
+        rule, before = self.rule("«ألعاب رياضياتية»: كل حصة يوم الخميس"), self.meaning(1, 3, 4, 5)
+        n = self.one("SELECT count(*) FROM rules")
+        self.ok("POST", "settings/rule-here", {"id": rule["id"], "level": 2, "mode": None})
+        self.assertEqual((self.meaning(1, 3, 4, 5), self.one("SELECT count(*) FROM rules")), (before, n))
+        self.assertEqual(self.rule("«ألعاب رياضياتية»: كل حصة يوم الخميس (السنة الأولى، السنة الثالثة، السنة الرابعة، السنة الخامسة)")["about"]["levels"],
+                         [1, 3, 4, 5])
+
+    def test_other_values_for_one_level(self):
+        rule, before = self.rule("«ألعاب رياضياتية»: كل حصة يوم الخميس"), self.meaning(1, 3, 4, 5)
+        body, dump = rule["about"] | {"days": [1, 2], "levels": [2], "only": 2}, list(self.db.iterdump())
+        sentence = "«ألعاب رياضياتية»: كل حصة في أحد هذه الأيام: الأحد، الإثنين (السنة الثانية)"
+        self.assertEqual(self.ok("POST", "settings/try-rule", body)["sentence"], sentence)
+        self.assertEqual(list(self.db.iterdump()), dump)
+        self.ok("POST", "settings/rule", body)
+        self.assertEqual((self.meaning(1, 3, 4, 5), self.rules()[sentence]), (before, "preferred"))
+
+    def test_wrong_values(self):
+        id = self.rule("«التربية البدنية»: كل حصة في أول الفترة أو آخرها")["id"]
+        dump = list(self.db.iterdump())
+        good = {"id": id, "level": 3, "mode": "off"}
+        for change, status, sentence in (({"id": 99}, 404, api.GONE), ({"level": 99}, 409, api.STALE), ({"id": None}, 400, api.INCOMPLETE),
+                                         ({"level": "3"}, 400, api.INCOMPLETE), ({"mode": "often"}, 409, api.INCOMPLETE)):
+            with self.subTest(change):
+                self.refuses(status, sentence, "POST", "settings/rule-here", good | change)
+        self.assertEqual(list(self.db.iterdump()), dump)
+
+    def in_set(self, name):
+        return {(row["level_id"], row["subject_id"], row["minutes"]) for row in self.db.execute("""
+            SELECT n.* FROM lines n JOIN sets s ON s.name = ? WHERE level_id AND EXISTS (SELECT 1 FROM members m
+            WHERE m.set_id = s.id AND (m.line_id = n.id OR m.subject_id = n.subject_id))""", [name])}
+
+    def test_a_set_in_one_level_or_in_all(self):
+        """A whole subject in the set, taken out of one level, stays in the others; then out of all; then back in all."""
+        id = self.ok("POST", "settings/set", {"name": "x", "subjects": [6, 7], "lines": []})["id"]
+        before = self.in_set("x")
+        lines = [row["id"] for row in self.db.execute("SELECT id FROM lines WHERE level_id = 4 AND subject_id = 7")]
+        body = {"id": id, "name": "x", "level": 4, "lines": lines}
+        self.ok("POST", "settings/set-here", body | {"all": False})
+        self.assertEqual(self.in_set("x"), {n for n in before if n[:2] != (4, 6)})
+        history = [row["id"] for row in self.db.execute("SELECT id FROM lines WHERE level_id = 5 AND subject_id = 6")]
+        rest = [row["id"] for row in self.db.execute("SELECT id FROM lines WHERE level_id = 5 AND subject_id = 7")]
+        self.ok("POST", "settings/set-here", body | {"level": 5, "lines": rest, "all": True})
+        self.assertGreater(len({n[2] for n in before if n[1] == 6}), 1)  # its sessions are longer in some levels
+        self.assertEqual(self.in_set("x"), {n for n in before if n[1] != 6})
+        self.ok("POST", "settings/set-here", body | {"level": 5, "lines": rest + history, "all": True})
+        self.assertEqual(self.in_set("x"), before)
+        self.refuses(409, api.STALE, "POST", "settings/set-here", body | {"level": 5})  # lines of another level
+
+    def test_a_new_set_from_one_level(self):
+        lines = [row["id"] for row in self.db.execute("SELECT id FROM lines WHERE level_id = 1 AND subject_id = 2 AND minutes = 60")]
+        body = {"id": None, "level": 1, "lines": lines}
+        self.ok("POST", "settings/set-here", body | {"name": "here", "all": False})
+        self.ok("POST", "settings/set-here", body | {"name": "all", "all": True})
+        self.assertEqual(self.in_set("here"), {(1, 2, 60)})
+        self.assertEqual(self.in_set("all"), self.in_set("درس الرياضيات"))
+
+    def test_copied_rules(self):
+        """The rules of the target are those of the source, the shared ones are there once, the other levels keep theirs."""
+        self.ok("POST", "settings/rule", {"type": "days", "subject_a": 6, "days": [1], "levels": [2]})
+        lost = self.ok("POST", "settings/rule", {"type": "days", "subject_a": 7, "days": [2], "levels": [3]})["id"]
+        both = self.ok("POST", "settings/rule", {"type": "days", "subject_a": 8, "days": [1, 3, 5], "levels": [3, 4]})["id"]
+        n, others = self.one("SELECT count(*) FROM rules"), self.meaning(1, 2, 4, 5)
+        status, data = self.call("POST", "hours/copy", {"source": 2, "target": 3})
+        self.assertEqual(status, 409)
+        for id in (lost, both):
+            self.assertIn(wording.of_school(self.db)[id], data["question"])
+        self.assertNotIn("«التاريخ»", data["question"])
+        self.ok("POST", "hours/copy?sure=1", {"source": 2, "target": 3})
+        self.assertEqual(self.one("SELECT count(*) FROM rules"), n - 1)
+        self.assertEqual(self.meaning(1, 2, 4, 5), others)
+        found = self.data()["rules"]
+        self.assertEqual([r["id"] for r in found if 2 in r["on"]], [r["id"] for r in found if 3 in r["on"]])
 
 
 class Inspector(Settings):
@@ -328,13 +447,12 @@ class Sets(Settings):
         lesson = self.save(" درس  الرياضيات ", lines=self.lines(2, 60))
         waking = self.save("مواد الإيقاظ", [SCIENCE, 6, 7])
         found = self.sets()
-        self.assertEqual((found["درس الرياضيات"]["id"], found["درس الرياضيات"]["contents"]), (lesson, "الرياضيات: 60 دقيقة"))
-        self.assertEqual(found["مواد الإيقاظ"]["contents"], "التربية العلمية والتكنولوجية، التاريخ، الجغرافيا")
+        self.assertEqual((found["درس الرياضيات"]["id"], sorted(found["درس الرياضيات"]["lines"])), (lesson, self.lines(2, 60)))
+        self.assertEqual(found["مواد الإيقاظ"]["subjects"], [SCIENCE, 6, 7])
         self.assertEqual((found["مواد الإيقاظ"]["rules"], found["مواد الإيقاظ"]["fixed"]), ("", False))
         self.rule(type="together", mode="strict", set_a=lesson, set_b=waking)
         self.assertEqual(self.save("الإيقاظ", [6], self.lines(2, 60) + self.lines(6, 30), id=waking), waking)
         row = self.sets()["الإيقاظ"]
-        self.assertEqual(row["contents"], "التاريخ\nالرياضيات: 60 دقيقة")
         self.assertEqual((row["subjects"], sorted(row["lines"])), ([6], self.lines(2, 60)))  # history is there once
         self.assertEqual(row["rules"], "«الإيقاظ»: قبل كل حصة حصة خاصة بها من «درس الرياضيات» في نفس اليوم")
         self.assertEqual(self.sets()["درس الرياضيات"]["rules"], row["rules"])
@@ -347,13 +465,12 @@ class Sets(Settings):
         """The box of the page hours can choose a session in one level."""
         first, *_ = lines = self.lines(3, 30)
         self.save("x", lines=[first])
-        self.assertEqual(self.sets()["x"]["contents"], "التربية الإسلامية: 30 دقيقة (السنة الأولى)")
         self.assertEqual(self.sets()["x"]["lines"], [first])
         self.assertGreater(len(lines), 1)
 
     def test_an_empty_set(self):
         self.save("x")
-        self.assertEqual((self.sets()["x"]["contents"], self.sets()["x"]["subjects"]), ("", []))
+        self.assertEqual((self.sets()["x"]["lines"], self.sets()["x"]["subjects"]), ([], []))
 
     def test_wrong_values(self):
         id = self.save("x", [1])
@@ -387,7 +504,7 @@ class Sets(Settings):
         self.asks("حذف مجموعة الحصص «c»؟ الحصص نفسها تبقى في المستويات. تحذف معها القواعد التي تستعملها:\n"
                   "«c»: كل حصة في أول الفترة\n«c»: لا تأتي أي حصة بعد «اللغة العربية» في نفس الفترة", "DELETE", f"sets/{both}")
         self.assertEqual([*self.sets()], [db.HARD])
-        self.assertEqual(len(self.rules()), 13)
+        self.assertEqual(len(self.rules()), 6)
 
     def test_the_hard_sessions_keep_their_name(self):
         row = self.sets()[db.HARD]
@@ -426,16 +543,14 @@ class Sets(Settings):
 class Kinds(Settings):
     def test_add_and_remove(self):
         kind = self.ok("POST", "kinds", {"name": "أستاذ الموسيقى", "homeroom": 0})
-        self.assertEqual(self.rules()["يوم راحة في الأسبوع لأستاذ الموسيقى"], "off")
-        self.assertEqual(self.rules()["ساعات موزعة على الأيام وبلا وقت فارغ لأستاذ الموسيقى"], "preferred")
         self.assertEqual(self.ok("GET", "settings/kinds")["rows"][-1],
-                         {"id": kind["id"], "name": "أستاذ الموسيقى", "homeroom": 0, "teachers": "", "subjects": ""})
+                         {"id": kind["id"], "name": "أستاذ الموسيقى", "homeroom": 0, "free_day": "off", "free_afternoon": "off",
+                          "no_holes": "preferred", "teachers": "", "subjects": ""})
         self.asks("حذف أستاذ الموسيقى؟", "DELETE", f"kinds/{kind['id']}")
 
     def test_one_group_each_has_no_free_day(self):
         row = self.ok("PUT", "kinds/2", {"homeroom": 1})
         self.assertEqual((row["homeroom"], row["free_day"], row["no_holes"]), (1, "off", "off"))
-        self.assertNotIn("يوم راحة في الأسبوع لأستاذ التربية البدنية", self.rules())
         self.ok("PUT", "kinds/2", {"free_afternoon": "strict"})
         self.assertEqual(self.ok("PUT", "kinds/2", {"homeroom": 0})["free_afternoon"], "off")  # its rule is not on the page any more
 
@@ -451,9 +566,9 @@ class School(Settings):
         school = self.ok("GET", "sheets")["school"]
         self.assertEqual((school["name"], school["director"]), ("مدرسة الأمل", "سمير التجريبي"))
         self.refuses(409, api.NO_SCHOOL_NAME, "PUT", "school/name", {"value": "  "})
-        for wrong in ("", "abc", "9", "3601", "٦٠", 60.5, None):
-            self.refuses(409, api.NOT_SECONDS, "PUT", "school/solver_seconds", {"value": wrong})
-        self.ok("PUT", "school/solver_seconds", {"value": "120"})
+        for wrong in ("", "abc", "0", "121", "٦٠", 60.5, None):
+            self.refuses(409, api.NOT_MINUTES, "PUT", "school/search_minutes", {"value": wrong})
+        self.ok("PUT", "school/search_minutes", {"value": "120"})
 
     def test_an_empty_word_puts_the_first_one_back(self):
         self.ok("PUT", "school/word_total", {"value": "الكل"})
@@ -495,6 +610,45 @@ class School(Settings):
         self.assertEqual(self.school(), before)
 
 
+class Suggested(Settings):
+    """The button «إضافة الترتيب المقترح» of a level."""
+
+    def press(self, level):
+        return self.ok("POST", "hours/suggest?sure=1", {"level": level})["added"]
+
+    def test_only_what_has_no_order(self):
+        new = self.school()["orders"]
+        lines = [row[0] for row in self.db.execute("SELECT id FROM lines WHERE level_id = 2 AND subject_id = 1")]
+        self.order("off", ["day"], {lines[0]: 1}, {lines[1]: 1}, level=2)
+        with self.db:
+            self.db.execute("DELETE FROM orders WHERE level_id <> 2")
+        his = self.orders()
+        status, data = self.call("POST", "hours/suggest", {"level": 1})
+        self.assertEqual(status, 409)
+        self.assertIn("اللغة العربية (مفضلة): فهم المنطوق ← تعبير شفوي ← إنتاج شفوي ← قراءة إجمالية ← قراءة وكتابة ← تطبيقات", data["question"])
+        self.assertEqual(self.orders(), his)
+        self.assertEqual([self.press(level) for level in (1, 1, 2, 3, 4, 5, 6)], [1, 0, 0, 1, 1, 1, 0])
+        self.assertEqual([o for o in self.orders() if o[0] == 2], his)
+        self.assertEqual([o for o in self.school()["orders"] if o[1] != "2"], [o for o in new if o[1] != "2"])
+        self.assertEqual(self.ok("POST", "hours/suggest", {"level": 1})["added"], 0)  # and asks nothing
+        self.assertEqual(self.call("POST", "hours/suggest", {"level": 99})[0], 409)
+
+    def test_sessions_that_he_changed(self):
+        """A session of another name, one less, the same one in two lengths, and a level that the beginning does not know."""
+        with self.db:
+            for sql in ("DELETE FROM orders", "UPDATE lines SET label = 'x' WHERE level_id = 1 AND label = 'إدماج'",
+                        "UPDATE lines SET count = 1 WHERE level_id = 1 AND label IN ('تطبيقات', 'قراءة')",
+                        """INSERT INTO lines (level_id, subject_id, label, minutes, count) VALUES (1, 1, 'قراءة', 30, 1)""",
+                        "DELETE FROM lines WHERE level_id = 3 AND subject_id = 1 AND label <> 'مطالعة'",
+                        "INSERT INTO levels (id, name, pos) VALUES (20, 'new', 9)"):
+                self.db.execute(sql)
+        self.assertEqual([self.press(level) for level in (1, 3, 20)], [1, 0, 0])
+        (_, _, _, boxes, _), = self.orders()
+        labels = dict(self.db.execute("SELECT id, label FROM lines").fetchall())
+        self.assertEqual([[labels[line] for line in box] for box in boxes],
+                         [["فهم المنطوق"], ["تعبير شفوي"], ["إنتاج شفوي"], ["قراءة إجمالية"], ["قراءة", "كتابة"], ["تطبيقات"], ["كتابة", "قراءة"]])
+
+
 class Reset(Settings):
     def test_nothing_to_do(self):
         self.session()
@@ -515,6 +669,8 @@ class Reset(Settings):
                 f"DELETE FROM lines WHERE id = {line} + 1",
                 "UPDATE lines SET minutes = 45 WHERE level_id = 3",
                 "INSERT INTO lines (level_id, subject_id, minutes, count) VALUES (2, 3, 30, 2)",
+                "UPDATE orders SET mode = 'strict' WHERE level_id = 1",
+                "DELETE FROM orders WHERE level_id = 2",
                 "INSERT INTO levels (name, pos) VALUES ('new', 7)",
                 "INSERT INTO subjects (name, short, color, kind_id) VALUES ('new', '', '#ffffff', 1)",
                 # times

@@ -8,21 +8,31 @@ const FIRST = ["", "shared"]; // the phases of the first step, see ecole/solve.p
 function show(state) {
   const wasRunning = !place("running").hidden;
   place("running").hidden = !state.running;
+  ready = state.running ? null : state;
+  nextButton.hidden = state.running;
+  nextButton.classList.toggle("main", !!state.made);
   place("ready").hidden = state.running;
   if (state.running) return showRunning(state);
   showReady(state);
   if (!wasRunning) return;
+  refreshStages();
   place("few").checked = true;
   if (state.cancelled) say("تم الإلغاء. لم يتغير التوقيت.");
   (state.made ? place("made") : place("start")).focus();
 }
 
-function showRunning({ phase, full, seconds, limit }) {
+function showRunning({ phase, full, seconds, since, limit, quality }) {
   place("seconds").textContent = seconds;
   const now = phase === "why" ? "لم نجد توقيتا كاملا. نبحث الآن عن السبب."
-    : full ? `يوجد توقيت كامل. نبحث الآن عن توقيت أحسن. يمكنك أن تكتفي بهذه النتيجة أو أن تنتظر (المدة القصوى: ${limit}).`
-    : `جار العمل. المدة القصوى للبحث: ${limit}.`;
+    : full ? `يوجد توقيت كامل. نبحث الآن عن توقيت أفضل. ينتهي البحث وحده إذا مرت ${limit} بدون توقيت أفضل.`
+    : `جار العمل. إذا لم نجد توقيتا كاملا خلال ${limit}، ينتهي البحث.`;
   if (place("now").textContent !== now) place("now").textContent = now; // so that it is read aloud only once
+  place("since").hidden = !full || phase === "why";
+  place("since").textContent = `وُجد أفضل توقيت قبل ${since}.`;
+  // quality null: nothing that can be shown, as when the school was changed during the search.
+  place("look").hidden = !quality;
+  place("quality").hidden = !quality?.length;
+  place("quality").textContent = quality?.join(" ") ?? "";
   place("enough").hidden = !full;
   place("steps").hidden = phase === "why";
   const step = full ? 2 : FIRST.includes(phase) ? 0 : 1;
@@ -52,6 +62,29 @@ function wish({ sentence, kept, places }) {
   box.append(line, all);
   return box;
 }
+
+// The stages that he has not looked at yet. It works anyway.
+function showUnseen({ stages }) {
+  const names = STAGES.filter((_, at) => at < STAGE && stages[at].state === "todo").map(([page, name]) => {
+    const link = element("a", "", name);
+    link.href = page + ".html";
+    return link;
+  });
+  place("unseen").hidden = !names.length;
+  place("unseen").replaceChildren("مراحل لم تراجعها بعد: ", ...names.flatMap((link, at) => at ? ["، ", link] : [link]), ". يمكنك المتابعة بدونها.");
+}
+onStages = showUnseen;
+if (stagesNow) showUnseen(stagesNow);
+
+// «التالي» makes the timetable first, when there is none.
+let ready; // what the server said last, when nothing runs
+beforeNext = async () => {
+  if (ready?.made || ready?.exists) return true;
+  if (!ready) return false;
+  if (place("start").disabled) say("لا يمكن إنشاء التوقيت بعد. السبب والحل في الأسطر الحمراء: اضغط عليها.", true);
+  else await press("generate");
+  return false;
+};
 
 function showReady({ made, exists, moved, wishes, empty, old, locked, found, checks, longer, previous }) {
   place("previous").hidden = !previous;
@@ -123,3 +156,4 @@ place("previous").onclick = async () => {
 place("enough").onclick = () => press("generate/enough");
 place("cancel").onclick = () => press("generate/cancel");
 follow();
+showUnsaved();

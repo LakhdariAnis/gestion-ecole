@@ -245,7 +245,9 @@ class TinyTimes(Tiny, Times):
         self.save(1, 1, 1, [500, 720], [600, 620])
         self.asks("إيقاف الدراسة يوم Tre؟ تبقى أوقاته محفوظة، وترجع إذا أرجعته يوم دراسة." + STAYS, "PUT", "days/3", {"active": 0})
         self.assertEqual(self.one("SELECT group_concat(id || ':' || day_id || ':' || start) FROM sessions"), before)
-        self.assertIn("لم يعد يوافق", self.call("GET", "home")[1]["next"])
+        home = self.call("GET", "home")[1]
+        self.assertIn("لم يعد يوافق", next(s["sentence"] for s in home["stages"] if s["stage"] == "generate"))
+        self.assertEqual(home["next"], "times")  # the reason comes first
         self.assertEqual(self.call("GET", "sheets")[0], 200)
         self.assertTrue(check(self.db))
 

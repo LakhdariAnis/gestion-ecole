@@ -6,7 +6,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from unittest import mock
 
-from ecole import api, assign
+from ecole import api, assign, db, stages
 from ecole.__main__ import start
 from ecole.server import HOST, Server
 from tests.test_db import Case
@@ -159,7 +159,7 @@ class Data(Web):
         self.assertEqual(self.one("SELECT count(*) FROM rooms"), 16)
 
     def test_unexpected_error_is_a_sentence_too(self):
-        with mock.patch.object(api, "home", side_effect=ZeroDivisionError), mock.patch("traceback.print_exc"):
+        with mock.patch.object(stages, "home", side_effect=ZeroDivisionError), mock.patch("traceback.print_exc"):
             status, data = self.call("GET", "home")
         self.assertEqual(status, 500)
         self.assertIn("حدث خلل", data["error"])
@@ -205,11 +205,15 @@ class People(Web):
     def test_the_button_and_the_picture_of_the_home_page(self):
         def home():
             data = self.call("GET", "home")[1]
-            return data["page"], len(data["week"])
+            return data["next"], len(data["week"])
+        with self.db:
+            self.db.executemany("INSERT INTO looked VALUES (?)", [(stage,) for stage in db.LOOKED])
+            self.db.execute("INSERT INTO ready_levels SELECT id FROM levels")
         self.assertEqual(home(), ("generate", 1))  # sessions on one day only, which do not fit the school
         self.assertEqual({*self.call("GET", "home")[1]["week"][0][0]}, {"start", "minutes", "color"})
         for sql, page in (("DELETE FROM sessions", "generate"), ("UPDATE groups SET room_id = NULL WHERE id = 1", "links"),
-                          ("UPDATE groups SET room_id = NULL; DELETE FROM rooms", "rooms"), ("DELETE FROM groups", "groups")):
+                          ("DELETE FROM groups", "groups"),
+                          ("DELETE FROM rooms", "rooms")):
             self.db.executescript(sql)
             self.assertEqual(home(), (page, 0))
 
@@ -219,8 +223,7 @@ class People(Web):
         self.asks(f"حذف {name}؟ يبقى بدون هذا الأستاذ: السنة الأولى أ.", "DELETE", "teachers/5")
         self.assertIsNone(self.rows("groups")[5]["teacher"])
         self.assertEqual(self.one("SELECT count(*) FROM sessions"), sessions)
-        self.assertEqual(self.call("GET", "home")[1]["next"],
-                         "فوج واحد ينقصه أستاذ (السنة الأولى أ). اضغط على «توزيع الأساتذة والحجرات».")
+        self.assertIn("فوج واحد ينقصه أستاذ (السنة الأولى أ).", self.call("GET", "home")[1]["sentence"])
 
     def test_busy_times(self):
         row = {"teacher_id": 25, "day_id": 6, "start": 480, "end": 720, "mode": "preferred"}
@@ -282,37 +285,94 @@ class People(Web):
 
 
 class Home(Web):
-    def next(self):
-        return self.call("GET", "home")[1]["next"]
+    def said(self, stage):
+        """What is missing in a stage."""
+        return next(s["sentence"] for s in self.call("GET", "stages")[1]["stages"] if s["stage"] == stage)
+
+    def states(self):
+        return {s["stage"]: s["state"] for s in self.call("GET", "stages")[1]["stages"]}
+
+    def look(self, **at):
+        status, data = self.call("POST", "stages", at)
+        self.assertEqual(status, 200, data)
+        return data["next"]
 
     def run_sql(self, sql):
         with self.db:
             self.db.execute(sql)
 
-    def test_a_new_school_asks_for_its_name(self):
-        self.run_sql("UPDATE school SET value = '' WHERE key = 'name'")
-        self.assertEqual(self.call("GET", "home")[1]["page"], "school")
-        self.call("PUT", "school/name", {"value": "مدرسة الأمل"})
-        self.assertEqual(self.call("GET", "home")[1]["page"], "links")
-
-    def test_counts_and_next_step(self):
-        self.assertEqual(self.call("GET", "home")[1]["counts"],
-                         {"teachers": "31 أستاذا", "groups": "24 فوجا", "rooms": "16 حجرة"})
-        self.assertIn("24 فوجا بدون حجرة، و20 فوجا ينقصها أستاذ. اضغط", self.next())
-        self.run_sql("UPDATE groups SET room_id = 1 WHERE id > 3")
-        self.assertIn("3 أفواج بدون حجرة (التحضيري أ، التحضيري ب، التحضيري ج)، و20 فوجا", self.next())
-        self.run_sql("UPDATE groups SET room_id = 1")
-        self.assertIn("20 فوجا ينقصها أستاذ", self.next())  # preschool needs no shared teacher
-        self.run_sql("""INSERT INTO links (group_id, kind_id, teacher_id)
-                        SELECT DISTINCT g.id, s.kind_id, (SELECT min(id) FROM teachers WHERE kind_id = s.kind_id)
-                        FROM groups g JOIN lines n USING (level_id) JOIN subjects s ON s.id = n.subject_id
-                        JOIN kinds k ON k.id = s.kind_id WHERE NOT k.homeroom""")
-        self.assertIn("20 فوجا بدون توقيت", self.next())
+    def make(self):
+        """A timetable, wrong but complete."""
         self.run_sql("""INSERT INTO sessions (group_id, line_id, day_id, start, minutes)
                         SELECT g.id, n.id, 1, 480, n.minutes FROM groups g JOIN lines n USING (level_id)""")
-        self.assertIn("لم يعد يوافق معلومات المدرسة", self.next())  # all sessions at the same time
+
+    def test_a_new_school_asks_for_its_name(self):
+        self.run_sql("UPDATE school SET value = '' WHERE key = 'name'")
+        self.assertEqual(self.states(), dict.fromkeys(stages.STAGES, "todo"))  # nothing is red before he was there
+        home = self.call("GET", "home")[1]
+        self.assertEqual(home["next"], "school")
+        self.assertIn("اسم المؤسسة فارغ", home["sentence"])
+        self.assertEqual(self.look(stage="school"), "school")  # it can be left, but it is red
+        self.assertEqual(self.states()["school"], "problem")
+        self.call("PUT", "school/name", {"value": "مدرسة الأمل"})
+        self.assertEqual(self.states()["school"], "done")
+        self.assertEqual(self.call("GET", "home")[1]["sentence"], stages.LOOK)
+
+    def test_the_way_to_the_timetable(self):
+        for stage in stages.STAGES[:5]:
+            self.assertEqual(self.call("GET", "stages")[1]["next"], stage)
+            self.look(stage=stage)
+        levels = [row[0] for row in self.db.execute("SELECT id FROM levels WHERE has_timetable ORDER BY pos")]
+        for level in levels:
+            self.assertEqual(self.states()["hours"], "todo")
+            self.assertEqual(self.look(level=level), "links" if level == levels[-1] else "hours")
+        self.look(level=levels[0])  # twice is the same
+        self.assertEqual([level["id"] for level in self.call("GET", "hours")[1]["levels"] if level["ready"]], levels)
+        self.assertEqual(self.look(stage="links"), "links")  # red now: rooms and teachers are missing
+        with self.db:
+            assign.assign(self.db, save=True)
+        self.assertEqual(self.call("GET", "stages")[1]["next"], "generate")
+        self.look(stage="sheets")
+        self.assertEqual((self.states()["generate"], self.states()["sheets"]), ("todo", "todo"))  # nothing to print yet
+        self.call("POST", "levels", {"name": "السنة السادسة"})
+        self.assertEqual(self.call("GET", "stages")[1]["next"], "hours")  # a new level is not looked at
+
+    def test_red_when_something_breaks_later(self):
+        with self.db:
+            assign.assign(self.db, save=True)
+        self.make()
+        with mock.patch.object(stages, "check", return_value=[]):
+            self.assertEqual(self.states(), dict.fromkeys(stages.STAGES, "todo") | {"generate": "done"})
+            self.assertEqual(self.call("GET", "stages")[1]["next"], "sheets")  # what he skipped does not keep him
+            self.call("DELETE", "teachers/5?sure=1")
+            self.assertEqual(self.states()["links"], "problem")
+            self.assertIn("ينقصه أستاذ (السنة الأولى أ)", self.said("links"))
+            self.assertEqual(self.call("GET", "stages")[1]["next"], "links")
+        self.assertEqual(self.states()["generate"], "problem")
+
+    def test_wrong_calls(self):
+        for body in ({"stage": "hours"}, {"stage": "x"}, {"stage": []}, {"level": "1"}, {"level": 1, "stage": "links"}, {}, [], None):
+            self.assertEqual(self.call("POST", "stages", body)[0], 400, body)
+        self.refuses(409, api.STALE, "POST", "stages", {"level": 999})
+        self.refuses(404, api.UNKNOWN, "DELETE", "stages")
+        self.assertEqual(self.one("SELECT (SELECT count(*) FROM looked) + (SELECT count(*) FROM ready_levels)"), 0)
+
+    def test_counts_and_what_is_missing(self):
+        self.assertEqual(self.call("GET", "home")[1]["counts"],
+                         {"teachers": "31 أستاذا", "groups": "24 فوجا", "rooms": "16 حجرة"})
+        self.assertIn("24 فوجا بدون حجرة، و20 فوجا ينقصها أستاذ. الحل", self.said("links"))
+        self.run_sql("UPDATE groups SET room_id = 1 WHERE id > 3")
+        self.assertIn("3 أفواج بدون حجرة (التحضيري أ، التحضيري ب، التحضيري ج)، و20 فوجا", self.said("links"))
+        self.run_sql("UPDATE groups SET room_id = 1")
+        self.assertIn("20 فوجا ينقصها أستاذ", self.said("links"))  # preschool needs no shared teacher
+        with self.db:
+            assign.assign(self.db, save=True)
+        self.assertIsNone(self.said("links"))
+        self.assertIn("20 فوجا بدون توقيت", self.said("generate"))
+        self.make()
+        self.assertIn("لم يعد يوافق معلومات المدرسة", self.said("generate"))  # all sessions at the same time
         self.run_sql("DELETE FROM groups")
-        self.assertIn("لا توجد أفواج", self.next())
+        self.assertIn("لا توجد أفواج", self.said("groups"))
 
     def test_arabic_numbers(self):
         self.assertEqual([api.counted(n, "groups") for n in (0, 1, 2, 3, 10, 11, 99, 100, 103)],
@@ -324,7 +384,7 @@ class Pages(Web):
     def test_files(self):
         for path, kind in (("/", "text/html"), ("/teachers.html", "text/html"), ("/groups.html", "text/html"),
                            ("/rooms.html", "text/html"), ("/settings.html", "text/html"), ("/hours.html", "text/html"),
-                           ("/subjects.html", "text/html"), ("/hours.js", "text/javascript"), ("/links.html", "text/html"), ("/generate.html", "text/html"), ("/generate.js", "text/javascript"),
+                           ("/subjects.html", "text/html"), ("/hours.js", "text/javascript"), ("/rules.js", "text/javascript"), ("/sets.js", "text/javascript"), ("/kinds.html", "text/html"), ("/links.html", "text/html"), ("/generate.html", "text/html"), ("/generate.js", "text/javascript"),
                            ("/sheets.html", "text/html"), ("/sheets.js", "text/javascript"), ("/sheets.css", "text/css"),
                            ("/links.js", "text/javascript"), ("/table.js", "text/javascript"), ("/style.css", "text/css"), ("/fonts.css", "text/css"), ("/app.js", "text/javascript")):
             answer, raw = self.raw("GET", path)
@@ -335,6 +395,10 @@ class Pages(Web):
         for path in ("/nothing.html", "/../db.py", "/..%2fdb.py", "/%2e%2e/db.py"):
             answer, raw = self.raw("GET", path)
             self.assertEqual((answer.status, answer.headers["Location"], raw), (302, "/", b""))
+
+    def test_pages_of_before_lead_to_the_new_place(self):
+        for path in ("/rules.html", "/sets.html"):
+            self.assertEqual(self.raw("GET", path)[0].headers["Location"], "/hours.html#rules")
 
     def test_another_host_name_is_refused(self):
         self.assertEqual(self.raw("GET", "/api/teachers", headers={"Host": "evil.example"})[0].status, 403)

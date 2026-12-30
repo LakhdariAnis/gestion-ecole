@@ -43,7 +43,7 @@ class Small(Tiny, Calls):
         self.by_hand()
         self.kind = self.one("SELECT kind_id FROM teachers WHERE id = 50")
         self.change(f"INSERT INTO teachers (id, name, kind_id) VALUES (51, 'Teacher 51', {self.kind})",
-                    "INSERT INTO school VALUES ('solver_seconds', '60')")
+                    "INSERT INTO school VALUES ('search_minutes', '10')")
         self.groups = [g for g, in self.db.execute("SELECT group_id FROM links WHERE teacher_id = 50 ORDER BY 1")]
         self.gives = {"teachers": [50, 51], "groups": [self.groups[:1], []]}
 
@@ -187,11 +187,11 @@ class Small(Tiny, Calls):
         self.fake(f"say('stopped', reason='time', reasons=[r._asdict() for r in {why}])")
         self.post("/repair", body)
         state = self.ended()
-        self.assertEqual((state["ready"], state["longer"], len(state["found"])), (False, "120 ثانية", 1))
+        self.assertEqual((state["ready"], state["longer"], len(state["found"])), (False, "دقيقتين", 1))
         shown = self.call("GET", "generate")[1]
         self.assertEqual((shown["found"], shown["longer"]), ([], None))
         self.assertTrue(self.post("/longer")["running"])
-        self.assertEqual(self.ended()["longer"], "240 ثانية")
+        self.assertEqual(self.ended()["longer"], "4 دقائق")
         self.assertEqual(self.post("/cancel")["found"], [])
         self.assertEqual(list(self.db.iterdump()), before)
 
@@ -214,10 +214,12 @@ class RealSchool(Calls):
     def setUp(self):
         super().setUp()
         assign.assign(self.db, save=True)
-        with self.db:
-            self.db.execute("UPDATE school SET value = '20' WHERE key = 'solver_seconds'")
+        patch = mock.patch.object(generate, "REPAIR_SECONDS", 20)
+        patch.start()
+        self.addCleanup(patch.stop)
         self.server.generator.start(sure=True)
-        self.server.generator.thread.join()
+        self.server.generator.thread.join(20)
+        self.server.generator.stop(cancel=False)  # he has enough of it
         self.assertEqual({b.rule for b in check(self.db) if b.mode == "strict"}, set())
         self.groups = {t: [g for g, in self.db.execute("SELECT group_id FROM links WHERE teacher_id = ?", [t])]
                        for t, in self.db.execute("SELECT id FROM teachers")}

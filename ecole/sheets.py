@@ -39,6 +39,15 @@ def answer():
         return _answer(con)
 
 
+def best(generator):
+    """The same with the best timetable so far of the search that goes on, and its number. over: there is none."""
+    copy = generator.best_copy()
+    if not copy:
+        return {"over": True}
+    with closing(copy[0]) as con:
+        return _answer(con) | {"since": [], "undo": False, "number": copy[1]}
+
+
 def _answer(con):
     def rows(sql):
         return [dict(row) for row in con.execute(sql)]

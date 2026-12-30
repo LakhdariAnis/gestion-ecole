@@ -5,6 +5,7 @@ the best timetable so far can be kept at any moment. ortools is never imported h
 """
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -17,9 +18,11 @@ from ecole import api, copies, db, reasons, wording
 from ecole.check import check, empty_time, kept, kept_by_teachers
 
 INPUT = ("days", "kinds", "subjects", "levels", "lines", "blocks", "groups", "teachers", "links", "busy",
-         "sets", "members", "rules", "rule_levels", "rule_days")
+         "sets", "members", "rules", "rule_levels", "rule_days", "orders", "boxes", "cards")
 
 COMMAND = ("-m", "ecole.solve")
+MINUTE = 60  # seconds; less in the tests
+REPAIR_SECONDS = 60  # the longest repair after an exchange: he waits for it
 REPLACE = "يوجد توقيت من قبل. كل الحصص غير المثبتة ستتغير. هل تريد إنشاء توقيت جديد؟"
 REPLACE_FEW = "يوجد توقيت من قبل. تبقى الحصص في مكانها قدر الإمكان، ولا يتغير إلا ما يلزم. هل تريد المتابعة؟"
 MADE = "تم إنشاء توقيت {groups}"
@@ -34,6 +37,11 @@ NO_EMPTY = "لا يوجد وقت فارغ بين حصص أساتذة عدة أف
 MOVED = "عدد الحصص التي تغير مكانها: {n} من {all}."
 NONE_MOVED = "لم يتغير مكان أي حصة."
 NEW_SHEETS = " الأفواج التي تغير توقيتها: {groups}."
+
+NO_UNSAVED = "هذا التوقيت لم يعد يوافق معلومات المدرسة. الحل: أنشئ التوقيت من جديد."
+
+KEPT_WISHES = "القواعد المفضلة المحترمة: {n} من {all}."
+EMPTY_TOTAL = "الوقت الفارغ بين الحصص في الأسبوع: {total}."
 
 LOCKED = "عدد الحصص المثبتة: {n}. تبقى في مكانها."
 
@@ -94,11 +102,7 @@ def save(con, data, sessions, change=None):
         if read(con) != data:
             raise Stopped("changed", "The school was changed while the timetable was made")
         before = change(con) if change else None
-        con.execute("DELETE FROM sessions WHERE NOT locked")
-        locked = {(s["group_id"], s["line_id"], s["day_id"], s["start"], s["minutes"]) for s in data["locked"]}
-        con.executemany("INSERT INTO sessions (group_id, line_id, day_id, start, minutes) VALUES (?, ?, ?, ?, ?)",
-                        [s for s in sessions if s not in locked])
-        con.execute("DELETE FROM lines WHERE level_id IS NULL AND id NOT IN (SELECT line_id FROM sessions)")
+        _put(con, data, sessions)
         if before:  # after the old sessions are gone: their trigger empties the table
             con.execute("DELETE FROM moves")
             remember(con, before)
@@ -108,14 +112,66 @@ def save(con, data, sessions, change=None):
         db.copy("generate")  # reads the disk, where the old timetable still is
 
 
+def _put(con, data, sessions):
+    """The sessions that are not locked give way to these."""
+    con.execute("DELETE FROM sessions WHERE NOT locked")
+    locked = {(s["group_id"], s["line_id"], s["day_id"], s["start"], s["minutes"]) for s in data["locked"]}
+    con.executemany("INSERT INTO sessions (group_id, line_id, day_id, start, minutes) VALUES (?, ?, ?, ?, ?)",
+                    [s for s in sessions if s not in locked])
+    con.execute("DELETE FROM lines WHERE level_id IS NULL AND id NOT IN (SELECT line_id FROM sessions)")
+
+
+def keep_awake(on):
+    """Windows does not go to sleep during a search, but the screen may. It holds for the thread that calls."""
+    if os.name == "nt":
+        import ctypes
+        ctypes.windll.kernel32.SetThreadExecutionState(0x80000000 | (1 if on else 0))  # ES_CONTINUOUS, ES_SYSTEM_REQUIRED
+
+
+def _unsaved_file():
+    """The best timetable of the run that goes on, for when the PC goes off or the program is closed before its end."""
+    return db.path().with_name("best.json")
+
+
+def _write_unsaved(found):
+    half = _unsaved_file().with_suffix(".part")
+    try:
+        with open(half, "w", encoding="utf-8") as file:
+            json.dump(found, file)
+            file.flush()
+            os.fsync(file.fileno())
+        half.replace(_unsaved_file())
+    except OSError:  # the search is worth more than this file
+        traceback.print_exc()
+
+
+def _forget_unsaved():
+    try:
+        _unsaved_file().unlink(missing_ok=True)
+    except OSError:  # Windows, while another program reads it. After a save it is not offered: the timetable is another one
+        traceback.print_exc()
+
+
+def _read_unsaved(con):
+    """What _write_unsaved() has kept, or None: nothing, or the school or its timetable is another one since then."""
+    try:
+        found = json.loads(_unsaved_file().read_text(encoding="utf-8"))
+        same = found["school"] == read(con) and found["before"] == [list(s) for s in places(con)]
+        return found if same else None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
 class Generator:
     """The one run of the solver. It goes on when the page is closed."""
 
     def __init__(self):
         self.lock = threading.Lock()  # held for every change of what follows
         self.process = self.thread = None
-        self.seconds = 0  # longest time of the run
+        self.seconds = 0  # so long without a better timetable end the run. Of a repair: its longest time
         self.began = 0
+        self.newest = 0  # when the best timetable came
+        self.event = {}  # the last thing that the solver said
         self.phase = ""
         self.best = None  # the sessions of the best full timetable so far
         self.cancelled = False
@@ -127,6 +183,9 @@ class Generator:
         self.base = []  # the timetable that the last run changed as little as possible, or empty: a new one
         self.saved = None  # the timetable that the last run saved
         self.data = None  # the school when the last run ended: what it found is only true for this
+        self.school = None  # the school when the last run began
+        self.number = 0  # goes up with each better timetable, also over several runs
+        self.quality = (0, [])  # the number of a timetable, and how good it is
 
     def running(self):
         return self.thread is not None and self.thread.is_alive()
@@ -139,12 +198,21 @@ class Generator:
                 self.start(sure, fresh=body == {"new": True})
         elif (method, parts) in (("POST", ["enough"]), ("POST", ["cancel"])):
             self.stop(cancel=parts == ["cancel"])
+        elif (method, parts) == ("GET", ["unsaved"]):
+            return self.unsaved()
+        elif (method, parts) == ("POST", ["unsaved"]):
+            self.save_unsaved()
+        elif (method, parts) == ("POST", ["forget"]):
+            with self.lock:
+                if not self.running():
+                    _forget_unsaved()
         elif (method, parts) != ("GET", []):
             raise api.Refused(404, api.UNKNOWN)
         return self.status()
 
     def start(self, sure, fresh=False, longer=False, change=None, hold=False):
-        """fresh: do not look at the old timetable. longer: the last run again, with more time.
+        """fresh: do not look at the old timetable. longer: the last run again, with more time, and from
+        its timetable when it made one.
 
         change: a function that changes the school through the connection it gets, without a transaction of its own.
         It is tried before the run and taken back, and saved together with the new timetable. What it returns is kept
@@ -164,30 +232,35 @@ class Generator:
                     base = self.base if self.saved == now else now if self.base else []
                 else:
                     base = [] if fresh else now
+                # The same school and the same timetable as at the end of the last run.
+                goes_on = longer and self.longer and self.best and self.data == data and (hold or self.saved == now)
                 con.execute("BEGIN IMMEDIATE" if change else "BEGIN")
                 try:
                     if change:
                         change(con)
-                    school = {"data": read(con), "old": base,
+                    school = {"data": read(con), "old": base, "begin": self.best if goes_on else [],
                               "stops": [r._asdict() for r in reasons.find(con) if r.level == "stop"]}
                 finally:
                     con.execute("ROLLBACK")
-                usual = int(con.execute("SELECT value FROM school WHERE key = 'solver_seconds'").fetchone()[0])
+                usual = REPAIR_SECONDS if hold else MINUTE * int(
+                    con.execute("SELECT value FROM school WHERE key = 'search_minutes'").fetchone()[0])
             self.seconds = 2 * self.seconds if longer and self.longer else usual
             low = {}
             if os.name == "nt":
                 low["creationflags"] = subprocess.BELOW_NORMAL_PRIORITY_CLASS | subprocess.CREATE_NO_WINDOW
             self.process = subprocess.Popen(
-                [sys.executable, *COMMAND, "--server", "--seconds", str(self.seconds)],
+                [sys.executable, *COMMAND, "--server", "--seconds" if hold else "--quiet", str(self.seconds)],
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=sys.stderr, encoding="utf-8",
                 cwd=db.HERE.parent,
                 env={**os.environ, "ECOLE_DATA": str(db.path().parent.resolve())}, **low)
             if os.name != "nt":
                 os.setpriority(os.PRIO_PROCESS, self.process.pid, max(10, os.getpriority(os.PRIO_PROCESS, 0)))  # it cannot go up
-            self.began, self.phase, self.best, self.cancelled = time.monotonic(), "", None, False
+            self.began = self.newest = time.monotonic()
+            self.phase, self.best, self.cancelled = "", None, False
             self.found, self.longer, self.hold, self.held = [], False, hold, None
-            self.change, self.base, self.saved = change, base, None
-            self.thread = threading.Thread(target=self._follow, args=(data, school), daemon=True)
+            self.change, self.base, self.saved, self.school = change, base, None, data
+            unsaved = None if hold or change else {"school": data, "before": now, "base": base}
+            self.thread = threading.Thread(target=self._follow, args=(data, school, unsaved), daemon=True)
             self.thread.start()
 
     def stop(self, cancel):
@@ -199,8 +272,16 @@ class Generator:
             self.process.kill()
         self.thread.join()
 
-    def _follow(self, data, school):
-        event = {}
+    def _follow(self, data, school, unsaved):
+        keep_awake(True)
+        try:
+            self._listen(school, unsaved)
+        finally:
+            keep_awake(False)
+        self._end(data, unsaved)
+
+    def _listen(self, school, unsaved):
+        self.event = event = {}
         try:
             self.process.stdin.write(json.dumps(school) + "\n")
             self.process.stdin.flush()
@@ -214,15 +295,26 @@ class Generator:
             with self.lock:
                 self.phase = event["phase"]
                 if "sessions" in event:
-                    self.best = [tuple(s) for s in event["sessions"]]
+                    found = [tuple(s) for s in event["sessions"]]
+                    if found != self.best:
+                        self.number += 1
+                    self.best, self.newest = found, time.monotonic()
+            self.event = event
+            if unsaved and "sessions" in event:
+                _write_unsaved(unsaved | {"sessions": event["sessions"]})
         self.process.wait()
         self.process.stdout.close()
         try:
             self.process.stdin.close()
         except OSError:  # what it did not read
             pass
+
+    def _end(self, data, unsaved):
+        event = self.event
         with self.lock:
             if self.cancelled:
+                if unsaved:
+                    _forget_unsaved()
                 return
             try:
                 with closing(db.connect()) as con:
@@ -232,6 +324,7 @@ class Generator:
                         else:
                             save(con, data, self.best, self.change)
                             self.change, self.saved = None, places(con)
+                            _forget_unsaved()
                         self.longer = event["phase"] == "done" and not event["proven"]
                     elif event.get("phase") == "stopped":
                         self.found = [reasons.Reason(**r | {"groups": tuple(r["groups"])}) for r in event["reasons"]]
@@ -244,6 +337,35 @@ class Generator:
             except Exception as error:
                 traceback.print_exc()
                 self._failed(db.not_written(error) or "crashed")
+
+    def unsaved(self):
+        """found: whether the last run was broken off with a timetable that can still be saved.
+        exists: whether it would take the place of another one."""
+        with self.lock, closing(db.connect()) as con:
+            found = not self.running() and _read_unsaved(con)
+            return {"found": bool(found), "exists": bool(found and found["before"])}
+
+    def save_unsaved(self):
+        """He wants it. After that, the search can go on from it."""
+        with self.lock:
+            if self.running():
+                raise api.Refused(409, api.STALE)
+            with closing(db.connect()) as con:
+                found = _read_unsaved(con)
+                if not found:
+                    raise api.Refused(409, NO_UNSAVED)
+                sessions = [tuple(s) for s in found["sessions"]]
+                try:
+                    save(con, found["school"], sessions)
+                except (Stopped, sqlite3.IntegrityError) as error:  # the file was changed by someone
+                    _forget_unsaved()
+                    raise api.Refused(409, NO_UNSAVED) from error
+                self._drop()
+                self.best, self.saved, self.data = sessions, places(con), read(con)
+                self.base, self.longer, self.cancelled = [tuple(s) for s in found["base"]], True, False
+                # Half of it: to go on takes twice as long.
+                self.seconds = MINUTE * int(con.execute("SELECT value FROM school WHERE key = 'search_minutes'").fetchone()[0]) / 2
+            _forget_unsaved()
 
     def accept(self):
         """Save the result of a repair, together with its change of the school. Stopped: something else changed since."""
@@ -286,12 +408,56 @@ class Generator:
                 return {"running": False, "ready": self.held is not None,
                         "moved": _changes(con, self.base, self.best) if self.held else None,
                         "found": [_shown(r) for r in self.found if same],
-                        "longer": api.counted(2 * self.seconds, "seconds") if self.longer and same else None}
+                        "longer": api.lasting(2 * self.seconds, True) if self.longer and same else None}
+
+    def best_copy(self):
+        """(the school in memory with the best timetable of the run that goes on, its number), or None.
+        Nothing is written: he only looks at it."""
+        with self.lock:
+            return self._copy()
+
+    def _copy(self):
+        if not self.running() or self.hold or not self.best:
+            return None
+        con = sqlite3.connect(":memory:", check_same_thread=False)
+        con.row_factory = sqlite3.Row
+        try:
+            with closing(db.connect()) as disk:
+                if read(disk) != self.school:  # the end will not save it either
+                    raise Stopped("changed", "The school was changed while the timetable was made")
+                disk.backup(con)
+            con.execute("PRAGMA foreign_keys = ON")
+            with con:
+                if self.change:
+                    self.change(con)
+                _put(con, self.school, self.best)
+        except (Stopped, sqlite3.IntegrityError):
+            con.close()
+            return None
+        return con, self.number
+
+    def _quality(self):
+        """How good the best one is, in sentences. Worked out once for each, the page asks every second."""
+        if self.quality[0] != self.number:
+            copy, said = self._copy(), []
+            if copy:
+                with closing(copy[0]) as con:
+                    total = [0, 0]
+                    _wishes(con, check(con), total)
+                    empty = empty_time(con)
+                if total[1]:
+                    said.append(KEPT_WISHES.format(n=total[0], all=total[1]))
+                if empty:
+                    minutes = sum(minutes for _, minutes in empty)
+                    said.append(EMPTY_TOTAL.format(total=api.hours(minutes)) if minutes else NO_EMPTY)
+            self.quality = (self.number, said if copy else None)
+        return self.quality[1]
 
     def _progress(self):
         return {"running": True, "phase": self.phase, "full": bool(self.best),
-                "seconds": api.counted(int(time.monotonic() - self.began), "seconds"),
-                "limit": api.counted(self.seconds, "seconds")}
+                "seconds": api.lasting(int(time.monotonic() - self.began)),
+                "since": api.lasting(int(time.monotonic() - self.newest), True),
+                "limit": api.lasting(self.seconds, True)}
 
     def _failed(self, reason):
         self.found = [reasons.reason(reason)]
@@ -302,7 +468,8 @@ class Generator:
         """All that the page shows."""
         with self.lock:
             if self.running():
-                return self._progress()
+                quality = self._quality() if self.best and not self.hold else None
+                return self._progress() | {"number": self.number, "quality": quality}
             with closing(db.connect()) as con:
                 checks = reasons.find(con)
                 same = not self.hold and self.data == read(con)  # what a repair found is for repair()
@@ -331,7 +498,7 @@ class Generator:
                 "locked": LOCKED.format(n=locked) if locked else None,
                 "found": [_shown(r) for r in found],
                 "checks": [_shown(r) for r in checks],
-                "longer": api.counted(2 * self.seconds, "seconds") if self.longer and same else None,
+                "longer": api.lasting(2 * self.seconds, True) if self.longer and same else None,
                 "previous": previous,
             }
 
@@ -352,18 +519,24 @@ def _empty(teachers):
         f"{name} ({api.hours(minutes)})" for name, minutes in left)) if left else NO_EMPTY
 
 
-def _wishes(con, broken):
+def _wishes(con, broken, total=None):
     """One line for each preferred rule, those that are not always kept first: its sentence, how often it is kept, and
-    where it is not."""
+    where it is not. total: [kept, all], counted up over all these rules."""
     of_rows, by_teachers, found = kept(con, broken), kept_by_teachers(con, broken), []
 
     def add(rule, counts, some):
         if counts[1]:
+            if total is not None:
+                total[0], total[1] = total[0] + counts[0], total[1] + counts[1]
             found.append({"sentence": rule, "kept": KEPT_OF.format(n=counts[0], all=counts[1]), "places": [place(b) for b in some]})
 
     for r in api.rules(con):
         if r["mode"] == "preferred":
             add(r["sentence"], of_rows.get(r["id"], (0, 0)), [b for b in broken if b.row == r["id"]])
+    for o in wording.of_orders(con):
+        if o["mode"] == "preferred":
+            row = "order", o["id"]
+            add(o["sentence"], of_rows.get(row, (0, 0)), [b for b in broken if b.row == row])
     kinds = {k["id"]: k["name"] for k in con.execute("SELECT id, name FROM kinds")}
     for (rule, kind), counts in by_teachers.items():
         add(wording.of_kind(rule, kinds[kind]) if kind else wording.BUSY, counts,
@@ -389,4 +562,4 @@ def place(broken):
 def _shown(reason):
     """page: where he solves it, or None."""
     return {"level": reason.level, "sentence": reason.sentence,
-            "page": f"{reason.page}.html" if reason.page != "generate" else None}
+            "page": {"generate": None, "rules": "hours.html#rules"}.get(reason.page, f"{reason.page}.html")}

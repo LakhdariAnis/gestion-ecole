@@ -70,8 +70,8 @@ body::before { content: ""; }
 
 /* Home page, and the settings */
 .home main { display: grid; gap: 20px; }
-.hero { display: grid; grid-template-columns: 1fr 1.1fr; align-items: center; gap: 32px; padding: 36px; border-radius: 18px; background: var(--tint); }
-.hero h1 { font-size: 38px; }
+.hero { display: grid; grid-template-columns: 1fr 1.1fr; align-items: center; gap: 32px; padding: 28px 36px; border-radius: 18px; background: var(--tint); }
+.hero h1 { font-size: 34px; }
 .hero p { margin: 6px 0 22px; font-size: 21px; }
 .button.big { min-height: 66px; padding: 8px 34px; font-size: 24px; }
 .picture { display: grid; gap: 7px; }
@@ -95,6 +95,11 @@ body::before { content: ""; }
 .card b { display: block; color: var(--ink); font-size: 23px; line-height: 1.35; }
 .card:hover { border-color: var(--accent); background: var(--tint); }
 .card .icon { width: 56px; height: 56px; padding: 13px; border-radius: 14px; background: var(--tint); color: var(--accent); }
+.update { display: flex; align-items: center; gap: 12px; padding: 10px 20px; border-radius: 14px; background: var(--tint); }
+.update[hidden] { display: none; }
+.update div { flex: 1; }
+.update b { font-size: 20px; }
+.update p { font-size: 16px; }
 .home footer { color: var(--soft); font-size: 16px; text-align: center; }
 .home footer a { color: var(--accent); }
 .next { width: 100%; padding: 12px 20px; border-radius: 10px; background: var(--tint); font-size: 20px; }
@@ -137,7 +142,7 @@ dialog::backdrop { background: rgb(0 0 0 / 50%); }
 .types { gap: 8px; }
 .types .button { min-height: 42px; padding: 2px 12px; gap: 8px; border-radius: 21px; font-weight: 400; }
 .types [aria-pressed="true"] { border-color: var(--accent); background: var(--tint); color: var(--accent); font-weight: 700; }
-.badge { display: inline-grid; flex: none; place-items: center; width: 32px; height: 32px; border: 1px solid rgb(0 0 0 / 18%); border-radius: 50%; background: var(--color); color: var(--ink); font-size: 17px; font-weight: 700; line-height: 1; }
+.badge { display: inline-grid; flex: none; place-items: center; width: 28px; height: 28px; line-height: 1; border: 1px solid rgb(0 0 0 / 18%); border-radius: 50%; background: var(--color); color: var(--ink); font-size: 17px; font-weight: 700; line-height: 1; }
 .badged { white-space: nowrap; }
 .list .badged input { width: calc(100% - 42px); margin-inline-start: 10px; }
 .rest { display: inline-flex; align-items: center; gap: 8px; padding: 3px 12px; border-radius: 18px; background: #fdeccb; color: #724200; white-space: nowrap; }
@@ -177,11 +182,13 @@ dialog::backdrop { background: rgb(0 0 0 / 50%); }
 .hours { max-width: 1500px; padding: 12px 16px; }
 
 .hours :is([hidden], #level[hidden], #lines[hidden]) { display: none; }
-.levels, .levels ul { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0; padding: 0; list-style: none; }
-.levels .button { min-height: 42px; padding: 2px 12px; }
-.levels li .button { border-radius: 21px; font-weight: 400; }
+.hours main { flex-direction: row; gap: 16px; }
+.levels, .levels ul { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.levels { flex: none; width: 184px; min-height: 0; overflow: auto; }
+.levels .button { width: 100%; min-height: 42px; padding: 2px 12px; }
+.levels li .button { justify-content: space-between; font-weight: 400; text-align: start; }
 .levels [aria-pressed="true"] { border-color: var(--accent); background: var(--tint); color: var(--accent); font-weight: 700; }
-.levels b { width: 26px; border-radius: 13px; color: #fff; line-height: 26px; }
+.levels b { flex: none; width: 26px; text-align: center; border-radius: 13px; color: #fff; line-height: 26px; }
 .levels b.fine { background: #1c6b3a; }
 .levels b.stop { background: var(--danger); }
 #level { display: flex; flex: 1; flex-direction: column; gap: 10px; min-width: 0; min-height: 0; }
@@ -193,7 +200,53 @@ dialog::backdrop { background: rgb(0 0 0 / 50%); }
 .tools input[type="checkbox"] { width: 24px; min-height: 24px; accent-color: var(--accent); }
 .tools [aria-invalid] { border-color: var(--danger); background: #fdecea; }
 .order { display: flex; gap: 8px; margin-inline-start: auto; }
-.hours select { min-height: 44px; padding: 2px 8px; border: 2px solid var(--line); border-radius: 8px; background: #fff; }
+/* The three parts of a level. An open one takes the height that is left. */
+.part { flex: none; border: 2px solid var(--line); border-radius: 12px; }
+.part.open { display: flex; flex: 1; flex-direction: column; min-height: 0; border-color: var(--accent); }
+.part .head { display: flex; flex: none; align-items: center; gap: 16px; min-height: 48px; padding-inline: 14px; }
+.part h2 { flex: none; margin: 0; font-size: 20px; }
+.part h2 button { padding: 6px 0; border: 0; background: none; color: var(--accent); font-weight: 700; cursor: pointer; }
+.part h2 button::after { content: "▼"; margin-inline-start: 8px; font-size: 14px; }
+.part.open h2 button::after { content: "▲"; }
+.part .summary { flex: 1; color: var(--soft); font-size: 16px; }
+.part .head:has(button) .summary { cursor: pointer; }
+.part:not(.open) :is(.body, .head .tools), .part.open .summary { display: none; }
+#level .part .tools { flex: 1; flex-wrap: nowrap; gap: 8px; font-size: 16px; }
+#level .part .tools .button { gap: 6px; min-height: 38px; padding: 0 10px; font-size: 16px; white-space: nowrap; }
+.part .all { margin-inline-start: auto; color: var(--soft); white-space: nowrap; }
+.part .all .button { font-weight: 400; }
+.part .body { display: flex; flex: 1; flex-direction: column; gap: 8px; min-height: 0; padding: 0 10px 10px; }
+.part .scroll { padding-bottom: 0; }
+.modes { font-size: 16px; }
+/* The order in the week: cards in numbered boxes, from right to left */
+.says { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 16px; }
+.only { font-size: 16px; }
+.part #order { border: 0; }
+.hours #body-order { gap: 4px; padding-bottom: 6px; }
+.hours #order-subjects .button { min-height: 34px; font-size: 16px; }
+#order .boxes { display: flex; flex-wrap: wrap; row-gap: 8px; margin: 0; padding: 4px 0; list-style: none; }
+#order .boxes li { display: flex; width: 20%; min-width: 0; }
+#order button, #order-says button { cursor: pointer; }
+#order .slot { display: flex; flex: none; flex-direction: column; justify-content: center; align-items: center; width: 56px; }
+#order .slot button { width: 100%; padding: 2px 0; border: 0; border-radius: 8px; background: none; color: var(--accent); font-size: 14px; line-height: 1.3; }
+#order .slot b { display: block; font-size: 22px; line-height: 1; }
+#order .slot button:hover, #order .slot .here { background: var(--tint); }
+#order .slot .here { min-height: 70px; border: 2px dashed var(--accent); }
+#order .box, #order .free { border: 2px solid var(--line); border-radius: 10px; }
+#order .box { display: flex; flex: 1; flex-direction: column; justify-content: center; align-items: stretch; gap: 3px; min-width: 0; padding: 3px 4px; }
+#order .number { align-self: center; width: 26px; height: 26px; line-height: 1; padding: 0; border: 1px solid var(--line); border-radius: 16px; background: var(--tone); font-weight: 700; }
+#order .card-of { min-height: 30px; padding: 0 2px; border: 1px solid #0003; border-radius: 6px; background: var(--tone); font-size: 16px; font-weight: 600; line-height: 1.2; }
+#order .card-of[aria-pressed="true"] { border: 3px solid var(--ink); }
+#order .target { border-color: var(--accent); border-style: dashed; cursor: pointer; }
+#order .target .number { border: 2px solid var(--accent); }
+#order .free { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; min-height: 52px; position: sticky; bottom: 0; background: #fff; margin-top: 6px; padding: 6px 10px; border-style: dashed; --tone: #eee; }
+#order .free .card-of { min-width: 110px; }
+#order .free > .button { min-height: 38px; padding: 0 12px; font-size: 16px; }
+#order .free > .button.new-box { margin-inline-start: auto; }
+#order-says { font-size: 16px; font-weight: 600; }
+#order-says .fine { color: #1c6b3a; }
+#order-says .warning { color: #724200; }
+#order-says .refused { color: var(--danger); }
 .totals { display: flex; gap: 10px; margin: 0; padding: 0; list-style: none; }
 .totals li { flex: 1; padding: 4px 12px; border-inline-start: 6px solid var(--line); background: #fff; font-size: 16px; }
 .totals li:first-child { flex: none; min-width: 150px; border-color: var(--accent); }
@@ -218,17 +271,18 @@ dialog::backdrop { background: rgb(0 0 0 / 50%); }
 .times .types b.fine { background: #1c6b3a; }
 .times .types b.stop { background: var(--danger); }
 .times .scroll { flex: 0 1 auto; padding-bottom: 0; }
-.times table { min-width: 1040px; table-layout: fixed; }
+.times table { min-width: 890px; table-layout: fixed; }
 .times :is(th, td) { padding-inline: 6px; }
-.times thead th:nth-child(1) { width: 78px; }
-.times thead th:nth-child(5) { width: 96px; }
-.times thead td { width: 104px; }
+.times thead th:nth-child(1) { width: 74px; }
+.times thead th:nth-child(2) { width: 214px; }
+.times thead th:nth-child(5) { width: 76px; }
+.times thead td { width: 96px; }
 .times td, .times th { height: 58px; }
 .times thead :is(th, td) { height: auto; }
 .times .span { display: flex; align-items: center; gap: 4px; white-space: nowrap; }
-.times td select.time { flex: none; width: 80px; min-width: 0; min-height: 40px; padding: 0 4px; font-size: 20px; }
-.times td .button { min-height: 40px; padding: 2px 14px; font-weight: 400; }
-.off { flex: none; width: 30px; height: 36px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--danger); cursor: pointer; }
+.times td select.time { flex: none; width: 74px; min-width: 0; min-height: 40px; padding: 0 2px; font-size: 18px; }
+.times td .button { min-height: 40px; padding: 2px 10px; font-weight: 400; }
+.off { flex: none; width: 24px; height: 36px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--danger); cursor: pointer; }
 .off:hover { background: #fdecea; }
 .times .wrong { background: #fdecea; }
 .times .wrong td:nth-last-child(2) { color: var(--danger); font-weight: 600; }
@@ -251,15 +305,14 @@ dialog:has(.choices) { width: 760px; max-width: 95vw; }
 
 /* The rules, and the school */
 .reset { margin-inline-end: 12px; border-color: var(--line); font-weight: 400; }
-.rules .explain { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
-.rules .explain .button { flex: none; }
 .explain { margin-bottom: 12px; padding: 8px 16px; border-inline-start: 6px solid var(--accent); background: #fff; }
-#rules h2 { position: sticky; top: 0; z-index: 1; margin: 0; padding: 6px 16px; background: var(--head); font-size: 18px; }
-#rules ul { margin: 0; padding: 0; list-style: none; }
+#rules { margin: 0; padding: 0; list-style: none; }
 #rules li { display: flex; align-items: center; gap: 16px; padding: 5px 16px; border-bottom: 1px solid var(--line); line-height: 1.35; }
 #rules li:hover { background: var(--tint); }
 #rules .new { background: #fff6dc; }
 #rules .sentence { flex: 1; }
+#rules small { display: block; color: var(--soft); font-size: 16px; }
+.set-name { padding: 0; border: 0; background: none; color: var(--accent); font-weight: 700; text-align: start; text-decoration: underline; cursor: pointer; }
 #rules [data-mode="off"] .sentence { color: var(--soft); }
 #rules .types { flex-wrap: nowrap; }
 #rules .types .button { min-width: 86px; }
@@ -268,7 +321,10 @@ dialog:has(.choices) { width: 760px; max-width: 95vw; }
 
 /* The window of a rule: first its type, then the sentence to fill in */
 dialog:has(.rule-types) { width: 1040px; max-width: 95vw; padding-block: 16px; }
-dialog:has(.rule-types) .main { display: none; } /* a type is the answer */
+dialog:has(.rule-types, .where) .main { display: none; } /* a type, or where, is the answer */
+.where { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 16px; }
+.where .button { flex-direction: column; justify-content: start; gap: 2px; font-weight: 400; }
+.where span { font-size: 16px; }
 .rule-types { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 8px; font-size: 18px; }
 .rule-types p { grid-column: span 2; font-size: 17px; }
 .rule-types button { display: flex; align-items: center; gap: 14px; min-height: 92px; padding: 8px 14px; border: 2px solid var(--line); border-radius: 12px; background: #fff; line-height: 1.35; text-align: start; cursor: pointer; }
@@ -283,6 +339,9 @@ dialog:has(.rule) { width: 900px; max-width: 95vw; }
 .rule { gap: 16px; font-size: 18px; }
 .rule .fill { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; font-size: 20px; }
 .rule .fill select { max-width: 340px; }
+.sessions-of { display: flex; gap: 4px; }
+.sessions-of [hidden] { display: none; }
+.sessions-of .button { padding: 0 10px; }
 .rule .ticks { display: flex; flex-wrap: wrap; gap: 0 24px; }
 .rule .ticks input { min-height: 0; padding: 0; }
 .rule .result { display: grid; gap: 8px; align-content: start; min-height: 150px; padding: 10px 16px; border-radius: 10px; background: var(--head); }
@@ -295,7 +354,10 @@ dialog:has(.rule) { width: 900px; max-width: 95vw; }
 .school { padding-block: 16px; }
 .school header { display: flex; align-items: center; margin-bottom: 12px; }
 .school h1 { flex: 1; }
-.school main { display: grid; gap: 12px; }
+/* The line and the buttons leave little height: the small groups stand side by side. */
+.school main { display: grid; align-content: start; gap: 12px; }
+.school #info { grid-template-columns: repeat(4, 1fr); }
+.school #info fieldset { grid-column: span var(--boxes, 4); grid-template-columns: repeat(var(--boxes, 4), 1fr); }
 .school [hidden] { display: none; }
 .school .wide { grid-column: span 4; }
 .school fieldset { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin: 0; padding: 4px 16px 12px; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
@@ -362,9 +424,8 @@ dialog.exchange { width: 900px; max-width: 95vw; padding: 16px 24px; font-size: 
 .generate [hidden] { display: none; }
 .generate h2 { margin: 0; color: #1c6b3a; font-size: 32px; }
 .generate .messages { width: 100%; max-height: 42vh; }
-/* The two ways, and the button for more time, need room below. */
+/* The two ways need room below. */
 .generate .messages:has(~ #ways:not([hidden])) { max-height: 28vh; }
-.generate .messages:has(~ #ways:not([hidden]) + #longer:not([hidden])) { max-height: 20vh; }
 .generate .messages :is(a, p) { display: block; padding: 8px 16px; color: inherit; text-decoration: none; }
 .messages a { border-inline-start: 6px solid; }
 .messages a b { color: var(--accent); text-decoration: underline; white-space: nowrap; }
@@ -415,15 +476,18 @@ dialog.exchange { width: 900px; max-width: 95vw; padding: 16px 24px; font-size: 
 
 @media print {
   body { max-width: none; margin: 0; }
-  body::before, .menu { display: none; }
+  body::before, .menu, .way, .missing, .step-bar { display: none !important; }
 }
 
 /* The sessions of a level: with the box of a hard session, the table is still as wide as the page */
 .hours th, .hours td { padding-inline: 6px; }
 .hours th { white-space: normal; line-height: 1.2; }
-.hours th:nth-last-child(3) { width: 90px; text-align: center; }
-.hours td:nth-last-child(3) { text-align: center; }
-.hours td input { min-width: 170px; }
+.hours:not(.times) th:nth-last-child(3) { width: 80px; text-align: center; }
+.hours:not(.times) td:nth-last-child(3) { text-align: center; }
+.hours td input { min-width: 150px; }
+.hours .colored { white-space: normal; }
+.hours th:nth-child(1) { min-width: 200px; }
+.hours .do .button { gap: 4px; padding-inline: 8px; }
 
 /* The teachers: two buttons in a row, and the page is full at 1366 */
 .teachers th, .teachers td { padding-inline: 6px; }
@@ -441,13 +505,12 @@ dialog.exchange { width: 900px; max-width: 95vw; padding: 16px 24px; font-size: 
 .busy label { display: flex; align-items: center; gap: 8px; padding: 3px 0; }
 .busy input { width: 24px; height: 24px; margin: 0; accent-color: var(--accent); }
 
-/* The sets of sessions, and the window of one. Complete at 1366x768: only the subjects scroll. */
+/* The window of a set of sessions. Complete at 1366x768: only the subjects scroll. */
 dialog > p { white-space: pre-line; } /* the rules that go too, one on each line */
-.sets td:nth-child(n+2):not(.do) { white-space: pre-line; }
-.sets td:nth-child(2).none { background: #fff6dc; color: var(--ink); }
-.sets .do .button { gap: 6px; padding-inline: 10px; }
 dialog:has(.set) { width: 860px; max-width: 95vw; padding-block: 16px; }
-.set ul { max-height: 50vh; margin: 0; padding: 0; overflow: auto; border: 2px solid var(--line); border-radius: 8px; list-style: none; }
+.set .used { color: var(--soft); font-size: 16px; white-space: pre-line; }
+.set > .button { justify-self: start; min-height: 40px; }
+.set ul { max-height: 38vh; margin: 0; padding: 0; overflow: auto; border: 2px solid var(--line); border-radius: 8px; list-style: none; }
 .set li { display: flex; flex-wrap: wrap; align-items: center; padding-inline: 12px; }
 .set li + li { border-top: 1px solid var(--line); }
 .set li label { display: flex; flex: 1; align-items: center; gap: 10px; min-height: 42px; cursor: pointer; }
@@ -456,3 +519,53 @@ dialog:has(.set) { width: 860px; max-width: 95vw; padding-block: 16px; }
 .set li .button { min-height: 36px; margin-block: 3px; padding: 0 14px; font-size: 16px; font-weight: 400; }
 .sessions { display: grid; grid-template-columns: 1fr 1fr; gap: 0 16px; width: 100%; padding: 0 34px 8px; }
 .sessions[hidden] { display: none; }
+
+/* The types of teachers, with their rules */
+.kinds :is(th, td) { padding-inline: 6px; }
+.kinds td :is(input, select) { min-width: 0; }
+.kinds td input { width: 210px; }
+.kinds .do .button { gap: 4px; padding-inline: 8px; }
+
+/* The way to the timetable: the line of the stages on top, the buttons below. The page between them has what is left. */
+.way { flex: none; }
+.way ol { display: flex; margin: 0; padding: 0; list-style: none; }
+.way li { position: relative; flex: 1; min-width: 0; }
+.way li + li::before { content: ""; position: absolute; top: 15px; inset-inline: calc(-50% + 20px) calc(50% + 20px); height: 3px; background: var(--line); }
+.way .done::before { background: #1c6b3a; }
+.way a { display: flex; flex-direction: column; align-items: center; gap: 1px; border-radius: 8px; color: var(--soft); font-size: 16px; line-height: 1.4; text-decoration: none; white-space: nowrap; }
+.way a:hover span { color: var(--accent); text-decoration: underline; }
+.way i { display: grid; place-items: center; width: 34px; height: 34px; border: 2px solid var(--line); border-radius: 50%; background: #fff; font-style: normal; font-weight: 700; line-height: 1; }
+.way .done i { border-color: #1c6b3a; background: #1c6b3a; color: #fff; }
+.way [aria-current] { color: var(--accent); font-weight: 700; }
+.way [aria-current] i { border-color: var(--accent); background: var(--accent); color: #fff; }
+.way .problem a { color: var(--danger); font-weight: 700; }
+.way .problem i { border-color: var(--danger); background: var(--danger); color: #fff; font-size: 20px; }
+.way .problem [aria-current] i { box-shadow: 0 0 0 3px #fff, 0 0 0 6px var(--accent); }
+.missing { flex: none; max-height: 60px; padding: 3px 14px; overflow: auto; border-inline-start: 6px solid var(--danger); background: #fdecea; font-size: 16px; white-space: pre-line; }
+.missing a { color: var(--accent); font-weight: 700; }
+.missing[hidden] { display: none; }
+.step-bar { display: flex; flex: none; gap: 16px; }
+.step-bar .button { min-height: 42px; padding-block: 2px; }
+.step-bar button { margin-inline-start: auto; min-width: 240px; }
+.staged { display: flex; flex-direction: column; gap: 8px; height: 100vh; padding: 10px 16px; }
+.staged > header, .staged header { min-height: 0; margin-bottom: 0; }
+.staged > main { flex: 1; min-height: 0; }
+.staged:not(.list, .sheets) > main { overflow: auto; }
+.staged h1 { gap: 10px; font-size: 22px; }
+.staged h1 > .icon { width: 36px; height: 36px; padding: 7px; border-radius: 10px; }
+.staged .message { bottom: 62px; }
+.staged header .button { min-height: 40px; padding-block: 2px; }
+.editing :is(.way, .missing, .step-bar) { display: none; } /* more room for the timetable */
+#unseen { padding: 4px 16px; border-inline-start: 6px solid var(--line); font-size: 16px; }
+#unseen a { color: var(--accent); font-weight: 700; }
+.home .way i { width: 46px; height: 46px; font-size: 20px; }
+.home .way li + li::before { top: 21px; inset-inline: calc(-50% + 27px) calc(50% + 27px); }
+.home .way a { gap: 4px; font-size: 17px; }
+.staged.generate section { gap: 10px; }
+.staged.generate .big { min-height: 60px; font-size: 24px; }
+.staged.generate h2 { font-size: 26px; line-height: 1.3; }
+.make { display: flex; align-items: center; justify-content: center; gap: 16px; }
+
+/* The search was broken off: the question about what it had found. */
+.unsaved { display: flex; flex: none; align-items: center; gap: 12px; margin-bottom: 12px; padding: 10px 16px; border-inline-start: 6px solid #e08a00; background: #fff6dc; }
+.unsaved p { flex: 1; margin: 0; font-size: 19px; }

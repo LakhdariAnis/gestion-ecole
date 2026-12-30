@@ -9,9 +9,10 @@ import math
 import sys
 from collections import Counter, defaultdict
 from contextlib import closing
+from functools import lru_cache
 from typing import NamedTuple
 
-from ecole import api, db
+from ecole import api, db, wording
 from ecole.api import hours
 from ecole.check import School
 
@@ -19,9 +20,11 @@ from ecole.check import School
 class Reason(NamedTuple):
     level: str  # 'stop' or 'warning'
     sentence: str
-    page: str  # that fixes it: teachers, groups, links, hours, times, days, rules, generate or timetable
+    page: str  # that fixes it: teachers, groups, links, hours, times, days, rules, kinds, generate or timetable
     groups: tuple = ()  # the ids of the groups to change, for the page links
 
+
+FREE = "الحل: اجعل هذا الترتيب «مفضلا»، أو اجعل إحدى حصصه «حرة»."
 
 # key: (level, page, sentence)
 SENTENCES = {
@@ -61,6 +64,22 @@ SENTENCES = {
                                     "الحل: صحّح عدد الحصص، أو اجعل هذه القاعدة «مفضلة»."),
     # Quick when they say the opposite, else after the search. who: levels or a group, or nothing
     "rules_together": ("stop", "rules", "{who}لا يوجد حل مع هذه القواعد معا:{rules}\nالحل: اجعل واحدة منها «مفضلة»."),
+    # The order in the week. order: with its boxes
+    "relax_order": ("stop", "hours", "{who}لا يوجد حل مع هذا الترتيب: {order}. " + FREE),
+    "order_many": ("stop", "hours", "لا يوجد حل مع هذا الترتيب: {order}. تحتاج هذه الخانات إلى {n} في نفس اليوم، "
+                                    "لكن أكثر ما يمكن في اليوم هو {most}. " + FREE),
+    "order_long": ("stop", "hours", "لا يوجد حل مع هذا الترتيب: {order}. تحتاج هذه الخانات إلى {time} في نفس اليوم، "
+                                    "لكن أطول يوم في {shift} هو {most}. " + FREE),
+    "order_period": ("stop", "hours", "لا يوجد حل مع هذا الترتيب: {order}. حصص هذه الخانات متتالية مباشرة وتحتاج إلى {time}، "
+                                      "لكن أطول فترة في {shift} هي {most}. " + FREE),
+    "order_days": ("stop", "hours", "لا يوجد حل مع هذا الترتيب: {order}. لا تكفي أيام {shift} لهذه الخانات: عدد الأيام {days}، "
+                                    "وأكثر ما يمكن في اليوم هو {most}. " + FREE),
+    "orders_together": ("stop", "hours", "{who}لا يوجد حل مع هذه القواعد معا:{rules}\n"
+                                         "الحل: اجعل واحدة منها «مفضلة»، أو اجعل إحدى حصص الترتيب «حرة»."),
+    "locked_order": ("stop", "sheets", "لا يوجد حل إذا بقي هذا التثبيت: {sessions}، مع الترتيب: {order}. "
+                                       "الحل: ألغ التثبيت، أو اجعل هذا الترتيب «مفضلا»."),
+    "locked_rules": ("stop", "sheets", "لا يوجد حل إذا بقي هذا التثبيت: {sessions}، مع هذه القواعد:{rules}\n"
+                                       "الحل: ألغ التثبيت، أو اجعل واحدة من هذه القواعد «مفضلة»."),
     "long": ("stop", "hours", "{level}، {subject}: مدة الحصة {minutes}، لكن أطول وقت بدون استراحة في {shift} {time}. "
                               "الحل: أنقص مدة الحصة، أو غيّر الأوقات."),
     "uneven": ("warning", "links", "«{kind}»: الساعات مختلفة كثيرا. {a}: {most}، {b}: {least}. "
@@ -76,9 +95,9 @@ SENTENCES = {
                                              "الحل: اختر يوما آخر، أو اجعله «تلقائي»."),
     "relax_busy": ("stop", "teachers", "لا يوجد حل لأن {teacher} لا يعمل في بعض أوقات يوم {day}. "
                                        "الحل: غيّر هذه الأوقات، أو اجعلها «مفضلة»."),
-    "relax_free_day": ("stop", "rules", "لا يوجد حل مع يوم راحة لكل «{kind}». "
+    "relax_free_day": ("stop", "kinds", "لا يوجد حل مع يوم راحة لكل «{kind}». "
                                         "الحل: أضف أستاذا، أو اجعل القاعدة «مفضلة»."),
-    "relax_free_afternoon": ("stop", "rules", "لا يوجد حل مع مساء فارغ لكل «{kind}». الحل: اجعل القاعدة «مفضلة»."),
+    "relax_free_afternoon": ("stop", "kinds", "لا يوجد حل مع مساء فارغ لكل «{kind}». الحل: اجعل القاعدة «مفضلة»."),
     "relax_teacher": ("stop", "links", "لا يوجد حل مع كل أفواج {teacher} ({n}). "
                                        "الحل: أعط بعض الأفواج لأستاذ آخر، أو أضف أستاذا."),
     "relax_rule": ("stop", "rules", "{who}لا يوجد حل مع القاعدة: {rule}. الحل: اجعل هذه القاعدة «مفضلة»."),
@@ -122,18 +141,25 @@ def clock(minutes):
     return f"{minutes // 60}:{minutes % 60:02}"
 
 
-def locked_together(sessions):
-    """sessions: the group, day and start of each."""
-    return reason("locked_one" if len(sessions) == 1 else "locked_together",
-                  sessions=_names(f"{group} يوم {day} على {clock(start)}" for group, day, start in sessions))
+def locked_together(sessions, rules=(), orders=()):
+    """sessions: the group, day and start of each. rules, orders: the sentences of what they are against, with an order."""
+    said = _names(f"{group} يوم {day} على {clock(start)}" for group, day, start in sessions)
+    if orders:
+        return (reason("locked_rules", sessions=said, rules=_numbered([*rules, *orders])) if len(rules) + len(orders) > 1
+                else reason("locked_order", sessions=said, order=orders[0]))
+    return reason("locked_one" if len(sessions) == 1 else "locked_together", sessions=said)
 
 
-def rules_together(rules, who=""):
-    """The sentence for strict rules that are too much, one or more. rules: their sentences. who: a group, or levels."""
+def rules_together(rules, who="", orders=()):
+    """The sentence for strict rules that are too much, one or more. rules, orders: their sentences. who: a group, or levels."""
     who = f"{who}: " if who else ""
-    if len(rules) == 1:
-        return reason("relax_rule", who=who, rule=rules[0])
-    return reason("rules_together", who=who, rules="".join(f"\n({n}) {rule}" for n, rule in enumerate(rules, 1)))
+    if len(rules) + len(orders) > 1:
+        return reason("orders_together" if orders else "rules_together", who=who, rules=_numbered([*rules, *orders]))
+    return reason("relax_order", who=who, order=orders[0]) if orders else reason("relax_rule", who=who, rule=rules[0])
+
+
+def _numbered(sentences):
+    return "".join(f"\n({n}) {one}" for n, one in enumerate(sentences, 1))
 
 
 def _names(names):
@@ -176,6 +202,7 @@ def find(con):
     found += _sessions(timed, levels, shifts, subjects, strict, lines, blocks)
     found += _few_places(timed, levels, shifts, subjects, strict, lines, blocks)
     found += _opposite_rules(timed, levels, subjects, strict, lines, blocks)
+    found += _orders(timed, days, levels, shifts, subjects, strict, lines, blocks)
     found += _homeroom(groups, by_id("teachers"), kinds, links)
     found += _teachers(timed, by_id("teachers"), shifts, subjects, kinds, links, strict, lines, blocks)
     return sorted(found, key=lambda r: r.level != "stop")
@@ -327,6 +354,120 @@ def _opposite_rules(timed, levels, subjects, strict, lines, blocks):
                 found[r.text, s.text].append(levels[level]["name"])
     for rules, some in found.items():
         yield rules_together(rules, _names(some))
+
+
+def _orders(timed, days, levels, shifts, subjects, strict, lines, blocks):
+    """Strict orders in the week that counting proves impossible: alone, or with one strict rule."""
+    for level, used in _used(timed, blocks).items():
+        line = {n["id"]: n for n in lines[level]}
+        for o in (r for r in strict[level] if r.type == "order"):
+            most = subjects[line[min(o.a)]["subject_id"]]["max_per_day"]
+            weeks = {shift: [(day, sum(b["end"] - b["start"] for b in blocks[level, shift] if b["day_id"] == day))
+                             for day in days if any(b["day_id"] == day for b in blocks[level, shift])] for shift in used}
+
+            def said(first, last):
+                return wording.order(o.name_a, levels[level]["name"], first + 1, last + 1)
+
+            alone = _order_alone(o, line, most, {shift: (weeks[shift], max(
+                sum(b["end"] - b["start"] for b in some) for some in _periods(blocks[level, shift]))) for shift in used})
+            if alone:
+                key, shift, first, last, words = alone
+                yield reason(key, order=said(first, last), shift=shifts[shift]["name"], **words)
+                continue
+            for r in strict[level]:
+                both = (_against_place(o, r) if r.type == "place" else _against_together(o, r, line) if r.type == "together" else
+                        next(filter(None, (_too_few_days(o, line, most, weeks[shift], r) for shift in used)), None)
+                        if r.type == "days" and r.a & o.a else None)
+                if both:
+                    yield rules_together([r.text], levels[level]["name"], [said(*both)])
+
+
+def _order_alone(order, line, most, weeks):
+    """Why an order fits into no week: (key of the sentence, shift, first and last box, words), or None.
+    weeks: {shift: (what _too_few_days() needs, minutes of the longest period)}."""
+    def least(first, last):
+        """The minutes of one session of each of these boxes."""
+        return sum(min(line[n]["minutes"] for n in box) for box in order.boxes[first:last + 1])
+
+    for shift, (week, period) in weeks.items():
+        for first, last in _chains(order, ("next",)):
+            if least(first, last) > period:
+                return "order_period", shift, first, last, {"time": hours(least(first, last)), "most": hours(period)}
+        found = _too_few_days(order, line, most, week)
+        if found:
+            first, last = found
+            n, longest = last - first + 1, max(minutes for _, minutes in week)
+            if found in _chains(order, ("day", "next")) and n > most:
+                return "order_many", shift, *found, {"n": api.counted(n, "sessions", True), "most": api.counted(most, "sessions")}
+            if found in _chains(order, ("day", "next")) and least(*found) > longest:
+                return "order_long", shift, *found, {"time": hours(least(*found)), "most": hours(longest)}
+            return "order_days", shift, *found, {"days": len(week), "most": api.counted(most, "sessions")}
+    return None
+
+
+def _chains(order, arrows):
+    """The boxes (first, last) that these arrows tie together, the short ones first. A box between them has only one
+    session: of two, one can end a day and the other begin the next."""
+    n = len(order.boxes)
+    return [(first, last) for size in range(1, n) for first, last in zip(range(n), range(size, n))
+            if all(arrow in arrows for arrow in order.arrows[first:last])
+            and all(sum(box.values()) == 1 for box in order.boxes[first + 1:last])]
+
+
+def _too_few_days(order, line, most, week, rule=None):
+    """The boxes (first, last) that do not fit into the days one after the other, without one too many. None: all fit,
+    or they do not even without their order. week: [(day, minutes)]. rule: a rule of the type days."""
+    boxes = [tuple(sorted((line[n]["minutes"], bool(rule) and n in rule.a) for n, count in box.items() for _ in range(count)))
+             for box in order.boxes]
+
+    def fit(boxes, arrows):
+        @lru_cache(None)
+        def go(day, box, left, count, minutes):
+            """left: the sessions of this box that have no place yet. count, minutes: what is on this day already."""
+            if not left:
+                return box == len(boxes) - 1 or go(day, box + 1, boxes[box + 1], count, minutes)
+            id, time = week[day]
+            if count < most and any(minutes + one[0] <= time and not (one[1] and id not in rule.days)
+                                    and go(day, box, left[:i] + left[i + 1:], count + 1, minutes + one[0])
+                                    for i, one in enumerate(left) if one not in left[:i]):
+                return True
+            tied = box > 0 and left == boxes[box] and arrows[box - 1] != "any"  # to the last session, which is on this day
+            return not tied and day < len(week) - 1 and go(day + 1, box, left, 0, 0)
+
+        return go(0, 0, boxes[0], 0, 0)
+
+    if fit(boxes, order.arrows) or not fit([tuple(sorted(itertools.chain(*boxes)))], ()):
+        return None
+    first, last = 0, len(boxes) - 1
+    while not fit(boxes[first + 1:last + 1], order.arrows[first + 1:last]):
+        first += 1
+    while not fit(boxes[first:last], order.arrows[first:last - 1]):
+        last -= 1
+    return first, last
+
+
+def _against_place(order, rule):
+    """The boxes (first, last) whose sessions stand directly after each other, but cannot all be at an end of the period."""
+    def right(some):
+        return all(n not in rule.a or rule.choice != "last" and rule.first.issuperset(some[:i])
+                   or rule.choice != "first" and rule.last.issuperset(some[i + 1:]) for i, n in enumerate(some))
+
+    return next(((first, last) for first, last in _chains(order, ("next",))
+                 if not any(map(right, itertools.product(*order.boxes[first:last + 1])))), None)
+
+
+def _against_together(order, rule, line):
+    """The boxes (first, last): more sessions of B up to the first than sessions of A that can come before them, and the
+    next A in the last. None also when the level has too few sessions of A: that is another sentence."""
+    def count(lines, box):
+        return sum(n for one, n in box.items() if one in lines)
+
+    a, b = ([count(side, box) for box in order.boxes] for side in (rule.a, rule.b))
+    if sum(line[n]["count"] for n in rule.b) > sum(line[n]["count"] for n in rule.a):
+        return None
+    free = sum(line[n]["count"] for n in rule.a) - sum(a)
+    first = next((k for k in range(len(a)) if sum(b[:k + 1]) > sum(a[:k + 1]) + free), None)
+    return None if first is None else (first, next(k for k in range(first + 1, len(a)) if a[k]))
 
 
 def _periods(blocks):

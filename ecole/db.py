@@ -5,14 +5,16 @@ import json
 import os
 import re
 import sqlite3
+from collections import Counter
 from contextlib import closing
 from datetime import datetime, timedelta
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-VERSION = 16
+VERSION = 19
 MAIN = {"school", "groups", "lines", "sessions"}  # tables that a file of every version has
 HARD = "الحصص الصعبة"  # the set behind the box «في الفترة الأولى» of the page hours
+LOOKED = ("school", "times", "rooms", "teachers", "groups", "links", "sheets")  # the stages in the table looked
 KEPT = 30  # copies, and the newest one of each month
 COPY = re.compile(r"ecole-(\d{4}-\d\d)-\d\d-\d{6}-([a-z0-9-]+)\.db")
 
@@ -153,7 +155,9 @@ def _create(db):
     db.execute("BEGIN IMMEDIATE")
     if _version(db) == 0:  # another process may have made it while this one waited
         db.executescript((HERE / "schema.sql").read_text(encoding="utf-8"))
-        for table, rows in _seed().items():
+        seed = _seed()
+        orders = seed.pop("orders")
+        for table, rows in seed.items():
             for row in rows:
                 row.pop("inspector", None)
                 in_sets = row.pop("set_id", []) if table == "lines" else []  # one or a list
@@ -161,8 +165,25 @@ def _create(db):
                 _insert(db, table, row)
                 for in_set in in_sets if isinstance(in_sets, list) else [in_sets]:
                     db.execute("INSERT INTO members (set_id, line_id) SELECT ?, id FROM lines WHERE id > ?", [in_set, last])
+        for order in orders:
+            levels = order["level_id"]
+            for level in levels if isinstance(levels, list) else [levels]:
+                lines = dict(db.execute("SELECT label, id FROM lines WHERE level_id = ? AND subject_id = ?",
+                                        [level, order["subject_id"]]).fetchall())
+                put_order(db, level, order["subject_id"], order["mode"],
+                          [("any", [lines[label] for label in box]) for box in order["boxes"]])
         db.execute(f"PRAGMA user_version = {VERSION}")
     db.execute("COMMIT")
+
+
+def put_order(db, level, subject, mode, boxes):
+    """A new order in the week. boxes: (arrow to the next one, the line of each card)."""
+    order, = db.execute("INSERT INTO orders (level_id, subject_id, mode) VALUES (?, ?, ?) RETURNING id",
+                        [level, subject, mode]).fetchone()
+    for number, (arrow, lines) in enumerate(boxes, 1):
+        box, = db.execute("INSERT INTO boxes (order_id, number, arrow) VALUES (?, ?, ?) RETURNING id",
+                          [order, number, arrow if number < len(boxes) else "any"]).fetchone()
+        db.executemany("INSERT INTO cards VALUES (?, ?, ?)", [(box, line, n) for line, n in Counter(lines).items()])
 
 
 def _upgrade(db, first=copy):
@@ -325,6 +346,87 @@ END""")
             db.execute(f"ALTER TABLE {table} DROP COLUMN {column}")
         db.execute("DELETE FROM school WHERE key = 'morning'")
         db.execute("PRAGMA user_version = 16")
+    if _version(db) == 16:
+        db.execute("""CREATE TABLE orders (
+    id INTEGER PRIMARY KEY,
+    level_id INTEGER NOT NULL REFERENCES levels (id) ON DELETE CASCADE,
+    subject_id INTEGER NOT NULL REFERENCES subjects (id) ON DELETE CASCADE,
+    mode TEXT NOT NULL CHECK (mode IN ('strict', 'preferred', 'off')),
+    UNIQUE (level_id, subject_id)
+) STRICT""")
+        db.execute("""CREATE TABLE boxes (
+    id INTEGER PRIMARY KEY,
+    order_id INTEGER NOT NULL REFERENCES orders (id) ON DELETE CASCADE,
+    number INTEGER NOT NULL,
+    arrow TEXT NOT NULL DEFAULT 'any' CHECK (arrow IN ('any', 'day', 'next')),
+    UNIQUE (order_id, number)
+) STRICT""")
+        db.execute("""CREATE TABLE cards (
+    box_id INTEGER NOT NULL REFERENCES boxes (id) ON DELETE CASCADE,
+    line_id INTEGER NOT NULL REFERENCES lines (id) ON DELETE CASCADE,
+    count INTEGER NOT NULL CHECK (count > 0),
+    PRIMARY KEY (box_id, line_id)
+) STRICT""")
+        db.execute("""CREATE TRIGGER cards_insert BEFORE INSERT ON cards
+WHEN NOT EXISTS (
+    SELECT 1 FROM lines n JOIN orders o USING (level_id, subject_id) JOIN boxes b ON b.order_id = o.id
+    WHERE n.id = NEW.line_id AND b.id = NEW.box_id
+      AND NEW.count + (SELECT coalesce(sum(count), 0) FROM cards WHERE line_id = n.id) <= n.count
+)
+BEGIN
+    SELECT RAISE(ABORT, 'more cards than sessions');
+END""")
+        db.execute("""CREATE TRIGGER cards_update BEFORE UPDATE ON cards
+WHEN NEW.box_id <> OLD.box_id OR NEW.line_id <> OLD.line_id
+  OR NEW.count - OLD.count + (SELECT sum(count) FROM cards WHERE line_id = OLD.line_id) > (SELECT count FROM lines WHERE id = OLD.line_id)
+BEGIN
+    SELECT RAISE(ABORT, 'more cards than sessions');
+END""")
+        db.execute("""CREATE TRIGGER lines_moved AFTER UPDATE OF level_id, subject_id ON lines
+WHEN NEW.level_id IS NOT OLD.level_id OR NEW.subject_id <> OLD.subject_id
+BEGIN
+    DELETE FROM cards WHERE line_id = NEW.id;
+END""")
+        db.execute("""CREATE TRIGGER lines_fewer AFTER UPDATE OF count ON lines
+WHEN NEW.count < OLD.count
+BEGIN
+    DELETE FROM cards WHERE line_id = NEW.id AND NEW.count <= (
+        SELECT coalesce(sum(c.count), 0) FROM cards c JOIN boxes b ON b.id = c.box_id
+        WHERE c.line_id = NEW.id AND b.number < (SELECT number FROM boxes WHERE id = cards.box_id));
+    UPDATE cards SET count = count - ((SELECT sum(count) FROM cards WHERE line_id = NEW.id) - NEW.count)
+    WHERE line_id = NEW.id AND NEW.count < (SELECT sum(count) FROM cards WHERE line_id = NEW.id)
+      AND box_id = (SELECT b.id FROM boxes b JOIN cards c ON c.box_id = b.id WHERE c.line_id = NEW.id ORDER BY b.number DESC LIMIT 1);
+END""")
+        db.execute("""CREATE TRIGGER cards_delete AFTER DELETE ON cards
+WHEN NOT EXISTS (SELECT 1 FROM cards WHERE box_id = OLD.box_id)
+BEGIN
+    DELETE FROM boxes WHERE id = OLD.box_id;
+END""")
+        db.execute("""CREATE TRIGGER boxes_delete AFTER DELETE ON boxes
+BEGIN
+    UPDATE boxes SET arrow = 'any' WHERE order_id = OLD.order_id AND number = OLD.number - 1;
+    UPDATE boxes SET number = -number WHERE order_id = OLD.order_id AND number > OLD.number;
+    UPDATE boxes SET number = -number - 1 WHERE order_id = OLD.order_id AND number < 0;
+    DELETE FROM orders WHERE id = OLD.order_id AND NOT EXISTS (SELECT 1 FROM boxes WHERE order_id = OLD.order_id);
+END""")
+        db.execute("PRAGMA user_version = 17")
+    if _version(db) == 17:
+        db.execute("""CREATE TABLE looked (
+    stage TEXT PRIMARY KEY
+) STRICT""")
+        db.execute("""CREATE TABLE ready_levels (
+    level_id INTEGER PRIMARY KEY REFERENCES levels (id) ON DELETE CASCADE
+) STRICT""")
+        # He went all the way already.
+        if db.execute("SELECT 1 FROM sessions").fetchone():
+            db.executemany("INSERT INTO looked VALUES (?)", [(stage,) for stage in LOOKED])
+            db.execute("INSERT INTO ready_levels SELECT id FROM levels ORDER BY id")
+        db.execute("PRAGMA user_version = 18")
+    if _version(db) == 18:
+        # The longest time of a search is gone: now it ends when nothing better comes.
+        db.execute("DELETE FROM school WHERE key = 'solver_seconds'")
+        db.execute("INSERT OR IGNORE INTO school VALUES ('search_minutes', '10')")
+        db.execute("PRAGMA user_version = 19")
     db.execute("COMMIT")
 
 

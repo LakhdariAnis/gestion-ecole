@@ -1,7 +1,7 @@
 // The page معلومات المؤسسة: the texts of the printed sheets. A change in a box is saved at once.
 "use strict";
 
-const TIMES = [[30, "نصف دقيقة"], [60, "دقيقة واحدة"], [120, "دقيقتان"], [300, "5 دقائق"], [600, "10 دقائق"]];
+const TIMES = [[2, "دقيقتين"], [5, "5 دقائق"], [10, "10 دقائق"], [20, "20 دقيقة"], [30, "30 دقيقة"], [60, "60 دقيقة"]];
 const boxes = [...document.querySelectorAll("[data-key]")];
 
 async function refresh() {
@@ -9,8 +9,8 @@ async function refresh() {
   for (const box of boxes) {
     const value = values[box.dataset.key] ?? "";
     if (box.options) {
-      const others = TIMES.some(([seconds]) => String(seconds) === value) ? [] : [[value, `${value} ثانية`]];
-      box.replaceChildren(...[...TIMES, ...others].map(([seconds, name]) => new Option(name, seconds)));
+      const others = TIMES.some(([minutes]) => String(minutes) === value) ? [] : [[value, `${value} دقيقة`]];
+      box.replaceChildren(...[...TIMES, ...others].map(([minutes, name]) => new Option(name, minutes)));
     }
     box.value = box.saved = value;
   }

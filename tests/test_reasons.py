@@ -1,7 +1,10 @@
 import json
+import random
 import subprocess
 import sys
 import time
+from collections import Counter
+from unittest import mock
 
 from ecole import api, assign, db, reasons, solve, wording
 from ecole.reasons import reason
@@ -364,7 +367,7 @@ class Solver(Tiny):
     def test_time(self):
         self.explains(reason("time", seconds="0 ثوان", longer="0 ثوان"), seconds=0.0001)
         stopped = solve.Stopped("time", "")
-        self.assertIn("60 ثانية", solve.why(stopped, solve.read(self.db), 60, 1, 1)[0].sentence)
+        self.assertIn("دقيقة واحدة", solve.why(stopped, solve.read(self.db), 60, 1, 1)[0].sentence)
 
     def test_changed(self):
         self.assertEqual(solve.why(solve.Stopped("changed", ""), solve.read(self.db), 1, 1, 1), [reason("changed")])
@@ -387,6 +390,154 @@ class Solver(Tiny):
         self.change("UPDATE groups SET room_id = NULL WHERE id = 2")
         [stopped] = self.command()
         self.assertEqual((stopped["reason"], [r["page"] for r in stopped["reasons"]]), ("quick", ["links"]))
+
+
+class Order(Tiny):
+    """A strict order in the week that is impossible: the sentence has its level, its subject and the boxes that do not fit."""
+    explains = Solver.explains
+
+    def setUp(self):
+        super().setUp()
+        self.four_lines()
+        self.change("DELETE FROM rules")
+
+    def said(self, first, last, subject="Calc"):
+        return wording.order(subject, "Red", first, last)
+
+    def about(self, set_id, *lines):
+        """A set of these lines."""
+        self.change(f"INSERT INTO sets VALUES ({set_id}, 'Set {set_id}')",
+                    *(f"INSERT INTO members (set_id, line_id) VALUES ({set_id}, {line})" for line in lines))
+
+    def rule(self, type, choice, a, b=None):
+        """A strict rule about sets. Returns its sentence."""
+        self.change(f"INSERT INTO rules (type, mode, set_a, set_b, choice) VALUES ('{type}', 'strict', {a}, {b or 'NULL'}, '{choice}')")
+        if type == "days":
+            self.change("INSERT INTO rule_days SELECT id, 3 FROM rules")
+        return wording.sentence(type, choice, f"Set {a}", b and f"Set {b}", ["Tre"] * (type == "days"))
+
+    def proves(self, quick, search):
+        """The quick checks find just this, and the search says the same. Without the order there is a timetable."""
+        self.assertEqual(reasons.find(self.db), [quick])
+        self.explains(search)
+        for mode in ("preferred", "off"):
+            self.change(f"UPDATE orders SET mode = '{mode}'")
+            self.assertEqual(reasons.find(self.db), [])
+        solve.Run(solve.read(self.db), 20).timetable()
+
+    def alone(self, first, last):
+        return reason("relax_order", who="Red A: ", order=self.said(first, last))
+
+    def test_more_on_a_day_than_allowed(self):
+        self.order("strict", ["any", "day", "next", "day"], {self.A: 1}, {self.D: 1, self.B: 1}, {self.C: 1}, {self.B: 1}, {self.A: 1})
+        self.proves(reason("order_many", order=self.said(2, 5), n="4 حصص", most="3 حصص"), self.alone(2, 5))
+        self.assertEqual(self.said(2, 5), "«Calc» في Red: ترتيب الحصص في الأسبوع (الخانات من 2 إلى 5)")
+
+    def test_longer_than_a_day(self):
+        self.change("UPDATE subjects SET max_per_day = 6 WHERE id = 1")
+        self.order("strict", ["day"] * 4, {self.D: 1}, {self.C: 1}, {self.B: 1}, {self.A: 1}, {self.D: 1})
+        self.proves(reason("order_long", order=self.said(1, 5), time="4 سا و10 د", shift="Early", most="3 سا و20 د"), self.alone(1, 5))
+
+    def test_longer_than_a_period(self):
+        self.change("UPDATE blocks SET period = 2 WHERE start IN (610, 910)")
+        self.order("strict", ["any", "next", "next"], {self.A: 1}, {self.D: 1}, {self.C: 1}, {self.B: 1})
+        self.proves(reason("order_period", order=self.said(2, 4), time="2 سا و30 د", shift="Early", most="1 سا و40 د"), self.alone(2, 4))
+
+    def test_more_days_than_there_are(self):
+        """Four pairs of the same day, and no two of them fit on one day."""
+        self.order("strict", ["day", "any"] * 3 + ["day"], *({line: 1} for line in (self.A, self.B, self.C, self.D) * 2))
+        self.proves(reason("order_days", order=self.said(1, 8), shift="Early", days=3, most="3 حصص"), self.alone(1, 8))
+
+    def test_a_box_with_two_sessions_can_begin_and_end_a_day(self):
+        self.order("strict", ["day"] * 3, {self.D: 1}, {self.C: 2}, {self.B: 1}, {self.A: 1})
+        self.assertEqual(reasons.find(self.db), [])
+        solve.Run(solve.read(self.db), 20).timetable()
+
+    def with_rule(self, rule, first, last):
+        both = [rule], [self.said(first, last)]
+        self.proves(reasons.rules_together(both[0], "Red", both[1]), reasons.rules_together(both[0], "Red A", both[1]))
+
+    def test_directly_after_against_the_place_in_the_period(self):
+        self.about(8, self.D)
+        self.order("strict", ["any", "next"], {self.B: 1}, {self.C: 1}, {self.D: 2})
+        self.with_rule(self.rule("place", "first", 8), 2, 3)
+
+    def test_against_lessons_before_exercises(self):
+        self.about(8, self.A), self.about(9, self.B)
+        self.order("strict", ["any", "any"], {self.C: 1}, {self.B: 2}, {self.A: 2})
+        self.with_rule(self.rule("together", "", 8, 9), 2, 3)
+
+    def test_against_chosen_days(self):
+        self.about(8, self.A)
+        self.order("strict", ["any", "any"], {self.C: 1}, {self.A: 2}, {self.B: 2})
+        self.with_rule(self.rule("days", "", 8), 2, 3)
+
+    def test_quick_checks_against_the_solver(self):
+        """What they call impossible is impossible, for any order and rule."""
+        dice, seen = random.Random(1), 0
+        self.about(8, self.D), self.about(9, self.B)
+        for _ in range(150):
+            with self.db:
+                self.db.execute("DELETE FROM orders")
+                self.db.execute("DELETE FROM rule_days")
+                self.db.execute("DELETE FROM rules")
+                self.db.execute("UPDATE blocks SET period = ? WHERE start IN (610, 910)", [dice.choice((1, 2))])
+            type = dice.choice(("place", "together", "days"))
+            self.rule(type, dice.choice(("first", "last", "either")) if type == "place" else "", 8, 9 if type == "together" else None)
+            cards = [line for line in (self.A, self.B, self.C, self.D) * 2 if dice.random() < 0.9]
+            dice.shuffle(cards)
+            boxes = []
+            while cards:
+                boxes.append(Counter(cards.pop() for _ in range(min(len(cards), dice.choice((1, 1, 2, 3))))))
+            self.order("strict", dice.choices(("any", "any", "day", "next"), k=len(boxes) - 1), *boxes)
+            found = [r.sentence for r in reasons.find(self.db)]
+            if found:
+                seen += 1
+                data = solve.read(self.db)
+                self.assertNotEqual(solve.clash(data | {"groups": data["groups"][:1]}, 60, 1)[1], [], found)
+        self.assertGreater(seen, 20)
+
+    def test_only_with_a_rule_that_is_not_counted(self):
+        self.about(8, self.C, self.D)
+        self.order("strict", ["any", "day", "any"], {self.A: 1}, {self.B: 1}, {self.C: 1}, {self.A: 1})
+        self.change("INSERT INTO rules (type, mode, subject_a, choice) VALUES ('place', 'strict', 4, 'either')")  # not the reason
+        self.about(9, self.B)
+        rule = self.rule("not_same_day", "", 8, 9)
+        self.assertEqual(reasons.find(self.db), [])
+        self.explains(reasons.rules_together([rule], "Red A", [self.said(2, 3)]))
+
+    def test_only_with_the_other_groups(self):
+        """Four groups with three sessions of Greek: directly after each other, the teacher has only one group on a day."""
+        self.change("UPDATE lines SET count = 3 WHERE id = 14", "UPDATE lines SET count = 1 WHERE id IN (101, 102)",
+                    "UPDATE subjects SET max_per_day = 3 WHERE id = 4", "UPDATE levels SET has_timetable = 0 WHERE id = 2",
+                    "UPDATE groups SET shift_id = 1")
+        for n in (4, 5):
+            self.change(f"INSERT INTO rooms (id, name) VALUES ({n}, 'Room {n}')",
+                        f"INSERT INTO groups (id, level_id, name, shift_id, room_id) VALUES ({n}, 1, '{n}', 1, {n})",
+                        f"INSERT INTO teachers (id, name, kind_id) VALUES ({n}, 'Teacher {n}', 1)",
+                        f"INSERT INTO links (group_id, kind_id, teacher_id) VALUES ({n}, 1, {n}), ({n}, 3, 30), ({n}, 4, 40), ({n}, 5, 50)")
+        self.change("INSERT INTO rooms (id, name) VALUES (3, 'Room 3')", "UPDATE groups SET room_id = 3 WHERE id = 2")
+        self.order("strict", ["next", "next"], {14: 1}, {14: 1}, {14: 1}, subject=GREEK)
+        self.assertEqual([r for r in reasons.find(self.db) if r.level == "stop"], [])
+        self.explains(reason("relax_teacher", teacher="Teacher 40", n="4 أفواج"),
+                      reason("relax_order", who="", order=self.said(1, 3, "Greek")))
+        self.change("DELETE FROM orders")
+        solve.Run(solve.read(self.db), 20).timetable()
+
+    def test_locked_session(self):
+        self.order("strict", ["any", "any"], {self.C: 1}, {self.A: 2}, {self.B: 2})
+        self.change("INSERT INTO sessions (group_id, line_id, day_id, start, minutes, locked) VALUES (1, 101, 3, 660, 50, 1), (1, 104, 1, 500, 50, 1)")
+        self.explains(reasons.locked_together([("Red A", "Tre", 660)], orders=[self.said(2, 3)]))
+        self.change("DELETE FROM orders")
+        solve.Run(solve.read(self.db), 20).timetable()
+
+    def test_the_search_for_the_reason_has_its_own_time(self):
+        self.order("strict", ["day"] * 3, {self.D: 1}, {self.C: 1}, {self.B: 1}, {self.A: 1})
+        data, stopped = solve.read(self.db), solve.Stopped("impossible", "", 1)
+        self.assertEqual(solve.why(stopped, data, 0.0001, 1, 1), [self.alone(1, 4)])
+        with mock.patch.object(solve, "clash", return_value=([], [])) as clash, mock.patch.object(solve, "relaxations", return_value=[]):
+            self.assertEqual(solve.why(stopped, data, 3600, 1, 1), [reason("impossible_group", group="Red A")])
+        self.assertLessEqual(clash.call_args.args[1], 60)
 
 
 class Seed(Case):

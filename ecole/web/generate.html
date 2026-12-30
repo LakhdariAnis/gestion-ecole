@@ -20,24 +20,30 @@
 </ol>
 <p class="seconds" id="seconds"></p>
 <p class="now" id="now" role="status"></p>
+<p id="quality" hidden></p>
+<p id="since" hidden></p>
 <div class="buttons">
+<a class="button" id="look" data-icon="sheets" href="sheets.html?best" hidden>عرض أفضل توقيت الآن</a>
 <button class="button main" id="enough" hidden>اكتفِ بهذه النتيجة</button>
 <button class="button" id="cancel">إلغاء</button>
 </div>
-<p>يمكنك إغلاق هذه الصفحة: العمل يستمر. لا تغيّر معلومات المدرسة قبل النهاية.</p>
+<p>يمكنك إغلاق هذه الصفحة: العمل يستمر. اترك البرنامج مفتوحا، ولا تغيّر معلومات المدرسة قبل النهاية.</p>
 </section>
 <section id="ready" hidden>
 <h2 id="made" tabindex="-1"></h2>
 <a class="button main big" id="sheets" data-icon="sheets" href="sheets.html">عرض وطباعة</a>
+<p id="unseen" hidden></p>
 <ul class="messages" id="messages" aria-live="polite"></ul>
 <fieldset class="ways" id="ways" hidden>
 <legend>يوجد توقيت من قبل. ماذا تريد؟</legend>
 <label><input type="radio" name="way" id="few" checked> <span><b>تغيير أقل ما يمكن</b> تبقى الحصص في مكانها، إلا ما يلزم.</span></label>
 <label><input type="radio" name="way" id="new"> <span><b>توقيت جديد كليا</b> تتغير كل الحصص غير المثبتة.</span></label>
 </fieldset>
+<div class="make">
 <button class="button" id="longer"></button>
 <button class="button big" id="start" data-icon="generate">إنشاء التوقيت</button>
 <button class="button" id="previous" hidden>العودة إلى التوقيت السابق</button>
+</div>
 </section>
 </main>
 <script src="app.js"></script>

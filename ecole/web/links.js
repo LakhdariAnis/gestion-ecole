@@ -232,6 +232,24 @@ inTurn(() => {}).then(() => {
   proposeButton.disabled = place("exchange").disabled = false;
 });
 
+// «التالي» fills the empty boxes first, once, and he stays to look at it. What he had is only changed when he says yes.
+let isFilled = false;
+beforeNext = async () => {
+  await last;
+  const isEmpty = page.rows.some(row => row.room_id === null || Object.values(row.teachers).some(({ id }) => id === null));
+  if (isFilled || !isEmpty) return true;
+  isFilled = true;
+  say("جار ملء الخانات الفارغة...");
+  const found = await load("distribution/proposal");
+  say("");
+  advice = found.advice;
+  if (!found.changes.length) return true;
+  if (found.changes.some(({ old }) => old !== null) && !await showChanges(found)) return true;
+  await inTurn(() => api("POST", "distribution/proposal", found.changes));
+  say("ملأ البرنامج الخانات الفارغة. راجعها، ثم اضغط على «التالي» مرة أخرى.");
+  return false;
+};
+
 place("exchange").onclick = () => exchangeTeachers(null, async sentence => {
   await inTurn(() => {});
   say(sentence);

@@ -10,7 +10,7 @@ import webbrowser
 from datetime import datetime
 from pathlib import Path
 
-from ecole import api, copies, db
+from ecole import api, copies, db, update
 from ecole.pdf import find_edge
 from ecole.server import HOST, Server, identity
 
@@ -111,6 +111,7 @@ def main():
         port, server = start()
         if server:
             threading.Thread(target=server.serve_forever, daemon=True).start()
+            update.start()  # in its own thread: nothing waits for the internet
         show(f"http://{HOST}:{port}/")
     except Exception as error:
         traceback.print_exc()
